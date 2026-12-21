@@ -117,11 +117,11 @@ export async function readScan(source: Source): Promise<Scan> {
     const sizes = view(prefix)
     const a = sizes.getUint32(0, true),
       b = sizes.getUint32(4, true)
+    requireRecord(count(a, 65536) && b <= 67108864, 'invalid_length', 'Invalid record length.')
     const offset = pos + 8 + a
-    const incomplete = offset <= source.size && offset + b > source.size
+    if (offset > source.size) break
+    const incomplete = offset + b > source.size
     try {
-      requireRecord(count(a, 65536) && b <= 67108864, 'invalid_length', 'Invalid record length.')
-      if (offset > source.size) break
       const header = a + 8 <= prefix.length ? prefix.subarray(8, 8 + a) : await read(pos + 8, a)
       const row = parseHeader(header, pos + 8)
       requireRecord(
