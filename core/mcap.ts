@@ -32,6 +32,7 @@ export const McapLimits = {
   maxRecordBytes: 64 * 1024 * 1024,
   maxChunkBytes: 64 * 1024 * 1024,
   maxChunkUncompressedBytes: 64 * 1024 * 1024,
+  maxChunkRecordBytes: 64 * 1024 * 1024 + 1024,
   maxMessages: 2_000_000,
   maxSchemas: 65536,
   maxChannels: 65536,
@@ -301,10 +302,12 @@ class Payload {
     this.pos += 4
     if (length > this.remaining) this.fail(`Truncated ${label}`, start)
     const end = this.pos + length
-    const result: Record<string, string> = {}
+    const result = Object.create(null) as Record<string, string>
     while (this.pos < end) {
+      const keyOffset = this.base + this.pos
       const key = this.str(`${label} key`, end)
       const value = this.str(`${label} value`, end)
+      if (Object.hasOwn(result, key)) this.fail(`Duplicate ${label} key ${key}`, keyOffset)
       result[key] = value
     }
     return result
@@ -412,7 +415,7 @@ function parseChunk(p: Payload): ParsedChunk {
   const uncompressedSize = p.u64Limit('chunk uncompressed size', McapLimits.maxChunkUncompressedBytes)
   const uncompressedCrc = p.u32('chunk uncompressed crc')
   const compression = p.str('chunk compression')
-  const records = p.bytes64('chunk records', McapLimits.maxChunkBytes)
+  const records = p.bytes64('chunk records', McapLimits.maxChunkRecordBytes)
   return {
     messageStartTime,
     messageEndTime,
@@ -510,11 +513,11 @@ function parseChunkIndex(p: Payload, recordOffset: number): ParsedChunkIndex {
   const messageStartTime = p.u64Big('chunk index message start time')
   const messageEndTime = p.u64Big('chunk index message end time')
   const chunkStartOffset = p.u64Limit('chunk index chunk start offset', MAX_SAFE)
-  const chunkLength = p.u64Limit('chunk index chunk length', McapLimits.maxChunkBytes + 9)
+  const chunkLength = p.u64Limit('chunk index chunk length', McapLimits.maxChunkRecordBytes + 9)
   const messageIndexOffsets = p.mapU16U64('chunk index message index offsets', MAX_SAFE)
-  const messageIndexLength = p.u64Limit('chunk index message index length', McapLimits.maxChunkBytes)
+  const messageIndexLength = p.u64Limit('chunk index message index length', McapLimits.maxChunkRecordBytes)
   const compression = p.str('chunk index compression')
-  const compressedSize = p.u64Limit('chunk index compressed size', McapLimits.maxChunkBytes)
+  const compressedSize = p.u64Limit('chunk index compressed size', McapLimits.maxChunkRecordBytes)
   const uncompressedSize = p.u64Limit(
     'chunk index uncompressed size',
     McapLimits.maxChunkUncompressedBytes,
@@ -607,7 +610,7 @@ type ParsedSummaryOffset = { groupOpcode: number; groupStart: number; groupLengt
 function parseSummaryOffset(p: Payload): ParsedSummaryOffset {
   const groupOpcode = p.u8('summary offset group opcode')
   const groupStart = p.u64Limit('summary offset group start', MAX_SAFE)
-  const groupLength = p.u64Limit('summary offset group length', McapLimits.maxRecordBytes + 9)
+  const groupLength = p.u64Limit('summary offset group length', MAX_SAFE)
   return { groupOpcode, groupStart, groupLength }
 }
 
@@ -624,17 +627,331 @@ function sameChannel(a: McapChannel, b: McapChannel): boolean {
   return aKeys.every((key) => Object.hasOwn(b.metadata, key) && a.metadata[key] === b.metadata[key])
 }
 
-type MessageBucket = { ref: McapMessageRef; order: number }
+type MessageInput = {
+  channelId: number
+  sequence: number | null
+  logTime: bigint
+  publishTime: bigint | null
+  chunkIndex: number
+  position: number
+  length: number
+  offset: number
+}
+
+class ChannelBuilder {
+  count = 0
+
+  private capacity = 0
+  private logTimes = new BigUint64Array(0)
+  private publishTimes: BigUint64Array | null = null
+  private sequences: Uint32Array | null = null
+  private chunkIndexes = new Int32Array(0)
+  private positions = new Float64Array(0)
+  private lengths: Uint32Array | null = null
+  private metaKnown: boolean | null = null
+  private sorted = true
+  private lastLog = 0n
+
+  private ensure(need: number): void {
+    if (need <= this.capacity) return
+    let next = this.capacity === 0 ? 16 : this.capacity
+    while (next < need) next = Math.min(McapLimits.maxMessages, next * 2)
+    const count = this.count
+    const logTimes = new BigUint64Array(next)
+    if (count > 0) logTimes.set(this.logTimes.subarray(0, count))
+    this.logTimes = logTimes
+    const chunkIndexes = new Int32Array(next)
+    if (count > 0) chunkIndexes.set(this.chunkIndexes.subarray(0, count))
+    this.chunkIndexes = chunkIndexes
+    const positions = new Float64Array(next)
+    if (count > 0) positions.set(this.positions.subarray(0, count))
+    this.positions = positions
+    if (this.publishTimes) {
+      const publishTimes = new BigUint64Array(next)
+      if (count > 0) publishTimes.set(this.publishTimes.subarray(0, count))
+      this.publishTimes = publishTimes
+    }
+    if (this.sequences) {
+      const sequences = new Uint32Array(next)
+      if (count > 0) sequences.set(this.sequences.subarray(0, count))
+      this.sequences = sequences
+    }
+    if (this.lengths) {
+      const lengths = new Uint32Array(next)
+      if (count > 0) lengths.set(this.lengths.subarray(0, count))
+      this.lengths = lengths
+    }
+    this.capacity = next
+  }
+
+  push(message: MessageInput): void {
+    const meta = message.sequence !== null
+    if (this.metaKnown === null) this.metaKnown = meta
+    else if (this.metaKnown !== meta) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Mixed message metadata at byte ${message.offset}.`,
+        message.offset,
+      )
+    }
+    this.ensure(this.count + 1)
+    if (this.metaKnown) {
+      if (!this.publishTimes) this.publishTimes = new BigUint64Array(this.capacity)
+      if (!this.sequences) this.sequences = new Uint32Array(this.capacity)
+      this.publishTimes[this.count] = message.publishTime ?? 0n
+      this.sequences[this.count] = message.sequence ?? 0
+    }
+    if (message.chunkIndex < 0 && !this.lengths) this.lengths = new Uint32Array(this.capacity)
+    if (this.count > 0 && message.logTime < this.lastLog) this.sorted = false
+    this.lastLog = message.logTime
+    this.logTimes[this.count] = message.logTime
+    this.chunkIndexes[this.count] = message.chunkIndex
+    this.positions[this.count] = message.position
+    if (this.lengths) this.lengths[this.count] = message.chunkIndex < 0 ? message.length : 0
+    this.count++
+  }
+
+  private sortIfNeeded(): void {
+    if (this.sorted || this.count < 2) return
+    const n = this.count
+    const order = new Uint32Array(n)
+    for (let i = 0; i < n; i++) order[i] = i
+    const logs = this.logTimes
+    order.sort((a, b) => {
+      const x = logs[a]
+      const y = logs[b]
+      if (x < y) return -1
+      if (x > y) return 1
+      return a - b
+    })
+    const visited = new Uint8Array(n)
+    const hasMeta = this.metaKnown === true
+    const publishTimes = hasMeta ? this.publishTimes : null
+    const sequences = hasMeta ? this.sequences : null
+    const lengths = this.lengths
+    const chunkIndexes = this.chunkIndexes
+    const positions = this.positions
+    for (let start = 0; start < n; start++) {
+      if (visited[start]) continue
+      const tempLog = logs[start]
+      const tempChunk = chunkIndexes[start]
+      const tempPosition = positions[start]
+      const tempPublish = publishTimes ? publishTimes[start] : 0n
+      const tempSequence = sequences ? sequences[start] : 0
+      const tempLength = lengths ? lengths[start] : 0
+      let current = start
+      while (true) {
+        visited[current] = 1
+        const source = order[current]
+        if (source === start) {
+          logs[current] = tempLog
+          chunkIndexes[current] = tempChunk
+          positions[current] = tempPosition
+          if (publishTimes) publishTimes[current] = tempPublish
+          if (sequences) sequences[current] = tempSequence
+          if (lengths) lengths[current] = tempLength
+          break
+        }
+        logs[current] = logs[source]
+        chunkIndexes[current] = chunkIndexes[source]
+        positions[current] = positions[source]
+        if (publishTimes) publishTimes[current] = publishTimes[source]
+        if (sequences) sequences[current] = sequences[source]
+        if (lengths) lengths[current] = lengths[source]
+        current = source
+      }
+    }
+    this.sorted = true
+  }
+
+  private buildRef(channelId: number, chunks: McapChunkRef[], index: number): McapMessageRef {
+    const logTime = this.logTimes[index]
+    const metaKnown = this.metaKnown === true
+    const sequence = metaKnown && this.sequences ? this.sequences[index] : null
+    const publishTime = metaKnown && this.publishTimes ? this.publishTimes[index] : null
+    const chunkIndex = this.chunkIndexes[index]
+    if (chunkIndex >= 0) {
+      const chunk = chunks[chunkIndex]
+      return {
+        channelId,
+        sequence,
+        logTime,
+        publishTime,
+        offset: chunk.offset,
+        location: { kind: 'chunk', chunk, offsetInChunk: this.positions[index] },
+      }
+    }
+    const dataOffset = this.positions[index]
+    const dataLength = this.lengths ? this.lengths[index] : 0
+    return {
+      channelId,
+      sequence,
+      logTime,
+      publishTime,
+      offset: dataOffset - 31,
+      location: { kind: 'file', offset: dataOffset - 31, dataOffset, dataLength },
+    }
+  }
+
+  toList(channelId: number, chunks: McapChunkRef[]): McapMessageRef[] {
+    this.sortIfNeeded()
+    const count = this.count
+    let self: McapMessageRef[] = []
+    const build = (index: number): McapMessageRef => this.buildRef(channelId, chunks, index)
+    const target: Record<PropertyKey, unknown> = {}
+    self = new Proxy(target, {
+      get(_target, property) {
+        if (property === 'length') return count
+        if (property === Symbol.iterator) {
+          return function* () {
+            for (let i = 0; i < count; i++) yield build(i)
+          }
+        }
+        if (typeof property !== 'string') return undefined
+        if (property === 'at') {
+          return (index: number) => {
+            const i = index < 0 ? count + index : index
+            return i >= 0 && i < count ? build(i) : undefined
+          }
+        }
+        if (property === 'map') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
+            const out = new Array<unknown>(count)
+            for (let i = 0; i < count; i++) out[i] = callback(build(i), i, self)
+            return out
+          }
+        }
+        if (property === 'forEach') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => void) => {
+            for (let i = 0; i < count; i++) callback(build(i), i, self)
+          }
+        }
+        if (property === 'filter') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
+            const out: McapMessageRef[] = []
+            for (let i = 0; i < count; i++) {
+              const ref = build(i)
+              if (callback(ref, i, self)) out.push(ref)
+            }
+            return out
+          }
+        }
+        if (property === 'slice') {
+          return (start = 0, end = count) => {
+            const from = Math.max(start < 0 ? count + start : start, 0)
+            const to = Math.min(end < 0 ? count + end : end, count)
+            const out: McapMessageRef[] = []
+            for (let i = from; i < to; i++) out.push(build(i))
+            return out
+          }
+        }
+        if (property === 'indexOf') {
+          return (ref: McapMessageRef) => {
+            for (let i = 0; i < count; i++) if (build(i) === ref) return i
+            return -1
+          }
+        }
+        if (property === 'some') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
+            for (let i = 0; i < count; i++) if (callback(build(i), i, self)) return true
+            return false
+          }
+        }
+        if (property === 'every') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
+            for (let i = 0; i < count; i++) if (!callback(build(i), i, self)) return false
+            return true
+          }
+        }
+        if (property === 'find') {
+          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
+            for (let i = 0; i < count; i++) {
+              const ref = build(i)
+              if (callback(ref, i, self)) return ref
+            }
+            return undefined
+          }
+        }
+        if (property === 'toArray' || property === 'values') {
+          return () => {
+            const out: McapMessageRef[] = []
+            for (let i = 0; i < count; i++) out.push(build(i))
+            return out
+          }
+        }
+        if (property === 'keys') {
+          return function* () {
+            for (let i = 0; i < count; i++) yield i
+          }
+        }
+        if (property === 'entries') {
+          return function* () {
+            for (let i = 0; i < count; i++) yield [i, build(i)]
+          }
+        }
+        if (property === 'join') {
+          return (separator = ',') => {
+            const parts: string[] = []
+            for (let i = 0; i < count; i++) parts.push(String(build(i)))
+            return parts.join(separator)
+          }
+        }
+        if (property === 'reduce') {
+          return (
+            callback: (
+              accumulator: unknown,
+              ref: McapMessageRef,
+              index: number,
+              array: McapMessageRef[],
+            ) => unknown,
+            ...rest: unknown[]
+          ) => {
+            let index = 0
+            let accumulator: unknown
+            if (rest.length === 0) {
+              if (count === 0) return undefined
+              accumulator = build(0)
+              index = 1
+            } else {
+              accumulator = rest[0]
+            }
+            for (; index < count; index++) accumulator = callback(accumulator, build(index), index, self)
+            return accumulator
+          }
+        }
+        if (property !== '') {
+          const index = Number(property)
+          if (Number.isInteger(index) && String(index) === property && index >= 0 && index < count) {
+            return build(index)
+          }
+        }
+        return undefined
+      },
+      has(_target, property) {
+        if (property === 'length' || property === Symbol.iterator) return true
+        if (typeof property === 'string') {
+          const index = Number(property)
+          if (Number.isInteger(index) && String(index) === property) return index >= 0 && index < count
+        }
+        return false
+      },
+    }) as unknown as McapMessageRef[]
+    return self
+  }
+}
 
 type IndexState = {
   schemas: Map<number, McapSchema>
   channels: Map<number, McapChannel>
   metadata: McapMetadataIndex[]
   attachments: McapAttachmentIndex[]
-  statistics: McapStatistics | null
-  messages: Map<number, MessageBucket[]>
-  order: number
+  metadataOffsets: Set<number>
+  attachmentOffsets: Set<number>
+  messages: Map<number, ChannelBuilder>
+  chunks: McapChunkRef[]
   messageCount: number
+  minLogTime: bigint | null
+  maxLogTime: bigint | null
 }
 
 function newState(): IndexState {
@@ -643,10 +960,13 @@ function newState(): IndexState {
     channels: new Map(),
     metadata: [],
     attachments: [],
-    statistics: null,
+    metadataOffsets: new Set(),
+    attachmentOffsets: new Set(),
     messages: new Map(),
-    order: 0,
+    chunks: [],
     messageCount: 0,
+    minLogTime: null,
+    maxLogTime: null,
   }
 }
 
@@ -697,24 +1017,36 @@ function addChannel(state: IndexState, channel: McapChannel): void {
   state.channels.set(channel.id, channel)
 }
 
-function addMessage(state: IndexState, ref: McapMessageRef): void {
+function addMessage(state: IndexState, message: MessageInput): void {
+  if (!state.channels.has(message.channelId)) {
+    throw new McapError(
+      McapErrorCodes.MISSING_CHANNEL,
+      `Message references unknown channel ${message.channelId} at byte ${message.offset}.`,
+      message.offset,
+      'missing',
+    )
+  }
   if (state.messageCount >= McapLimits.maxMessages) {
     throw new McapError(
       McapErrorCodes.LIMIT,
-      `Message count exceeds limit ${McapLimits.maxMessages} at byte ${ref.offset}.`,
-      ref.offset,
+      `Message count exceeds limit ${McapLimits.maxMessages} at byte ${message.offset}.`,
+      message.offset,
       'limit',
     )
   }
-  const bucket = state.messages.get(ref.channelId)
-  const entry = { ref, order: state.order++ }
+  let builder = state.messages.get(message.channelId)
+  if (!builder) {
+    builder = new ChannelBuilder()
+    state.messages.set(message.channelId, builder)
+  }
+  builder.push(message)
   state.messageCount++
-  if (bucket) bucket.push(entry)
-  else state.messages.set(ref.channelId, [entry])
+  if (state.minLogTime === null || message.logTime < state.minLogTime) state.minLogTime = message.logTime
+  if (state.maxLogTime === null || message.logTime > state.maxLogTime) state.maxLogTime = message.logTime
 }
 
 function addMetadataIndex(state: IndexState, entry: McapMetadataIndex, offset: number): void {
-  if (state.metadata.some((item) => item.offset === entry.offset)) return
+  if (state.metadataOffsets.has(entry.offset)) return
   if (state.metadata.length >= McapLimits.maxMetadata) {
     throw new McapError(
       McapErrorCodes.LIMIT,
@@ -723,12 +1055,12 @@ function addMetadataIndex(state: IndexState, entry: McapMetadataIndex, offset: n
       'limit',
     )
   }
+  state.metadataOffsets.add(entry.offset)
   state.metadata.push(entry)
 }
 
 function addAttachmentIndex(state: IndexState, entry: McapAttachmentIndex, offset: number): void {
-  const existing = state.attachments.findIndex((item) => item.offset === entry.offset)
-  if (existing >= 0) return
+  if (state.attachmentOffsets.has(entry.offset)) return
   if (state.attachments.length >= McapLimits.maxAttachments) {
     throw new McapError(
       McapErrorCodes.LIMIT,
@@ -737,45 +1069,91 @@ function addAttachmentIndex(state: IndexState, entry: McapAttachmentIndex, offse
       'limit',
     )
   }
+  state.attachmentOffsets.add(entry.offset)
   state.attachments.push(entry)
 }
 
-function finalizeMessages(state: IndexState): Map<number, McapMessageRef[]> {
+function finalizeMessages(state: IndexState, strict: boolean): Map<number, McapMessageRef[]> {
   const messages = new Map<number, McapMessageRef[]>()
   for (const channel of state.channels.values()) messages.set(channel.id, [])
-  for (const [channelId, entries] of state.messages) {
+  for (const [channelId, builder] of state.messages) {
     if (!state.channels.has(channelId)) {
-      const first = entries[0].ref
       throw new McapError(
         McapErrorCodes.MISSING_CHANNEL,
-        `Message references unknown channel ${channelId} at byte ${first.offset}.`,
-        first.offset,
+        `Message references unknown channel ${channelId}.`,
+        0,
         'missing',
       )
     }
-    entries.sort((a, b) => {
-      if (a.ref.logTime < b.ref.logTime) return -1
-      if (a.ref.logTime > b.ref.logTime) return 1
-      return a.order - b.order
-    })
-    messages.set(
-      channelId,
-      entries.map((entry) => entry.ref),
-    )
+    messages.set(channelId, builder.toList(channelId, state.chunks))
   }
-  for (const channel of state.channels.values()) {
-    if (channel.schemaId !== 0 && !state.schemas.has(channel.schemaId)) {
-      throw new McapError(
-        McapErrorCodes.MISSING_SCHEMA,
-        `Channel ${channel.id} references missing schema ${channel.schemaId} at byte ${channel.offset}.`,
-        channel.offset,
-        'missing',
-      )
+  if (strict) {
+    for (const channel of state.channels.values()) {
+      if (channel.schemaId !== 0 && !state.schemas.has(channel.schemaId)) {
+        throw new McapError(
+          McapErrorCodes.MISSING_SCHEMA,
+          `Channel ${channel.id} references missing schema ${channel.schemaId} at byte ${channel.offset}.`,
+          channel.offset,
+          'missing',
+        )
+      }
     }
   }
   return messages
 }
 
+function validateStatistics(
+  state: IndexState,
+  statistics: McapStatistics,
+  chunkCount: number,
+): string | null {
+  if (statistics.messageCount !== BigInt(state.messageCount)) {
+    return `Statistics message count ${statistics.messageCount} does not match ${state.messageCount}`
+  }
+  if (statistics.schemaCount !== state.schemas.size) {
+    return `Statistics schema count ${statistics.schemaCount} does not match ${state.schemas.size}`
+  }
+  if (statistics.channelCount !== state.channels.size) {
+    return `Statistics channel count ${statistics.channelCount} does not match ${state.channels.size}`
+  }
+  if (statistics.attachmentCount !== state.attachments.length) {
+    return `Statistics attachment count ${statistics.attachmentCount} does not match ${state.attachments.length}`
+  }
+  if (statistics.metadataCount !== state.metadata.length) {
+    return `Statistics metadata count ${statistics.metadataCount} does not match ${state.metadata.length}`
+  }
+  if (statistics.chunkCount !== chunkCount) {
+    return `Statistics chunk count ${statistics.chunkCount} does not match ${chunkCount}`
+  }
+  if (state.messageCount === 0) {
+    if (statistics.messageStartTime !== 0n || statistics.messageEndTime !== 0n) {
+      return `Statistics message times do not match an empty message set`
+    }
+  } else if (
+    statistics.messageStartTime !== state.minLogTime ||
+    statistics.messageEndTime !== state.maxLogTime
+  ) {
+    return `Statistics message times ${statistics.messageStartTime}..${statistics.messageEndTime} do not match ${state.minLogTime}..${state.maxLogTime}`
+  }
+  if (statistics.channelMessageCounts.size > 0) {
+    for (const [channelId, count] of statistics.channelMessageCounts) {
+      if (!state.channels.has(channelId)) {
+        return `Statistics channel ${channelId} is missing from the file`
+      }
+      const actual = BigInt(state.messages.get(channelId)?.count ?? 0)
+      if (count !== actual) {
+        return `Statistics channel ${channelId} count ${count} does not match ${actual}`
+      }
+    }
+    for (const channelId of state.channels.keys()) {
+      const actual = state.messages.get(channelId)?.count ?? 0
+      if (actual > 0 && !statistics.channelMessageCounts.has(channelId)) {
+        return `Statistics channel ${channelId} count is missing`
+      }
+    }
+  }
+  return null
+}
 function lz4Error(message: string, offset: number): never {
   throw new McapError(McapErrorCodes.INVALID_RECORD, `Invalid LZ4 chunk at byte ${offset}: ${message}.`, offset)
 }
@@ -911,6 +1289,7 @@ function decompressLz4(input: Uint8Array, expected: number, offset: number): Uin
     if ((flg >> 6) !== 1) lz4Error('unsupported frame version', offset)
     if (((flg >> 1) & 1) !== 0) lz4Error('reserved frame flag set', offset)
     if (((bd >> 7) & 1) !== 0 || (bd & 0x0f) !== 0) lz4Error('reserved frame descriptor bits set', offset)
+    const blockIndependence = ((flg >> 5) & 1) === 1
     const blockChecksum = ((flg >> 4) & 1) === 1
     const contentSize = ((flg >> 3) & 1) === 1
     const contentChecksum = ((flg >> 2) & 1) === 1
@@ -918,7 +1297,7 @@ function decompressLz4(input: Uint8Array, expected: number, offset: number): Uin
     if (dictId) lz4Error('dictionary frames are not supported', offset)
     const blockCode = (bd >> 4) & 7
     if (blockCode < 4 || blockCode > 7) lz4Error('invalid block maximum size', offset)
-    const blockMax = 1 << (2 * blockCode + 14)
+    const blockMax = 1 << (2 * blockCode + 8)
     let declaredSize: bigint | null = null
     if (contentSize) {
       if (ip + 8 > input.length) lz4Error('truncated content size', offset)
@@ -951,16 +1330,18 @@ function decompressLz4(input: Uint8Array, expected: number, offset: number): Uin
       if (blockSize > blockMax) lz4Error('block exceeds maximum size', offset)
       if (blockSize > input.length - ip) lz4Error('block extends past input', offset)
       const blockStart = ip
+      const blockOutputStart = op
       if (uncompressed) {
         if (op + blockSize > output.length) lz4Error('block exceeds declared size', offset)
         output.set(input.subarray(ip, ip + blockSize), op)
         op += blockSize
         ip += blockSize
       } else {
-        const next = lz4Block(input, ip, blockSize, output, op, frameStartOp, offset)
-        op = next
+        const windowStart = blockIndependence ? op : frameStartOp
+        op = lz4Block(input, ip, blockSize, output, op, windowStart, offset)
         ip += blockSize
       }
+      if (op - blockOutputStart > blockMax) lz4Error('block output exceeds maximum size', offset)
       if (blockChecksum) {
         if (ip + 4 > input.length) lz4Error('truncated block checksum', offset)
         const expectedChecksum = view(input).getUint32(ip, true)
@@ -1012,8 +1393,10 @@ type ChunkContents = {
   }[]
 }
 
-function parseChunkContents(records: Uint8Array, chunk: McapChunkRef): ChunkContents {
+function parseChunkContents(records: Uint8Array, chunk: McapChunkRef, state: IndexState): ChunkContents {
   const contents: ChunkContents = { schemas: [], channels: [], messages: [] }
+  const localSchemas = new Map<number, McapSchema>()
+  const localChannels = new Map<number, McapChannel>()
   const dv = view(records)
   let cursor = 0
   while (cursor < records.length) {
@@ -1025,6 +1408,13 @@ function parseChunkContents(records: Uint8Array, chunk: McapChunkRef): ChunkCont
       )
     }
     const opcode = records[cursor]
+    if (opcode !== 0x03 && opcode !== 0x04 && opcode !== 0x05) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Illegal record opcode 0x${opcode.toString(16)} inside chunk at byte ${chunk.offset}.`,
+        chunk.offset,
+      )
+    }
     const lengthBig = dv.getBigUint64(cursor + 1, true)
     if (lengthBig > BigInt(records.length - cursor - 9)) {
       throw new McapError(
@@ -1037,12 +1427,54 @@ function parseChunkContents(records: Uint8Array, chunk: McapChunkRef): ChunkCont
     const payloadStart = cursor + 9
     const payload = new Payload(records.subarray(payloadStart, payloadStart + length), chunk.offset)
     if (opcode === 0x03) {
-      contents.schemas.push(parseSchema(payload, chunk.offset))
+      const schema = parseSchema(payload, chunk.offset)
+      if (schema.id !== 0) {
+        const existing = state.schemas.get(schema.id) ?? localSchemas.get(schema.id)
+        if (existing) {
+          if (!sameSchema(existing, schema)) {
+            throw new McapError(
+              McapErrorCodes.INVALID_RECORD,
+              `Schema ${schema.id} conflicts with an earlier schema inside chunk at byte ${chunk.offset}.`,
+              chunk.offset,
+            )
+          }
+        } else {
+          localSchemas.set(schema.id, schema)
+          contents.schemas.push(schema)
+        }
+      }
     } else if (opcode === 0x04) {
-      contents.channels.push(parseChannel(payload, chunk.offset))
-    } else if (opcode === 0x05) {
+      const channel = parseChannel(payload, chunk.offset)
+      const existing = state.channels.get(channel.id) ?? localChannels.get(channel.id)
+      if (existing) {
+        if (!sameChannel(existing, channel)) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Channel ${channel.id} conflicts with an earlier channel inside chunk at byte ${chunk.offset}.`,
+            chunk.offset,
+          )
+        }
+      } else {
+        localChannels.set(channel.id, channel)
+        contents.channels.push(channel)
+      }
+    } else {
       const message = parseMessage(payload, 'message')
-      contents.messages.push({ ...message, offsetInChunk: cursor })
+      if (!state.channels.has(message.channelId) && !localChannels.has(message.channelId)) {
+        throw new McapError(
+          McapErrorCodes.MISSING_CHANNEL,
+          `Chunk message references unknown channel ${message.channelId} at byte ${chunk.offset}.`,
+          chunk.offset,
+          'missing',
+        )
+      }
+      contents.messages.push({
+        channelId: message.channelId,
+        sequence: message.sequence,
+        logTime: message.logTime,
+        publishTime: message.publishTime,
+        offsetInChunk: cursor,
+      })
     }
     cursor = payloadStart + length
   }
@@ -1056,9 +1488,36 @@ function parseChunkContents(records: Uint8Array, chunk: McapChunkRef): ChunkCont
   return contents
 }
 
-function applyChunkContents(state: IndexState, contents: ChunkContents, chunk: McapChunkRef): void {
+function applyChunkContents(
+  state: IndexState,
+  contents: ChunkContents,
+  chunk: McapChunkRef,
+): void {
+  if (state.schemas.size + contents.schemas.length > McapLimits.maxSchemas) {
+    throw new McapError(
+      McapErrorCodes.LIMIT,
+      `Schema count exceeds limit ${McapLimits.maxSchemas} at byte ${chunk.offset}.`,
+      chunk.offset,
+      'limit',
+    )
+  }
+  if (state.channels.size + contents.channels.length > McapLimits.maxChannels) {
+    throw new McapError(
+      McapErrorCodes.LIMIT,
+      `Channel count exceeds limit ${McapLimits.maxChannels} at byte ${chunk.offset}.`,
+      chunk.offset,
+      'limit',
+    )
+  }
+  if (state.messageCount + contents.messages.length > McapLimits.maxMessages) {
+    throw new McapError(
+      McapErrorCodes.LIMIT,
+      `Message count exceeds limit ${McapLimits.maxMessages} at byte ${chunk.offset}.`,
+      chunk.offset,
+      'limit',
+    )
+  }
   for (const schema of contents.schemas) {
-    if (schema.id === 0) continue
     const existing = state.schemas.get(schema.id)
     if (existing && !sameSchema(existing, schema)) {
       throw new McapError(
@@ -1078,54 +1537,31 @@ function applyChunkContents(state: IndexState, contents: ChunkContents, chunk: M
       )
     }
   }
-  let newSchemas = 0
-  const pendingSchemas = new Set<number>()
-  for (const schema of contents.schemas) {
-    if (schema.id === 0 || state.schemas.has(schema.id) || pendingSchemas.has(schema.id)) continue
-    pendingSchemas.add(schema.id)
-    newSchemas++
+  const newChannelIds = new Set(contents.channels.map((channel) => channel.id))
+  for (const message of contents.messages) {
+    if (!state.channels.has(message.channelId) && !newChannelIds.has(message.channelId)) {
+      throw new McapError(
+        McapErrorCodes.MISSING_CHANNEL,
+        `Chunk message references unknown channel ${message.channelId} at byte ${chunk.offset}.`,
+        chunk.offset,
+        'missing',
+      )
+    }
   }
-  if (state.schemas.size + newSchemas > McapLimits.maxSchemas) {
-    throw new McapError(
-      McapErrorCodes.LIMIT,
-      `Schema count exceeds limit ${McapLimits.maxSchemas} at byte ${chunk.offset}.`,
-      chunk.offset,
-      'limit',
-    )
-  }
-  let newChannels = 0
-  const pendingChannels = new Set<number>()
-  for (const channel of contents.channels) {
-    if (state.channels.has(channel.id) || pendingChannels.has(channel.id)) continue
-    pendingChannels.add(channel.id)
-    newChannels++
-  }
-  if (state.channels.size + newChannels > McapLimits.maxChannels) {
-    throw new McapError(
-      McapErrorCodes.LIMIT,
-      `Channel count exceeds limit ${McapLimits.maxChannels} at byte ${chunk.offset}.`,
-      chunk.offset,
-      'limit',
-    )
-  }
-  if (state.messageCount + contents.messages.length > McapLimits.maxMessages) {
-    throw new McapError(
-      McapErrorCodes.LIMIT,
-      `Message count exceeds limit ${McapLimits.maxMessages} at byte ${chunk.offset}.`,
-      chunk.offset,
-      'limit',
-    )
-  }
-  for (const schema of contents.schemas) addSchema(state, schema)
-  for (const channel of contents.channels) addChannel(state, channel)
+  const chunkIndex = state.chunks.length
+  state.chunks.push(chunk)
+  for (const schema of contents.schemas) state.schemas.set(schema.id, schema)
+  for (const channel of contents.channels) state.channels.set(channel.id, channel)
   for (const message of contents.messages) {
     addMessage(state, {
       channelId: message.channelId,
       sequence: message.sequence,
       logTime: message.logTime,
       publishTime: message.publishTime,
+      chunkIndex,
+      position: message.offsetInChunk,
+      length: 0,
       offset: chunk.offset,
-      location: { kind: 'chunk', chunk: { offset: chunk.offset, length: chunk.length }, offsetInChunk: message.offsetInChunk },
     })
   }
 }
@@ -1189,13 +1625,12 @@ async function readMessageIndexRecord(
     )
   }
   const payload = await readExact(source, offset + 9, length)
-  const parsed = parseMessageIndexEntries(new Payload(payload, offset + 9), offset + 9)
-  return parsed
+  return parseMessageIndexEntries(new Payload(payload, offset + 9), offset + 9)
 }
 
-function validateIndexes(state: IndexState, sourceSize: number, dataLimit: number): void {
+function validateIndexes(state: IndexState, sourceSize: number, dataLimit: number, headerEnd: number): void {
   for (const entry of state.metadata) {
-    if (entry.offset < 8 || entry.length < 9 || entry.offset + entry.length > dataLimit) {
+    if (entry.offset < headerEnd || entry.length < 9 || entry.offset + entry.length > dataLimit) {
       throw new McapError(
         McapErrorCodes.INVALID_RECORD,
         `Metadata index points to invalid range ${entry.offset}+${entry.length}.`,
@@ -1204,7 +1639,7 @@ function validateIndexes(state: IndexState, sourceSize: number, dataLimit: numbe
     }
   }
   for (const entry of state.attachments) {
-    if (entry.offset < 8 || entry.length < 9 || entry.offset + entry.length > dataLimit) {
+    if (entry.offset < headerEnd || entry.length < 9 || entry.offset + entry.length > dataLimit) {
       throw new McapError(
         McapErrorCodes.INVALID_RECORD,
         `Attachment index points to invalid range ${entry.offset}+${entry.length}.`,
@@ -1221,148 +1656,271 @@ function validateIndexes(state: IndexState, sourceSize: number, dataLimit: numbe
   }
 }
 
-async function readSummary(
+type SummaryData = {
+  schemas: Map<number, McapSchema>
+  channels: Map<number, McapChannel>
+  chunkIndexes: ParsedChunkIndex[]
+  attachmentIndexes: McapAttachmentIndex[]
+  metadataIndexes: McapMetadataIndex[]
+  statistics: McapStatistics | null
+}
+
+async function parseSummarySection(
   source: Source,
-  header: McapHeader,
   footer: McapFooter,
   headerEnd: number,
-): Promise<McapFile | null> {
-  try {
-    if (footer.summaryStart === 0) return null
-    if (footer.summaryCrc !== 0) {
-      const actual = await crcRange(source, footer.summaryStart, footer.offset + 25)
-      if (actual !== footer.summaryCrc) return null
+): Promise<SummaryData> {
+  if (footer.summaryStart === 0) {
+    throw new McapError(McapErrorCodes.INVALID_RECORD, `Missing summary section at byte ${footer.offset}.`, footer.offset)
+  }
+  if (footer.summaryStart < headerEnd || footer.summaryStart > footer.offset) {
+    throw new McapError(
+      McapErrorCodes.INVALID_RECORD,
+      `Summary section starts at invalid byte ${footer.summaryStart}.`,
+      footer.summaryStart,
+    )
+  }
+  if (
+    footer.summaryOffsetStart !== 0 &&
+    (footer.summaryOffsetStart < footer.summaryStart || footer.summaryOffsetStart > footer.offset)
+  ) {
+    throw new McapError(
+      McapErrorCodes.INVALID_RECORD,
+      `Summary offset section starts at invalid byte ${footer.summaryOffsetStart}.`,
+      footer.summaryOffsetStart,
+    )
+  }
+  if (footer.summaryCrc !== 0) {
+    const actual = await crcRange(source, footer.summaryStart, footer.offset + 25)
+    if (actual !== footer.summaryCrc) {
+      throw new McapError(
+        McapErrorCodes.CRC_MISMATCH,
+        `Summary CRC mismatch: expected ${footer.summaryCrc.toString(16)}, got ${actual.toString(16)} at byte ${footer.offset + 25}.`,
+        footer.offset + 25,
+      )
     }
-    const state = newState()
-    const chunkIndexes: ParsedChunkIndex[] = []
-    let pos = footer.summaryStart
-    let recordCount = 0
-    while (pos < footer.summaryEnd) {
-      if (recordCount++ >= McapLimits.maxSummaryRecords) {
+  }
+  const state = newState()
+  const chunkIndexes: ParsedChunkIndex[] = []
+  let statistics: McapStatistics | null = null
+  const groups = new Map<number, ParsedSummaryOffset>()
+  const seenOpcodes = new Set<number>()
+  let lastOpcode = 0
+  let pos = footer.summaryStart
+  let recordCount = 0
+  while (pos < footer.summaryEnd) {
+    if (recordCount++ >= McapLimits.maxSummaryRecords) {
+      throw new McapError(
+        McapErrorCodes.LIMIT,
+        `Summary record count exceeds limit ${McapLimits.maxSummaryRecords} at byte ${pos}.`,
+        pos,
+        'limit',
+      )
+    }
+    if (footer.summaryEnd - pos < 9) {
+      throw new McapError(McapErrorCodes.INVALID_RECORD, `Truncated summary record header at byte ${pos}.`, pos)
+    }
+    const head = await readExact(source, pos, 9)
+    const opcode = head[0]
+    if (!SUMMARY_OPCODES.has(opcode)) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Unexpected summary record opcode ${opcode} at byte ${pos}.`,
+        pos,
+      )
+    }
+    const length = bigintToLimit(
+      view(head).getBigUint64(1, true),
+      McapLimits.maxRecordBytes,
+      'summary record length',
+      pos + 1,
+    )
+    if (length > footer.summaryEnd - (pos + 9)) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Summary record at byte ${pos} extends past the summary section.`,
+        pos,
+      )
+    }
+    if (opcode !== lastOpcode) {
+      if (lastOpcode !== 0 && seenOpcodes.has(opcode)) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Summary records are not grouped by opcode at byte ${pos}.`,
+          pos,
+        )
+      }
+      seenOpcodes.add(opcode)
+      lastOpcode = opcode
+      groups.set(opcode, { groupOpcode: opcode, groupStart: pos, groupLength: 0 })
+    }
+    const group = groups.get(opcode)
+    if (group) group.groupLength += 9 + length
+    const payloadOffset = pos + 9
+    const payload = await readExact(source, payloadOffset, length)
+    const p = new Payload(payload, payloadOffset)
+    if (opcode === 0x03) {
+      addSchema(state, parseSchema(p, pos))
+    } else if (opcode === 0x04) {
+      addChannel(state, parseChannel(p, pos))
+    } else if (opcode === 0x08) {
+      const parsed = parseChunkIndex(p, pos)
+      requireSupportedCompression(parsed.compression, pos)
+      chunkIndexes.push(parsed)
+    } else if (opcode === 0x0a) {
+      addAttachmentIndex(state, parseAttachmentIndex(p), pos)
+    } else if (opcode === 0x0b) {
+      statistics = parseStatistics(p, pos)
+    } else if (opcode === 0x0d) {
+      addMetadataIndex(state, parseMetadataIndex(p), pos)
+    }
+    pos = payloadOffset + length
+  }
+  if (pos !== footer.summaryEnd) {
+    throw new McapError(
+      McapErrorCodes.INVALID_RECORD,
+      `Summary records end at ${pos}, expected ${footer.summaryEnd}.`,
+      pos,
+    )
+  }
+  if (footer.summaryOffsetStart !== 0) {
+    const seenGroups = new Set<number>()
+    pos = footer.summaryOffsetStart
+    let offsetRecords = 0
+    while (pos < footer.offset) {
+      if (offsetRecords++ >= McapLimits.maxSummaryRecords) {
         throw new McapError(
           McapErrorCodes.LIMIT,
-          `Summary record count exceeds limit ${McapLimits.maxSummaryRecords} at byte ${pos}.`,
+          `Summary offset record count exceeds limit at byte ${pos}.`,
           pos,
           'limit',
         )
       }
-      if (footer.summaryEnd - pos < 9) {
-        throw new McapError(McapErrorCodes.INVALID_RECORD, `Truncated summary record header at byte ${pos}.`, pos)
-      }
-      const head = await readExact(source, pos, 9)
-      const opcode = head[0]
-      if (!SUMMARY_OPCODES.has(opcode)) {
+      if (footer.offset - pos < 9) {
         throw new McapError(
           McapErrorCodes.INVALID_RECORD,
-          `Unexpected summary record opcode ${opcode} at byte ${pos}.`,
+          `Truncated summary offset header at byte ${pos}.`,
+          pos,
+        )
+      }
+      const head = await readExact(source, pos, 9)
+      if (head[0] !== SUMMARY_OFFSET_OPCODE) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Expected summary offset record at byte ${pos}.`,
           pos,
         )
       }
       const length = bigintToLimit(
         view(head).getBigUint64(1, true),
         McapLimits.maxRecordBytes,
-        'summary record length',
+        'summary offset record length',
         pos + 1,
       )
-      if (length > footer.summaryEnd - (pos + 9)) {
+      if (length < 17 || length > footer.offset - (pos + 9)) {
         throw new McapError(
           McapErrorCodes.INVALID_RECORD,
-          `Summary record at byte ${pos} extends past the summary section.`,
+          `Invalid summary offset record at byte ${pos}.`,
           pos,
         )
       }
-      const payloadOffset = pos + 9
-      const payload = await readExact(source, payloadOffset, length)
-      const p = new Payload(payload, payloadOffset)
-      if (opcode === 0x03) {
-        addSchema(state, parseSchema(p, pos))
-      } else if (opcode === 0x04) {
-        addChannel(state, parseChannel(p, pos))
-      } else if (opcode === 0x08) {
-        const parsed = parseChunkIndex(p, pos)
-        requireSupportedCompression(parsed.compression, pos)
-        chunkIndexes.push(parsed)
-      } else if (opcode === 0x0a) {
-        const parsed = parseAttachmentIndex(p)
-        addAttachmentIndex(state, parsed, pos)
-      } else if (opcode === 0x0b) {
-        state.statistics = parseStatistics(p, pos)
-      } else if (opcode === 0x0d) {
-        const parsed = parseMetadataIndex(p)
-        addMetadataIndex(state, parsed, pos)
+      const payload = await readExact(source, pos + 9, length)
+      const parsed = parseSummaryOffset(new Payload(payload, pos + 9))
+      if (!SUMMARY_OPCODES.has(parsed.groupOpcode)) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Summary offset at byte ${pos} names an unknown group opcode.`,
+          pos,
+        )
       }
-      pos = payloadOffset + length
+      if (parsed.groupLength === 0) {
+        if (parsed.groupStart < footer.summaryStart || parsed.groupStart > footer.summaryEnd) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Empty summary offset at byte ${pos} points outside the summary section.`,
+            pos,
+          )
+        }
+      } else {
+        const group = groups.get(parsed.groupOpcode)
+        if (!group || group.groupStart !== parsed.groupStart || group.groupLength !== parsed.groupLength) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Summary offset at byte ${pos} does not match a summary group.`,
+            pos,
+          )
+        }
+        if (seenGroups.has(parsed.groupOpcode)) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Duplicate summary offset for opcode ${parsed.groupOpcode} at byte ${pos}.`,
+            pos,
+          )
+        }
+        seenGroups.add(parsed.groupOpcode)
+      }
+      pos += 9 + length
     }
-    if (pos !== footer.summaryEnd) {
+    if (pos !== footer.offset) {
       throw new McapError(
         McapErrorCodes.INVALID_RECORD,
-        `Summary records end at ${pos}, expected ${footer.summaryEnd}.`,
+        `Summary offset section ends at ${pos}, expected ${footer.offset}.`,
         pos,
       )
     }
-    if (footer.summaryOffsetStart !== 0) {
-      pos = footer.summaryOffsetStart
-      while (pos < footer.offset) {
-        if (footer.offset - pos < 9) {
-          throw new McapError(
-            McapErrorCodes.INVALID_RECORD,
-            `Truncated summary offset header at byte ${pos}.`,
-            pos,
-          )
-        }
-        const head = await readExact(source, pos, 9)
-        if (head[0] !== SUMMARY_OFFSET_OPCODE) {
-          throw new McapError(
-            McapErrorCodes.INVALID_RECORD,
-            `Expected summary offset record at byte ${pos}.`,
-            pos,
-          )
-        }
-        const length = bigintToLimit(
-          view(head).getBigUint64(1, true),
-          McapLimits.maxRecordBytes,
-          'summary offset record length',
-          pos + 1,
-        )
-        if (length < 17 || length > footer.offset - (pos + 9)) {
-          throw new McapError(
-            McapErrorCodes.INVALID_RECORD,
-            `Invalid summary offset record at byte ${pos}.`,
-            pos,
-          )
-        }
-        const payload = await readExact(source, pos + 9, length)
-        const parsed = parseSummaryOffset(new Payload(payload, pos + 9))
-        if (
-          !SUMMARY_OPCODES.has(parsed.groupOpcode) ||
-          parsed.groupStart < footer.summaryStart ||
-          parsed.groupStart + parsed.groupLength > footer.summaryEnd
-        ) {
-          throw new McapError(
-            McapErrorCodes.INVALID_RECORD,
-            `Summary offset group at byte ${pos} points outside the summary section.`,
-            pos,
-          )
-        }
-        pos += 9 + length
-      }
-      if (pos !== footer.offset) {
+    for (const opcode of groups.keys()) {
+      if (!seenGroups.has(opcode)) {
         throw new McapError(
           McapErrorCodes.INVALID_RECORD,
-          `Summary offset section ends at ${pos}, expected ${footer.offset}.`,
-          pos,
+          `Summary offset section does not cover every summary group at byte ${footer.summaryOffsetStart}.`,
+          footer.summaryOffsetStart,
         )
       }
     }
-    validateIndexes(state, source.size, footer.summaryStart)
-    return await buildSummaryFile(source, header, footer, headerEnd, state, chunkIndexes)
-  } catch (error) {
-    if (error instanceof McapError) {
-      if (error.category === 'limit' || error.category === 'unsupported') throw error
-      return null
-    }
-    throw error
   }
+  validateIndexes(state, source.size, footer.summaryStart, headerEnd)
+  return {
+    schemas: state.schemas,
+    channels: state.channels,
+    chunkIndexes,
+    attachmentIndexes: state.attachments,
+    metadataIndexes: state.metadata,
+    statistics,
+  }
+}
+
+function sortValidateChunkIndexes(
+  chunkIndexes: ParsedChunkIndex[],
+  headerEnd: number,
+  dataLimit: number,
+): ParsedChunkIndex[] {
+  const sorted = [...chunkIndexes].sort((a, b) => a.chunkStartOffset - b.chunkStartOffset || a.offset - b.offset)
+  let previousEnd = -1
+  for (const chunk of sorted) {
+    if (chunk.chunkStartOffset < headerEnd || chunk.chunkLength < 9) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Chunk index points to invalid range at byte ${chunk.offset}.`,
+        chunk.offset,
+      )
+    }
+    if (chunk.chunkStartOffset + chunk.chunkLength > dataLimit) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Chunk index range extends past the data section at byte ${chunk.offset}.`,
+        chunk.offset,
+      )
+    }
+    if (previousEnd >= 0 && chunk.chunkStartOffset < previousEnd) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Duplicate or overlapping chunk index at byte ${chunk.offset}.`,
+        chunk.offset,
+      )
+    }
+    previousEnd = chunk.chunkStartOffset + chunk.chunkLength
+  }
+  return sorted
 }
 
 async function buildSummaryFile(
@@ -1370,27 +1928,32 @@ async function buildSummaryFile(
   header: McapHeader,
   footer: McapFooter,
   headerEnd: number,
-  state: IndexState,
-  chunkIndexes: ParsedChunkIndex[],
+  summary: SummaryData,
 ): Promise<McapFile | null> {
+  const state = newState()
+  state.schemas = summary.schemas
+  state.channels = summary.channels
+  state.metadata = summary.metadataIndexes
+  state.attachments = summary.attachmentIndexes
+  state.metadataOffsets = new Set(state.metadata.map((entry) => entry.offset))
+  state.attachmentOffsets = new Set(state.attachments.map((entry) => entry.offset))
+  const chunkIndexes = sortValidateChunkIndexes(summary.chunkIndexes, headerEnd, footer.summaryStart)
   if (chunkIndexes.length === 0) {
-    const stats = state.statistics
+    const stats = summary.statistics
     if (!stats) return null
-    if (
-      stats.messageCount !== 0n ||
-      stats.chunkCount !== 0 ||
-      stats.schemaCount !== state.schemas.size ||
-      stats.channelCount !== state.channels.size ||
-      stats.attachmentCount !== state.attachments.length ||
-      stats.metadataCount !== state.metadata.length
-    ) {
-      return null
+    const mismatch = validateStatistics(state, stats, 0)
+    if (mismatch) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `${mismatch} at byte ${stats.offset}.`,
+        stats.offset,
+      )
     }
     return {
       header,
       schemas: state.schemas,
       channels: state.channels,
-      messages: finalizeMessages(state),
+      messages: finalizeMessages(state, true),
       metadata: state.metadata,
       attachments: state.attachments,
       statistics: stats,
@@ -1401,38 +1964,20 @@ async function buildSummaryFile(
       issues: [],
     }
   }
-  chunkIndexes.sort((a, b) => a.chunkStartOffset - b.chunkStartOffset)
   for (const chunk of chunkIndexes) {
-    if (chunk.chunkStartOffset < headerEnd || chunk.chunkLength < 9) {
-      throw new McapError(
-        McapErrorCodes.INVALID_RECORD,
-        `Chunk index points to invalid range at byte ${chunk.offset}.`,
-        chunk.offset,
-      )
-    }
-    if (chunk.chunkStartOffset + chunk.chunkLength > footer.summaryStart) {
-      throw new McapError(
-        McapErrorCodes.INVALID_RECORD,
-        `Chunk index range extends past the data section at byte ${chunk.offset}.`,
-        chunk.offset,
-      )
-    }
-    if (chunk.messageIndexOffsets.size === 0) {
-      if (chunk.messageIndexLength !== 0 || chunk.messageStartTime !== 0n || chunk.messageEndTime !== 0n) {
-        return null
-      }
-      continue
-    }
-    if (chunk.uncompressedSize > McapLimits.maxChunkUncompressedBytes) {
-      throw new McapError(
-        McapErrorCodes.LIMIT,
-        `Chunk uncompressed size ${chunk.uncompressedSize} exceeds limit at byte ${chunk.offset}.`,
-        chunk.offset,
-        'limit',
-      )
-    }
-    const entries: { channelId: number; logTime: bigint; offsetInChunk: number; order: number }[] = []
+    if (chunk.messageIndexOffsets.size === 0) return null
+  }
+  for (const chunk of chunkIndexes) {
+    const chunkIndex = state.chunks.length
+    state.chunks.push({ offset: chunk.chunkStartOffset, length: chunk.chunkLength })
     for (const [channelId, indexOffset] of chunk.messageIndexOffsets) {
+      if (indexOffset < chunk.chunkStartOffset + chunk.chunkLength) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Message index at byte ${indexOffset} does not follow its chunk.`,
+          indexOffset,
+        )
+      }
       const messageIndex = await readMessageIndexRecord(source, indexOffset, footer.summaryStart)
       if (messageIndex.channelId !== channelId) {
         throw new McapError(
@@ -1448,47 +1993,43 @@ async function buildSummaryFile(
           indexOffset,
         )
       }
-      for (const entry of messageIndex.entries) {
-        if (entry.offsetInChunk >= chunk.uncompressedSize) {
+      const entries = messageIndex.entries
+      let ascending = true
+      for (let i = 1; i < entries.length; i++) {
+        if (entries[i].offsetInChunk < entries[i - 1].offsetInChunk) {
+          ascending = false
+          break
+        }
+      }
+      const ordered = ascending ? entries : [...entries].sort((a, b) => a.offsetInChunk - b.offsetInChunk)
+      for (const entry of ordered) {
+        if (entry.offsetInChunk + 31 > chunk.uncompressedSize) {
           throw new McapError(
             McapErrorCodes.INVALID_RECORD,
-            `Message index offset ${entry.offsetInChunk} is outside chunk size ${chunk.uncompressedSize} at byte ${indexOffset}.`,
-            indexOffset,
+            `Message index offset ${entry.offsetInChunk} cannot fit inside chunk ${chunk.uncompressedSize} at byte ${chunk.offset}.`,
+            chunk.offset,
           )
         }
-        entries.push({ channelId, logTime: entry.logTime, offsetInChunk: entry.offsetInChunk, order: 0 })
+        addMessage(state, {
+          channelId,
+          sequence: null,
+          logTime: entry.logTime,
+          publishTime: null,
+          chunkIndex,
+          position: entry.offsetInChunk,
+          length: 0,
+          offset: chunk.chunkStartOffset,
+        })
       }
     }
-    entries.sort((a, b) => a.offsetInChunk - b.offsetInChunk)
-    for (const entry of entries) {
-      addMessage(state, {
-        channelId: entry.channelId,
-        sequence: null,
-        logTime: entry.logTime,
-        publishTime: null,
-        offset: chunk.chunkStartOffset,
-        location: {
-          kind: 'chunk',
-          chunk: { offset: chunk.chunkStartOffset, length: chunk.chunkLength },
-          offsetInChunk: entry.offsetInChunk,
-        },
-      })
-    }
   }
-  const stats = state.statistics
-  if (stats) {
-    if (
-      stats.schemaCount !== state.schemas.size ||
-      stats.channelCount !== state.channels.size ||
-      stats.attachmentCount !== state.attachments.length ||
-      stats.metadataCount !== state.metadata.length ||
-      stats.messageCount !== BigInt(state.messageCount) ||
-      stats.chunkCount !== chunkIndexes.length
-    ) {
+  if (summary.statistics) {
+    const mismatch = validateStatistics(state, summary.statistics, chunkIndexes.length)
+    if (mismatch) {
       throw new McapError(
         McapErrorCodes.INVALID_RECORD,
-        `Summary statistics do not match the summary index at byte ${stats.offset}.`,
-        stats.offset,
+        `${mismatch} at byte ${summary.statistics.offset}.`,
+        summary.statistics.offset,
       )
     }
   }
@@ -1496,10 +2037,10 @@ async function buildSummaryFile(
     header,
     schemas: state.schemas,
     channels: state.channels,
-    messages: finalizeMessages(state),
+    messages: finalizeMessages(state, true),
     metadata: state.metadata,
     attachments: state.attachments,
-    statistics: state.statistics,
+    statistics: summary.statistics,
     status: 'complete',
     trailingBytes: 0,
     validBytes: source.size,
@@ -1508,14 +2049,130 @@ async function buildSummaryFile(
   }
 }
 
+async function readSummary(
+  source: Source,
+  header: McapHeader,
+  footer: McapFooter,
+  headerEnd: number,
+): Promise<McapFile | null> {
+  try {
+    const summary = await parseSummarySection(source, footer, headerEnd)
+    return await buildSummaryFile(source, header, footer, headerEnd, summary)
+  } catch (error) {
+    if (error instanceof McapError) {
+      if (error.category === 'limit' || error.category === 'unsupported') throw error
+      return null
+    }
+    throw error
+  }
+}
+
+async function validateScannedSummary(
+  source: Source,
+  footer: McapFooter,
+  headerEnd: number,
+  dataEndEnd: number,
+  summary: SummaryData,
+  state: IndexState,
+): Promise<void> {
+  if (footer.summaryStart !== dataEndEnd) {
+    throw new McapError(
+      McapErrorCodes.INVALID_RECORD,
+      `Summary section starts at byte ${footer.summaryStart}, expected ${dataEndEnd}.`,
+      footer.summaryStart,
+    )
+  }
+  for (const [id, schema] of summary.schemas) {
+    const existing = state.schemas.get(id)
+    if (!existing || !sameSchema(existing, schema)) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Summary schema ${id} does not match the data section at byte ${schema.offset}.`,
+        schema.offset,
+      )
+    }
+  }
+  for (const [id, channel] of summary.channels) {
+    const existing = state.channels.get(id)
+    if (!existing || !sameChannel(existing, channel)) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Summary channel ${id} does not match the data section at byte ${channel.offset}.`,
+        channel.offset,
+      )
+    }
+  }
+  const chunkIndexes = sortValidateChunkIndexes(summary.chunkIndexes, headerEnd, footer.summaryStart)
+  if (chunkIndexes.length > 0) {
+    if (chunkIndexes.length !== state.chunks.length) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `Summary has ${chunkIndexes.length} chunk indexes but the data section has ${state.chunks.length} chunks at byte ${footer.summaryStart}.`,
+        footer.summaryStart,
+      )
+    }
+    for (let i = 0; i < chunkIndexes.length; i++) {
+      const chunk = chunkIndexes[i]
+      const actual = state.chunks[i]
+      if (chunk.chunkStartOffset !== actual.offset || chunk.chunkLength !== actual.length) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Chunk index at byte ${chunk.offset} does not match chunk record at byte ${actual.offset}.`,
+          chunk.offset,
+        )
+      }
+      for (const [channelId, indexOffset] of chunk.messageIndexOffsets) {
+        if (indexOffset < chunk.chunkStartOffset + chunk.chunkLength) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Message index at byte ${indexOffset} does not follow its chunk.`,
+            indexOffset,
+          )
+        }
+        const messageIndex = await readMessageIndexRecord(source, indexOffset, footer.summaryStart)
+        if (messageIndex.channelId !== channelId) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Message index channel ${messageIndex.channelId} does not match chunk index channel ${channelId} at byte ${indexOffset}.`,
+            indexOffset,
+          )
+        }
+        if (!state.channels.has(channelId)) {
+          throw new McapError(
+            McapErrorCodes.INVALID_RECORD,
+            `Message index references unknown channel ${channelId} at byte ${indexOffset}.`,
+            indexOffset,
+          )
+        }
+        for (const entry of messageIndex.entries) {
+          if (entry.offsetInChunk + 31 > chunk.uncompressedSize) {
+            throw new McapError(
+              McapErrorCodes.INVALID_RECORD,
+              `Message index offset ${entry.offsetInChunk} cannot fit inside chunk ${chunk.uncompressedSize} at byte ${chunk.offset}.`,
+              chunk.offset,
+            )
+          }
+        }
+      }
+    }
+  }
+  if (summary.statistics) {
+    const mismatch = validateStatistics(state, summary.statistics, state.chunks.length)
+    if (mismatch) {
+      throw new McapError(
+        McapErrorCodes.INVALID_RECORD,
+        `${mismatch} at byte ${summary.statistics.offset}.`,
+        summary.statistics.offset,
+      )
+    }
+  }
+}
+
 async function scanFile(source: Source, header: McapHeader, headerEnd: number): Promise<McapFile> {
   const state = newState()
   const issues: McapIssue[] = []
   let pos = headerEnd
-  let complete = false
-  const pushIssue = (error: McapError, fallback: number) => {
-    issues.push({ code: error.code, message: error.message, offset: error.offset ?? fallback })
-  }
+  let dataEndEnd = -1
   while (pos < source.size) {
     if (source.size - pos < 9) {
       issues.push({
@@ -1536,67 +2193,88 @@ async function scanFile(source: Source, header: McapHeader, headerEnd: number): 
       break
     }
     if (opcode === 0x02) {
-      if (pos !== source.size - 8 - FOOTER_RECORD_BYTES || view(head).getBigUint64(1, true) !== 20n) {
-        issues.push({
-          code: McapErrorCodes.INVALID_FOOTER,
-          message: `Invalid footer record at byte ${pos}.`,
-          offset: pos,
-        })
-        break
-      }
-      const body = await readExact(source, pos + 9, FOOTER_BODY_BYTES)
-      const dv = view(body)
-      const summaryStart = dv.getBigUint64(0, true)
-      const summaryOffsetStart = dv.getBigUint64(8, true)
-      const footerEnd = pos + FOOTER_RECORD_BYTES
-      if (
-        summaryStart > BigInt(footerEnd) ||
-        summaryOffsetStart > BigInt(footerEnd) ||
-        (summaryStart !== 0n && summaryStart > BigInt(pos)) ||
-        (summaryOffsetStart !== 0n &&
-          (summaryStart === 0n || summaryOffsetStart < summaryStart || summaryOffsetStart > BigInt(pos)))
-      ) {
-        issues.push({
-          code: McapErrorCodes.INVALID_FOOTER,
-          message: `Footer fields are inconsistent at byte ${pos}.`,
-          offset: pos,
-        })
-        break
-      }
-      const magic = await readExact(source, footerEnd, 8)
-      if (!bytesEqual(magic, MAGIC)) {
-        issues.push({
-          code: McapErrorCodes.INVALID_MAGIC,
-          message: `Invalid trailing magic at byte ${footerEnd}.`,
-          offset: footerEnd,
-        })
-        break
-      }
-      pos = footerEnd + 8
-      complete = true
-      break
-    }
-    const cap = opcode === 0x06 ? McapLimits.maxChunkBytes : McapLimits.maxRecordBytes
-    const length = bigintToLimit(
-      view(head).getBigUint64(1, true),
-      cap,
-      opcode === 0x06 ? 'chunk record length' : 'record length',
-      pos + 1,
-    )
-    if (length > source.size - (pos + 9)) {
       issues.push({
         code: McapErrorCodes.INVALID_RECORD,
-        message: `Incomplete record of ${length} bytes at byte ${pos}.`,
+        message: `Missing DataEnd record before footer at byte ${pos}.`,
         offset: pos,
       })
       break
     }
+    const lengthBig = view(head).getBigUint64(1, true)
+    if (opcode === 0x0f) {
+      const remaining = source.size - (pos + 9)
+      if (lengthBig !== 4n) {
+        issues.push({
+          code: McapErrorCodes.INVALID_RECORD,
+          message: lengthBig > BigInt(remaining)
+            ? `Incomplete data end record at byte ${pos}.`
+            : `Invalid data end record length ${lengthBig} at byte ${pos}.`,
+          offset: pos,
+        })
+        break
+      }
+      if (remaining < 4) {
+        issues.push({
+          code: McapErrorCodes.INVALID_RECORD,
+          message: `Incomplete data end record at byte ${pos}.`,
+          offset: pos,
+        })
+        break
+      }
+      const payload = await readExact(source, pos + 9, 4)
+      const dataCrc = view(payload).getUint32(0, true)
+      if (dataCrc !== 0) {
+        const actual = await crcRange(source, 0, pos)
+        if (actual !== dataCrc) {
+          issues.push({
+            code: McapErrorCodes.CRC_MISMATCH,
+            message: `Data section CRC mismatch at byte ${pos}.`,
+            offset: pos,
+          })
+          break
+        }
+      }
+      pos += 13
+      dataEndEnd = pos
+      break
+    }
+    if (lengthBig > BigInt(source.size - (pos + 9))) {
+      issues.push({
+        code: McapErrorCodes.INVALID_RECORD,
+        message: `Incomplete record of ${lengthBig} bytes at byte ${pos}.`,
+        offset: pos,
+      })
+      break
+    }
+    const cap = opcode === 0x06 ? McapLimits.maxChunkRecordBytes : McapLimits.maxRecordBytes
+    const length = bigintToLimit(
+      lengthBig,
+      cap,
+      opcode === 0x06 ? 'chunk record length' : 'record length',
+      pos + 1,
+    )
     const payloadOffset = pos + 9
+    if (opcode > 0x0f) {
+      pos = payloadOffset + length
+      continue
+    }
     try {
+      if (
+        opcode === 0x01 ||
+        opcode === 0x08 ||
+        opcode === 0x0a ||
+        opcode === 0x0b ||
+        opcode === 0x0d ||
+        opcode === 0x0e
+      ) {
+        throw new McapError(
+          McapErrorCodes.INVALID_RECORD,
+          `Unexpected record opcode 0x${opcode.toString(16)} in the data section at byte ${pos}.`,
+          pos,
+        )
+      }
       const payload = await readExact(source, payloadOffset, length)
-      if (opcode === 0x01) {
-        throw new McapError(McapErrorCodes.INVALID_RECORD, `Unexpected header record at byte ${pos}.`, pos)
-      } else if (opcode === 0x03) {
+      if (opcode === 0x03) {
         addSchema(state, parseSchema(new Payload(payload, payloadOffset), pos))
       } else if (opcode === 0x04) {
         addChannel(state, parseChannel(new Payload(payload, payloadOffset), pos))
@@ -1607,26 +2285,20 @@ async function scanFile(source: Source, header: McapHeader, headerEnd: number): 
           sequence: message.sequence,
           logTime: message.logTime,
           publishTime: message.publishTime,
+          chunkIndex: -1,
+          position: payloadOffset + 22,
+          length: message.dataLength,
           offset: pos,
-          location: {
-            kind: 'file',
-            offset: pos,
-            dataOffset: payloadOffset + 22,
-            dataLength: message.dataLength,
-          },
         })
       } else if (opcode === 0x06) {
         const chunk = parseChunk(new Payload(payload, payloadOffset))
         requireSupportedCompression(chunk.compression, pos)
         const records = decodeChunkRecords(chunk, pos)
         const chunkRef = { offset: pos, length: 9 + length }
-        const contents = parseChunkContents(records, chunkRef)
+        const contents = parseChunkContents(records, chunkRef, state)
         applyChunkContents(state, contents, chunkRef)
       } else if (opcode === 0x07) {
         validateMessageIndex(new Payload(payload, payloadOffset), payloadOffset)
-      } else if (opcode === 0x08) {
-        const parsed = parseChunkIndex(new Payload(payload, payloadOffset), pos)
-        requireSupportedCompression(parsed.compression, pos)
       } else if (opcode === 0x09) {
         const parsed = parseAttachment(new Payload(payload, payloadOffset))
         addAttachmentIndex(
@@ -1642,50 +2314,86 @@ async function scanFile(source: Source, header: McapHeader, headerEnd: number): 
           },
           pos,
         )
-      } else if (opcode === 0x0a) {
-        const parsed = parseAttachmentIndex(new Payload(payload, payloadOffset))
-        addAttachmentIndex(state, parsed, pos)
-      } else if (opcode === 0x0b) {
-        state.statistics = parseStatistics(new Payload(payload, payloadOffset), pos)
       } else if (opcode === 0x0c) {
         const parsed = parseMetadata(new Payload(payload, payloadOffset))
         addMetadataIndex(state, { offset: pos, length: 9 + length, name: parsed.name }, pos)
-      } else if (opcode === 0x0d) {
-        const parsed = parseMetadataIndex(new Payload(payload, payloadOffset))
-        addMetadataIndex(state, parsed, pos)
-      } else if (opcode === 0x0e) {
-        parseSummaryOffset(new Payload(payload, payloadOffset))
-      } else if (opcode === 0x0f) {
-        if (length !== 4) {
-          throw new McapError(
-            McapErrorCodes.INVALID_RECORD,
-            `Data end record has length ${length} at byte ${pos}.`,
-            pos,
-          )
-        }
-        const dataCrc = view(payload).getUint32(0, true)
-        if (dataCrc !== 0) {
-          const actual = await crcRange(source, 0, pos)
-          if (actual !== dataCrc) {
-            throw new McapError(
-              McapErrorCodes.CRC_MISMATCH,
-              `Data section CRC mismatch at byte ${pos}.`,
-              pos,
-            )
-          }
-        }
       }
     } catch (error) {
       if (error instanceof McapError) {
         if (error.category === 'limit' || error.category === 'unsupported') throw error
-        pushIssue(error, pos)
+        issues.push({ code: error.code, message: error.message, offset: error.offset ?? pos })
         break
       }
       throw error
     }
     pos = payloadOffset + length
   }
-  const messages = finalizeMessages(state)
+  if (dataEndEnd < 0) {
+    if (issues.length === 0) {
+      issues.push({
+        code: McapErrorCodes.INVALID_RECORD,
+        message: `Missing DataEnd record at byte ${pos}.`,
+        offset: pos,
+      })
+    }
+    return {
+      header,
+      schemas: state.schemas,
+      channels: state.channels,
+      messages: finalizeMessages(state, false),
+      metadata: state.metadata,
+      attachments: state.attachments,
+      statistics: null,
+      status: 'partial',
+      trailingBytes: source.size - pos,
+      validBytes: pos,
+      index: 'scan',
+      issues,
+    }
+  }
+  let statistics: McapStatistics | null = null
+  let tailAccepted = false
+  const footer = await tryReadFooter(source, headerEnd)
+  if (!footer) {
+    issues.push({
+      code: McapErrorCodes.INVALID_FOOTER,
+      message: `Missing or invalid footer at byte ${pos}.`,
+      offset: pos,
+    })
+  } else if (footer.summaryStart === 0) {
+    if (dataEndEnd !== footer.offset) {
+      issues.push({
+        code: McapErrorCodes.INVALID_RECORD,
+        message: `Unexpected bytes between DataEnd and footer at byte ${pos}.`,
+        offset: pos,
+      })
+    } else {
+      tailAccepted = true
+      pos = source.size
+    }
+  } else if (footer.summaryStart !== dataEndEnd) {
+    issues.push({
+      code: McapErrorCodes.INVALID_RECORD,
+      message: `Summary section starts at byte ${footer.summaryStart}, expected ${dataEndEnd}.`,
+      offset: footer.summaryStart,
+    })
+  } else {
+    try {
+      const summary = await parseSummarySection(source, footer, headerEnd)
+      await validateScannedSummary(source, footer, headerEnd, dataEndEnd, summary, state)
+      statistics = summary.statistics
+      tailAccepted = true
+      pos = source.size
+    } catch (error) {
+      if (error instanceof McapError) {
+        if (error.category === 'limit' || error.category === 'unsupported') throw error
+        issues.push({ code: error.code, message: error.message, offset: error.offset ?? pos })
+      } else {
+        throw error
+      }
+    }
+  }
+  const messages = finalizeMessages(state, tailAccepted)
   return {
     header,
     schemas: state.schemas,
@@ -1693,10 +2401,10 @@ async function scanFile(source: Source, header: McapHeader, headerEnd: number): 
     messages,
     metadata: state.metadata,
     attachments: state.attachments,
-    statistics: state.statistics,
-    status: complete ? 'complete' : 'partial',
-    trailingBytes: source.size - pos,
-    validBytes: pos,
+    statistics,
+    status: tailAccepted ? 'complete' : 'partial',
+    trailingBytes: tailAccepted ? 0 : source.size - dataEndEnd,
+    validBytes: tailAccepted ? source.size : dataEndEnd,
     index: 'scan',
     issues,
   }
@@ -1733,13 +2441,12 @@ export async function readMcap(source: Source): Promise<McapFile> {
   const header = parseHeader(new Payload(headerPayload, 17))
   const headerEnd = 17 + headerLength
   const footer = await tryReadFooter(source, headerEnd)
-  if (footer) {
+  if (footer && footer.summaryStart !== 0) {
     const summary = await readSummary(source, header, footer, headerEnd)
     if (summary) return summary
   }
   return await scanFile(source, header, headerEnd)
 }
-
 const chunkCache = new WeakMap<McapFile, { offset: number; records: Uint8Array }>()
 
 async function loadChunkRecords(

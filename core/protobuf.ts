@@ -1,5 +1,6 @@
 export const ProtobufErrorCodes = {
   TRUNCATED: 'truncated',
+  INVALID_OFFSET: 'invalid_offset',
   INVALID_VARINT: 'invalid_varint',
   INVALID_FIELD: 'invalid_field',
   UNSUPPORTED_WIRE_TYPE: 'unsupported_wire_type',
@@ -40,7 +41,18 @@ function view(bytes: Uint8Array): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
 }
 
+function requireOffset(offset: number, label: string): void {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new ProtobufError(
+      ProtobufErrorCodes.INVALID_OFFSET,
+      `Invalid ${label} offset ${offset}.`,
+      Number.isSafeInteger(offset) ? offset : undefined,
+    )
+  }
+}
+
 export function readVarint(bytes: Uint8Array, offset = 0): { value: bigint; offset: number } {
+  requireOffset(offset, 'varint')
   let value = 0n
   let pos = offset
   for (let i = 0; i < 10; i++) {
@@ -71,7 +83,8 @@ export function readVarint(bytes: Uint8Array, offset = 0): { value: bigint; offs
 }
 
 export function readFixed32(bytes: Uint8Array, offset = 0): number {
-  if (offset < 0 || offset + 4 > bytes.length) {
+  requireOffset(offset, 'fixed32')
+  if (offset + 4 > bytes.length) {
     throw new ProtobufError(
       ProtobufErrorCodes.TRUNCATED,
       `Truncated fixed32 at byte ${offset}.`,
@@ -82,7 +95,8 @@ export function readFixed32(bytes: Uint8Array, offset = 0): number {
 }
 
 export function readFixed64(bytes: Uint8Array, offset = 0): bigint {
-  if (offset < 0 || offset + 8 > bytes.length) {
+  requireOffset(offset, 'fixed64')
+  if (offset + 8 > bytes.length) {
     throw new ProtobufError(
       ProtobufErrorCodes.TRUNCATED,
       `Truncated fixed64 at byte ${offset}.`,
@@ -93,14 +107,16 @@ export function readFixed64(bytes: Uint8Array, offset = 0): bigint {
 }
 
 export function readFloat(bytes: Uint8Array, offset = 0): number {
-  if (offset < 0 || offset + 4 > bytes.length) {
+  requireOffset(offset, 'float')
+  if (offset + 4 > bytes.length) {
     throw new ProtobufError(ProtobufErrorCodes.TRUNCATED, `Truncated float at byte ${offset}.`, offset)
   }
   return view(bytes).getFloat32(offset, true)
 }
 
 export function readDouble(bytes: Uint8Array, offset = 0): number {
-  if (offset < 0 || offset + 8 > bytes.length) {
+  requireOffset(offset, 'double')
+  if (offset + 8 > bytes.length) {
     throw new ProtobufError(ProtobufErrorCodes.TRUNCATED, `Truncated double at byte ${offset}.`, offset)
   }
   return view(bytes).getFloat64(offset, true)
