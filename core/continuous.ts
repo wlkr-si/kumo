@@ -10,7 +10,15 @@ import {
   ProtobufError,
 } from './protobuf.ts'
 import { containerRefusal, decodableCodecs, median, sha256 } from './recording.ts'
-import { heldFactor, Refusal, selectTime, type Selection, span, type Timeline } from './select.ts'
+import {
+  heldFactor,
+  Refusal,
+  requestTime,
+  selectTime,
+  type Selection,
+  span,
+  type Timeline,
+} from './select.ts'
 
 export type Directory = { kind: 'directory'; entry: (name: string) => Promise<Source | null> }
 
@@ -59,6 +67,8 @@ type StreamIndex = {
   starts: number[]
   ends: number[]
   nominal: number
+  observed: number
+  fromVideo: boolean
   file: string
   message: { encoding: string; schema: string; schemaEncoding: string } | null
 }
@@ -106,6 +116,7 @@ export type ContinuousIndex = {
   layout: 'package' | 'mcap'
   origin: bigint | null
   videoFile: string | null
+  spanNs: [number, number] | null
   sensors: { source: Source; mcap: McapFile }
   streams: Map<CaptureStreamId, StreamIndex>
   events: CaptureEventRecord[]
@@ -125,6 +136,7 @@ export type OpenedContinuous = {
     coordinates: string | null
     clock: string | null
     originNs: string | null
+    originSource: OriginSource
   }
   end: { reason: string; time: number; captureNs: string } | null
   streams: ContinuousStream[]
@@ -141,6 +153,7 @@ export type OpenedContinuous = {
   timeline: Timeline
   continuous: ContinuousIndex
 }
+type OriginSource = 'manifest' | 'sensors' | 'metadata' | 'first_image' | 'first_sample' | null
 type EventSummary = {
   sampleId: string
   time: number
@@ -248,16 +261,43 @@ function exactNs(value: unknown, raw: string | null, label: string) {
   throw invalidManifest(`${label} must be a whole number of nanoseconds.`)
 }
 
-function rawField(text: string, key: string) {
-  const match = new RegExp(`"${key}"\\s*:\\s*(\\d+)\\s*[,}]`).exec(text)
-  return match ? match[1] : null
+function topLevelNumber(text: string, key: string) {
+  let depth = 0
+  let found: string | null = null
+  let i = 0
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1
+      const name = text.slice(i + 1, j)
+      i = j + 1
+      if (depth === 1 && name === key) {
+        const match = /^\s*:\s*(\d+)\s*[,}]/.exec(text.slice(i))
+        found = match ? match[1] : null
+      }
+      continue
+    }
+    if (c === '{' || c === '[') depth++
+    else if (c === '}' || c === ']') depth--
+    i++
+  }
+  return found
 }
 
-const plainName = (name: unknown): name is string =>
-  typeof name === 'string' && /^[^/\\]+$/.test(name) && name !== '.' && name !== '..'
+export function plainName(name: unknown): name is string {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    !/[/\\]/.test(name) &&
+    Array.from(name).every((c) => c.charCodeAt(0) > 31 && c.charCodeAt(0) !== 127) &&
+    name !== '.' &&
+    name !== '..'
+  )
+}
 
 type Manifest = {
-  status: 'recording' | 'complete'
+  status: 'recording' | 'complete' | 'complete_no_video'
   source: string
   device: string
   created: string
@@ -266,7 +306,14 @@ type Manifest = {
   origin: bigint | null
   endTime: bigint | null
   reason: string | null
-  video: { file: string; codec: string; timescale: number; width: number | null; height: number | null }
+  video: {
+    file: string
+    codec: string
+    timescale: number
+    width: number | null
+    height: number | null
+    frames: number | null
+  }
   sensors: { file: string; streams: string[] }
   counts: Record<string, number> | null
 }
@@ -291,8 +338,8 @@ async function readManifest(source: Source): Promise<Manifest> {
       `This package uses version ${String(m.version)}. Kumo reads version 1.`,
       'unsupported',
     )
-  if (m.status !== 'recording' && m.status !== 'complete')
-    throw invalidManifest('manifest.json status must be recording or complete.')
+  if (m.status !== 'recording' && m.status !== 'complete' && m.status !== 'complete_no_video')
+    throw invalidManifest('manifest.json status must be recording, complete or complete_no_video.')
   for (const key of ['source', 'device', 'created', 'coordinates', 'clock'])
     if (typeof m[key] !== 'string') throw invalidManifest(`manifest.json ${key} must be a string.`)
   if (m.clock !== 'host_uptime_ns') throw invalidManifest('manifest.json clock must be host_uptime_ns.')
@@ -324,8 +371,8 @@ async function readManifest(source: Source): Promise<Manifest> {
     created: m.created as string,
     coordinates: m.coordinates as string,
     clock: m.clock as string,
-    origin: exactNs(m.originNs, rawField(text, 'originNs'), 'originNs'),
-    endTime: exactNs(m.endTimeNs, rawField(text, 'endTimeNs'), 'endTimeNs'),
+    origin: exactNs(m.originNs, topLevelNumber(text, 'originNs'), 'originNs'),
+    endTime: exactNs(m.endTimeNs, topLevelNumber(text, 'endTimeNs'), 'endTimeNs'),
     reason: typeof m.reason === 'string' ? m.reason : null,
     video: {
       file: video.file,
@@ -333,39 +380,42 @@ async function readManifest(source: Source): Promise<Manifest> {
       timescale: video.timescale as number,
       width: size(video.width),
       height: size(video.height),
+      frames:
+        Number.isSafeInteger(video.frames) && (video.frames as number) >= 0 ? (video.frames as number) : null,
     },
     sensors: { file: sensors.file, streams: sensors.streams as string[] },
     counts: counts as Record<string, number> | null,
   }
 }
 
-function sampledEnds(starts: number[], last: number | null) {
-  const steps = starts.slice(1).map((t, i) => t - starts[i])
-  const nominal = median(steps)
-  const ends = starts.map((t, i) => (i + 1 < starts.length ? starts[i + 1] : (last ?? t + nominal)))
-  return { ends, nominal }
+function settle(index: StreamIndex, step: number, end: number | null, continuous: boolean) {
+  const { starts } = index
+  const n = starts.length
+  if (!continuous) index.nominal = 0
+  else if (!index.nominal) index.nominal = step
+  const last = (t: number) => t + Math.max(index.nominal, 1)
+  if (index.fromVideo) {
+    if (n && index.ends[n - 1] <= starts[n - 1]) index.ends[n - 1] = last(starts[n - 1])
+    return
+  }
+  index.ends = starts.map((t, i) => (i + 1 < n ? starts[i + 1] : end !== null && end > t ? end : last(t)))
 }
 
-function sensorIndex(
-  streamId: CaptureStreamId,
-  mcap: McapFile,
-  origin: bigint,
-  file: string,
-  end: bigint | null,
-): StreamIndex {
+function sensorIndex(streamId: CaptureStreamId, mcap: McapFile, origin: bigint, file: string): StreamIndex {
   const channel = [...mcap.channels.values()].find((c) => c.topic === streamId)
   const refs = channel ? (mcap.messages.get(channel.id) ?? []) : []
   const schema = channel ? mcap.schemas.get(channel.schemaId) : undefined
   const samples = refs.map((ref) => ({ captureNs: ref.logTime, ref }))
   const starts = samples.map((s) => Number(s.captureNs - origin))
-  const last = end !== null && starts.length && Number(end - origin) > starts[starts.length - 1]
-  const { ends, nominal } = sampledEnds(starts, streamId === 'image' && last ? Number(end - origin) : null)
+  const observed = median(starts.slice(1).map((t, i) => t - starts[i]))
   return {
     streamId,
     samples,
     starts,
-    ends,
-    nominal,
+    ends: [],
+    nominal: observed,
+    observed,
+    fromVideo: false,
     file,
     message: channel
       ? {
@@ -381,12 +431,15 @@ function videoIndex(track: VideoTrack | null, origin: bigint, file: string): Str
   const presented = track ? presentationOrder(track) : []
   const starts = presented.map((s) => s.presentationTime)
   const ends = presented.map((s) => s.presentationTime + s.duration)
+  const nominal = median(presented.map((s) => s.duration))
   return {
     streamId: 'image',
     samples: starts.map((t) => ({ captureNs: origin + BigInt(t), ref: null })),
     starts,
     ends,
-    nominal: median(presented.map((s) => s.duration)),
+    nominal,
+    observed: nominal,
+    fromVideo: true,
     file,
     message: null,
   }
@@ -428,12 +481,18 @@ async function readEvents(source: Source, mcap: McapFile, index: StreamIndex) {
             Object.entries(value.detail as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
           )
         : {}
+    const count = value.count ?? 0
+    if (!Number.isSafeInteger(count) || (count as number) < 0)
+      throw new RecordingError(
+        'invalid_sample',
+        `Event ${i} has count ${String(count)}. Event counts must be whole numbers of zero or more.`,
+      )
     events.push({
       index: i,
       captureNs: sample.captureNs,
       kind: typeof value.kind === 'string' ? value.kind : 'unknown',
       stream: typeof value.stream === 'string' ? value.stream : null,
-      count: Number.isSafeInteger(value.count) ? (value.count as number) : 0,
+      count: count as number,
       detail,
     })
   }
@@ -457,18 +516,32 @@ type Parts = {
   origin: bigint | null
   files: FileState[]
   sensors: { source: Source; mcap: McapFile; file: string }
-  image: StreamIndex
+  image: StreamIndex | null
   imageInfo: { width?: number; height?: number; decodable: boolean; codec: string }
   finished: boolean
   issues: RecordingError['issue'][]
   manifest: Manifest | null
 }
 
+const consistencyCodes = new Set(['count_mismatch', 'end_mismatch', 'inconsistent_status'])
+
+function sensorSpan(streams: Map<CaptureStreamId, StreamIndex>): [number, number] | null {
+  let first = Number.POSITIVE_INFINITY
+  let last = Number.NEGATIVE_INFINITY
+  for (const id of companionStreams) {
+    const index = streams.get(id) as StreamIndex
+    const n = index.starts.length
+    if (!n) continue
+    first = Math.min(first, index.starts[0])
+    last = Math.max(last, index.ends[n - 1])
+  }
+  return Number.isFinite(first) ? [first, last] : null
+}
+
 async function assemble(parts: Parts): Promise<OpenedContinuous> {
-  const { layout, origin, sensors, image, issues } = parts
+  const { layout, origin, sensors, issues } = parts
   const base = origin ?? 0n
   const streams = new Map<CaptureStreamId, StreamIndex>()
-  streams.set('image', image)
   const known = new Set<string>(captureStreams)
   for (const channel of sensors.mcap.channels.values())
     if (!known.has(channel.topic))
@@ -477,23 +550,89 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
         code: 'unknown_stream',
         message: `Ignored the unknown stream ${channel.topic}.`,
       })
-  const eventIndex = sensorIndex('events', sensors.mcap, base, sensors.file, null)
+  const eventIndex = sensorIndex('events', sensors.mcap, base, sensors.file)
   const events = await readEvents(sensors.source, sensors.mcap, eventIndex)
-  const endEvent = events.find((e) => e.kind === 'end') ?? null
-  const endNs = endEvent?.captureNs ?? null
-  for (const id of captureStreams) {
-    if (id === 'image' || id === 'events') continue
-    streams.set(id, sensorIndex(id, sensors.mcap, base, sensors.file, endNs))
-  }
+  const endEvents = events.filter((e) => e.kind === 'end')
+  const endEvent = endEvents[0] ?? null
+  const image = parts.image ?? sensorIndex('image', sensors.mcap, base, sensors.file)
+  streams.set('image', image)
+  for (const id of captureStreams)
+    if (id !== 'image' && id !== 'events') streams.set(id, sensorIndex(id, sensors.mcap, base, sensors.file))
   streams.set('events', eventIndex)
-  const filePartial = parts.files.some((f) => f.status === 'partial')
-  const complete = parts.finished && !filePartial && endEvent !== null
+  const step =
+    (['image', 'depth', 'pose', 'confidence'] as const)
+      .map((id) => (streams.get(id) as StreamIndex).observed)
+      .find((n) => n > 0) ?? 0
+  const endOffset = endEvent ? Number(endEvent.captureNs - base) : null
+  for (const [id, index] of streams) {
+    const continuous = streamFacts[id].sampling === 'continuous'
+    settle(index, continuous ? step : 0, id === 'image' ? endOffset : null, continuous)
+  }
+  const identity = await sha256(JSON.stringify(parts.identity))
+  const recordingId = `${layout === 'package' ? 'kumoc' : 'mcap'}-${identity}`
+  const sampleId = (streamId: string, i: number) => `${recordingId}/${streamId}/${i}`
+  const eventTime = (e: CaptureEventRecord) => seconds(Number(e.captureNs - base))
+  if (endEvents.length > 1)
+    issues.push({
+      kind: 'invalid',
+      code: 'extra_end',
+      message: `The recording has ${endEvents.length} end events. Kumo uses the first, at ${eventTime(endEvents[0])} s, and ignores ${endEvents
+        .slice(1)
+        .map((e) => sampleId('events', e.index))
+        .join(', ')}.`,
+    })
+  const manifest = parts.manifest
+  if (manifest && manifest.status !== 'recording') {
+    const counted = new Map<string, number>()
+    if (manifest.counts) for (const [id, n] of Object.entries(manifest.counts)) counted.set(id, n)
+    if (manifest.video.frames !== null && manifest.status === 'complete')
+      counted.set('video.frames', manifest.video.frames)
+    const sensorImages = [...sensors.mcap.channels.values()].find((c) => c.topic === 'image')
+    if (layout === 'package' && sensorImages)
+      counted.set('sensor image index', sensors.mcap.messages.get(sensorImages.id)?.length ?? 0)
+    const differ: string[] = []
+    for (const [name, n] of counted) {
+      const id = name === 'video.frames' || name === 'sensor image index' ? 'image' : name
+      const read = streams.get(id as CaptureStreamId)?.samples.length
+      if (read !== undefined && read !== n) differ.push(`${name} claims ${n}, read ${read}`)
+    }
+    if (differ.length)
+      issues.push({
+        kind: 'invalid',
+        code: 'count_mismatch',
+        message: `The recorded counts differ from the samples read: ${differ.join('; ')}.`,
+      })
+    if (endEvent && manifest.endTime !== null && manifest.endTime !== endEvent.captureNs)
+      issues.push({
+        kind: 'invalid',
+        code: 'end_mismatch',
+        message: 'The manifest end time differs from the end event.',
+      })
+    if (endEvent && manifest.reason !== null && manifest.reason !== (endEvent.detail.reason ?? null))
+      issues.push({
+        kind: 'invalid',
+        code: 'end_mismatch',
+        message: 'The manifest end reason differs from the end event.',
+      })
+  }
+  const unfinished = parts.files.filter((f) => f.status === 'partial')
+  const conflicted = issues.some((i) => consistencyCodes.has(i.code))
+  const complete = parts.finished && !unfinished.length && endEvent !== null && !conflicted
   const status = complete ? 'complete' : 'partial'
-  if (!complete)
+  if (!endEvent)
     issues.push({
       kind: 'missing',
       code: 'missing_end',
-      message: 'Partial recording. Recovered complete samples from every stream.',
+      message: 'No end event. Recovered complete samples from every stream.',
+    })
+  for (const f of unfinished)
+    issues.push({
+      kind: 'missing',
+      code: 'unfinished_file',
+      message:
+        f.role === 'manifest'
+          ? 'manifest.json still says recording, so the writer did not finish.'
+          : `${f.name} was not finished by the writer. Kumo read its complete samples.`,
     })
   const tracking: OpenedContinuous['changes']['tracking'] = []
   const trackingIndex = streams.get('tracking') as StreamIndex
@@ -501,19 +640,12 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     if (!sample.ref) continue
     const value = await messageJson(sensors.source, sensors.mcap, sample.ref, 'tracking')
     tracking.push({
-      sampleId: '',
+      sampleId: sampleId('tracking', i),
       time: seconds(trackingIndex.starts[i]),
       state: typeof value.state === 'string' ? value.state : 'unknown',
       reason: typeof value.reason === 'string' ? value.reason : null,
     })
   }
-  const identity = await sha256(JSON.stringify(parts.identity))
-  const recordingId = `${layout === 'package' ? 'kumoc' : 'mcap'}-${identity}`
-  const sampleId = (streamId: string, i: number) => `${recordingId}/${streamId}/${i}`
-  tracking.forEach((t, i) => {
-    t.sampleId = sampleId('tracking', i)
-  })
-  const eventTime = (e: CaptureEventRecord) => seconds(Number(e.captureNs - base))
   const summary = (e: CaptureEventRecord): EventSummary => ({
     sampleId: sampleId('events', e.index),
     time: eventTime(e),
@@ -548,8 +680,8 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
       interval: n ? [seconds(index.starts[0]), seconds(index.starts[n - 1])] : null,
       intervalNs: n ? [index.starts[0], index.starts[n - 1]] : null,
       rate:
-        continuous && index.nominal > 0
-          ? { hz: Math.round((NS / index.nominal) * 1000) / 1000, stepNs: index.nominal }
+        continuous && index.observed > 0
+          ? { hz: Math.round((NS / index.observed) * 1000) / 1000, stepNs: index.observed }
           : null,
       drops,
       gaps: continuous ? streamGaps(index) : [],
@@ -561,7 +693,8 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     if (id === 'image') {
       if (parts.imageInfo.width) stream.width = parts.imageInfo.width
       if (parts.imageInfo.height) stream.height = parts.imageInfo.height
-      if (layout === 'mcap') stream.unavailable = 'mcap_image_unsupported'
+      if (!n) stream.unavailable = 'missing_image'
+      else if (layout === 'mcap') stream.unavailable = 'mcap_image_unsupported'
       else if (!parts.imageInfo.decodable) stream.unavailable = 'unsupported_codec'
     }
     if (!n && id !== 'events') {
@@ -570,18 +703,6 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     }
     return stream
   })
-  if (parts.manifest?.status === 'complete' && parts.manifest.counts) {
-    const counts = parts.manifest.counts
-    const differ = captureStreams.filter(
-      (id) => id in counts && counts[id] !== streams.get(id)?.samples.length,
-    )
-    if (differ.length)
-      issues.push({
-        kind: 'invalid',
-        code: 'count_mismatch',
-        message: `The manifest counts differ from the samples read for ${differ.join(', ')}.`,
-      })
-  }
   issues.push(
     {
       kind: 'missing',
@@ -602,6 +723,9 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     nominal: median(image.ends.map((e, i) => e - image.starts[i])),
     scale: NS,
   }
+  const spanNs: [number, number] | null = image.starts.length
+    ? [image.starts[0], image.ends[image.ends.length - 1]]
+    : sensorSpan(streams)
   return {
     recordingId,
     format: layout === 'package' ? 'KUMOC' : 'MCAP',
@@ -633,13 +757,14 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
       gaps: ofKind('gap'),
     },
     frameTimes: image.starts.map(seconds),
-    span: span(timeline),
+    span: image.starts.length ? span(timeline) : spanNs && [seconds(spanNs[0]), seconds(spanNs[1])],
     issues,
     timeline,
     continuous: {
       layout,
       origin,
-      videoFile: layout === 'package' ? image.file : null,
+      videoFile: layout === 'package' && image.starts.length ? image.file : null,
+      spanNs,
       sensors: { source: sensors.source, mcap: sensors.mcap },
       streams,
       events,
@@ -666,6 +791,25 @@ function mcapIssues(mcap: McapFile, file: string): RecordingError['issue'][] {
   }))
 }
 
+function earliestSample(mcap: McapFile) {
+  const known = new Set<string>(captureStreams)
+  let first: bigint | null = null
+  for (const channel of mcap.channels.values()) {
+    if (!known.has(channel.topic)) continue
+    const refs = mcap.messages.get(channel.id) ?? []
+    if (refs.length && (first === null || refs[0].logTime < first)) first = refs[0].logTime
+  }
+  return first
+}
+
+function inferredOrigin(origin: bigint, from: 'first_image' | 'first_sample'): RecordingError['issue'] {
+  return {
+    kind: 'missing',
+    code: 'origin_inferred',
+    message: `No recorded origin. Times count from the ${from === 'first_image' ? 'first image' : 'first sample'} at capture time ${origin} ns.`,
+  }
+}
+
 export async function openPackage(directory: Directory): Promise<OpenedContinuous> {
   const manifestSource = await directory.entry('manifest.json')
   if (!manifestSource)
@@ -675,21 +819,20 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       'invalid',
     )
   const manifest = await readManifest(manifestSource)
+  const noVideo = manifest.status === 'complete_no_video'
   const videoSource = await directory.entry(manifest.video.file)
   const sensorSource = await directory.entry(manifest.sensors.file)
-  for (const [name, source] of [
-    [manifest.video.file, videoSource],
-    [manifest.sensors.file, sensorSource],
-  ] as const)
-    if (!source)
-      throw new Refusal(
-        'missing_package_file',
-        `The package has no ${name}. Copy the complete NAME.kumoc folder again.`,
-        'missing',
-        { file: name },
-      )
-  const sensors = await openMcap(sensorSource as Source, manifest.sensors.file)
-  const originMeta = await metadataRecord(sensorSource as Source, sensors, 'kumo.origin')
+  const missingMember = (name: string) =>
+    new Refusal(
+      'missing_package_file',
+      `The package has no ${name}. Copy the complete NAME.kumoc folder again.`,
+      'missing',
+      { file: name },
+    )
+  if (!videoSource && !noVideo) throw missingMember(manifest.video.file)
+  if (!sensorSource) throw missingMember(manifest.sensors.file)
+  const sensors = await openMcap(sensorSource, manifest.sensors.file)
+  const originMeta = await metadataRecord(sensorSource, sensors, 'kumo.origin')
   const issues: RecordingError['issue'][] = []
   const sensorOrigin =
     originMeta?.origin_ns && digits.test(originMeta.origin_ns) ? BigInt(originMeta.origin_ns) : null
@@ -699,12 +842,10 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       code: 'origin_mismatch',
       message: 'The manifest origin differs from the sensor file origin. Times use the manifest origin.',
     })
-  const origin = manifest.origin ?? sensorOrigin
   let movie: Movie | null = null
-  const video = videoSource as Source
-  if (video.size > 0) {
+  if (videoSource && videoSource.size > 0) {
     try {
-      movie = await readMovie(video)
+      movie = await readMovie(videoSource)
     } catch (e) {
       if (e instanceof Mp4Error) {
         const refusal = containerRefusal(e)
@@ -728,13 +869,24 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       'unsupported',
       { file: manifest.video.file },
     )
-  const image = videoIndex(track, origin ?? 0n, manifest.video.file)
-  if (image.starts.length && origin === null)
+  const hasImages = !!track && presentationOrder(track).length > 0
+  let origin = manifest.origin ?? sensorOrigin
+  let originSource: OriginSource =
+    manifest.origin !== null ? 'manifest' : sensorOrigin !== null ? 'sensors' : null
+  if (origin === null && hasImages)
     throw new Refusal(
       'missing_origin',
       'The package has video samples but no origin time, so capture times cannot be recovered.',
       'missing',
     )
+  if (origin === null) {
+    origin = earliestSample(sensors)
+    if (origin !== null) {
+      originSource = 'first_sample'
+      issues.push(inferredOrigin(origin, 'first_sample'))
+    }
+  }
+  const image = videoIndex(track, origin ?? 0n, manifest.video.file)
   if (image.starts.length && image.starts[0] !== 0)
     issues.push({
       kind: 'invalid',
@@ -748,11 +900,11 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       message: `${manifest.video.file} ends inside a fragment. Recovered complete samples and ignored ${movie.trailingBytes} trailing bytes.`,
     })
   issues.push(...mcapIssues(sensors, manifest.sensors.file))
-  if (manifest.status === 'complete' && sensors.status === 'partial')
+  if (manifest.status !== 'recording' && sensors.status === 'partial')
     issues.push({
       kind: 'invalid',
       code: 'inconsistent_status',
-      message: 'The manifest says complete but the sensor file was not finished.',
+      message: 'The manifest says the capture finished but the sensor file was not finished.',
     })
   const codecs = track ? [...new Set(track.descriptions.map((d) => d.codec))] : [manifest.video.codec]
   const files: FileState[] = [
@@ -760,20 +912,21 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       name: 'manifest.json',
       role: 'manifest',
       size: manifestSource.size,
-      status: manifest.status === 'complete' ? 'complete' : 'partial',
+      status: manifest.status === 'recording' ? 'partial' : 'complete',
       validBytes: manifestSource.size,
       trailingBytes: 0,
     },
-    {
+  ]
+  if (videoSource)
+    files.push({
       name: manifest.video.file,
       role: 'video',
-      size: video.size,
-      status: !movie || movie.partial ? 'partial' : 'complete',
-      validBytes: video.size - (movie?.trailingBytes ?? 0),
+      size: videoSource.size,
+      status: movie ? (movie.partial ? 'partial' : 'complete') : noVideo ? 'complete' : 'partial',
+      validBytes: videoSource.size - (movie?.trailingBytes ?? 0),
       trailingBytes: movie?.trailingBytes ?? 0,
-    },
-    mcapFileState(manifest.sensors.file, 'sensors', sensorSource as Source, sensors),
-  ]
+    })
+  files.push(mcapFileState(manifest.sensors.file, 'sensors', sensorSource, sensors))
   return assemble({
     layout: 'package',
     identity: [
@@ -796,10 +949,11 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       coordinates: manifest.coordinates,
       clock: manifest.clock,
       originNs: origin === null ? null : String(origin),
+      originSource,
     },
     origin,
     files,
-    sensors: { source: sensorSource as Source, mcap: sensors, file: manifest.sensors.file },
+    sensors: { source: sensorSource, mcap: sensors, file: manifest.sensors.file },
     image,
     imageInfo: {
       width: track?.width ?? manifest.video.width ?? undefined,
@@ -807,7 +961,7 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
       decodable: codecs.every((c) => decodableCodecs.includes(c)),
       codec: codecs.join(','),
     },
-    finished: manifest.status === 'complete',
+    finished: manifest.status !== 'recording',
     issues,
     manifest,
   })
@@ -821,6 +975,18 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
       'unsupported_recording',
       'This MCAP file has no kumo.capture metadata, so it is not a Kumo continuous recording.',
       'unsupported',
+    )
+  if (capture.version !== '1')
+    throw new Refusal(
+      'unsupported_version',
+      `This MCAP recording uses version ${capture.version ?? 'none'}. Kumo reads version 1.`,
+      'unsupported',
+    )
+  if (capture.clock !== 'host_uptime_ns')
+    throw new Refusal(
+      'invalid_metadata',
+      'The kumo.capture clock must be host_uptime_ns, so these sample times cannot be read.',
+      'invalid',
     )
   const originMeta = await metadataRecord(source, mcap, 'kumo.origin')
   const issues: RecordingError['issue'][] = []
@@ -836,16 +1002,21 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
       code: 'origin_mismatch',
       message: 'The first image is not at the recorded origin. Times use the recorded origin.',
     })
-  const origin = metaOrigin ?? firstImage
-  issues.push(...mcapIssues(mcap, 'The MCAP file'))
-  const events = [...mcap.channels.values()].find((c) => c.topic === 'events')
-  const eventRefs = events ? (mcap.messages.get(events.id) ?? []) : []
-  let endNs: bigint | null = null
-  for (const ref of eventRefs) {
-    const value = await messageJson(source, mcap, ref, 'events')
-    if (value.kind === 'end') endNs = ref.logTime
+  let origin = metaOrigin
+  let originSource: OriginSource = metaOrigin !== null ? 'metadata' : null
+  if (origin === null && firstImage !== null) {
+    origin = firstImage
+    originSource = 'first_image'
+    issues.push(inferredOrigin(origin, 'first_image'))
   }
-  const image = sensorIndex('image', mcap, origin ?? 0n, 'mcap', endNs)
+  if (origin === null) {
+    origin = earliestSample(mcap)
+    if (origin !== null) {
+      originSource = 'first_sample'
+      issues.push(inferredOrigin(origin, 'first_sample'))
+    }
+  }
+  issues.push(...mcapIssues(mcap, 'The MCAP file'))
   const sorted = (record: Record<string, string> | null) =>
     record ? Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) : null
   const width = Number(originMeta?.video_width)
@@ -877,11 +1048,12 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
       coordinates: capture.coordinates ?? null,
       clock: capture.clock ?? null,
       originNs: origin === null ? null : String(origin),
+      originSource,
     },
     origin,
     files: [mcapFileState('mcap', 'recording', source, mcap)],
     sensors: { source, mcap, file: 'mcap' },
-    image,
+    image: null,
     imageInfo: {
       width: Number.isSafeInteger(width) && width > 0 ? width : undefined,
       height: Number.isSafeInteger(height) && height > 0 ? height : undefined,
@@ -897,6 +1069,28 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
 export function imageCaptureNs(opened: OpenedContinuous, index: number) {
   const image = opened.continuous.streams.get('image') as StreamIndex
   return image.samples[index].captureNs
+}
+
+export type SensorSelection = {
+  requested: number
+  image: null
+  reason: 'missing_image'
+  ticks: { scale: number; requested: number }
+}
+
+export function selectSensorTime(opened: OpenedContinuous, time: number | string): SensorSelection {
+  const { seconds: requested, units: t } = requestTime(time, NS)
+  const range = opened.continuous.spanNs
+  if (!range || t < range[0] || t >= range[1])
+    throw new Refusal(
+      'out_of_range',
+      opened.span
+        ? `Choose a time from ${opened.span[0]} s up to but not including ${opened.span[1]} s.`
+        : 'This recording has no samples to select.',
+      'request',
+      { requested, available: opened.span },
+    )
+  return { requested, image: null, reason: 'missing_image', ticks: { scale: NS, requested: t } }
 }
 
 function exactSeconds(ns: number) {
@@ -917,17 +1111,44 @@ export type CompanionSample = {
   value?: unknown
 }
 
-type Located = { index: number; selection: Selection | null } | { reason: string }
+type Located =
+  { index: number; interval: [number, number] | null; gap: Selection['gap'] } | { reason: string }
 
-function locate(opened: OpenedContinuous, index: StreamIndex, t: number): Located {
+function sharedIndex(index: StreamIndex, offset: number) {
+  const { starts } = index
+  let lo = 0
+  let hi = starts.length - 1
+  let found: number | null = null
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (starts[mid] < offset) lo = mid + 1
+    else if (starts[mid] > offset) hi = mid - 1
+    else {
+      found = mid
+      lo = mid + 1
+    }
+  }
+  return found
+}
+
+function locate(opened: OpenedContinuous, index: StreamIndex, t: number, imageNs: bigint | null): Located {
   const { starts } = index
   if (!starts.length) return { reason: 'no_samples' }
+  const continuous = streamFacts[index.streamId].sampling === 'continuous'
+  if (continuous && imageNs !== null) {
+    const shared = sharedIndex(index, Number(imageNs - (opened.continuous.origin ?? 0n)))
+    if (shared !== null)
+      return {
+        index: shared,
+        interval: [seconds(starts[shared]), seconds(index.ends[shared])],
+        gap: null,
+      }
+  }
   if (t < starts[0]) return { reason: 'before_first_sample' }
-  const facts = streamFacts[index.streamId]
-  if (facts.sampling !== 'continuous') {
+  if (!continuous) {
     let i = starts.length - 1
     while (starts[i] > t) i--
-    return { index: i, selection: null }
+    return { index: i, interval: null, gap: null }
   }
   const timeline: Timeline = {
     recordingId: opened.recordingId,
@@ -939,7 +1160,7 @@ function locate(opened: OpenedContinuous, index: StreamIndex, t: number): Locate
   }
   try {
     const selection = selectTime(timeline, exactSeconds(t))
-    return { index: selection.sample.index, selection }
+    return { index: selection.sample.index, interval: selection.interval, gap: selection.gap }
   } catch (e) {
     if (e instanceof Refusal && e.issue.code === 'out_of_range') return { reason: 'after_last_sample' }
     throw e
@@ -956,6 +1177,10 @@ async function sampleValue(opened: OpenedContinuous, streamId: CaptureStreamId, 
     return { width: image.width, height: image.height, encoding: image.encoding, step: image.step }
   }
   return undefined
+}
+
+export function companionAvailable(sample: CompanionSample) {
+  return sample.index !== null && !sample.gap
 }
 
 export async function companionAt(
@@ -979,7 +1204,7 @@ export async function companionAt(
     reason,
   })
   if (streamId === 'mesh') return empty('final_sections_at_stop')
-  const found = locate(opened, index, t)
+  const found = locate(opened, index, t, imageNs)
   if ('reason' in found) return empty(found.reason)
   const i = found.index
   const sample = index.samples[i]
@@ -991,9 +1216,9 @@ export async function companionAt(
     captureNs: String(sample.captureNs),
     offsetNs: imageNs === null ? null : Number(sample.captureNs - imageNs),
     sameCapture: imageNs !== null && sample.captureNs === imageNs,
-    interval: found.selection ? found.selection.interval : null,
-    gap: found.selection ? found.selection.gap : null,
-    reason: found.selection?.gap ? 'in_gap' : null,
+    interval: found.interval,
+    gap: found.gap,
+    reason: found.gap ? 'in_gap' : null,
   }
   if (withValue) {
     const value = await sampleValue(opened, streamId, sample)
@@ -1080,8 +1305,8 @@ export async function companionPayload(opened: OpenedContinuous, streamId: Compa
   }
 }
 
-export async function continuousSamples(opened: OpenedContinuous, imageIndex: number, t: number) {
-  const imageNs = imageCaptureNs(opened, imageIndex)
+export async function continuousSamples(opened: OpenedContinuous, imageIndex: number | null, t: number) {
+  const imageNs = imageIndex === null ? null : imageCaptureNs(opened, imageIndex)
   const samples: CompanionSample[] = []
   for (const id of captureStreams) {
     if (id === 'image') continue
@@ -1096,10 +1321,11 @@ const unavailable = (reason: string) => ({ available: false as const, reason })
 export function continuousOperations(opened: OpenedContinuous, samples?: CompanionSample[]) {
   const count = (id: CaptureStreamId) => opened.streams.find((s) => s.streamId === id)?.sampleCount ?? 0
   const image = opened.streams.find((s) => s.streamId === 'image')
-  const paired = (id: CaptureStreamId) => {
+  const atTime = (id: CaptureStreamId) => {
     if (!count(id)) return unavailable(`missing_${id}`)
     if (!samples) return available
-    return samples.find((s) => s.streamId === id)?.sameCapture ? available : unavailable(`missing_${id}`)
+    const sample = samples.find((s) => s.streamId === id)
+    return sample && companionAvailable(sample) ? available : unavailable(`missing_${id}`)
   }
   const metric = !count('depth')
     ? unavailable('missing_depth')
@@ -1109,25 +1335,28 @@ export function continuousOperations(opened: OpenedContinuous, samples?: Compani
         ? unavailable('missing_pose')
         : unavailable('unsupported_format')
   return {
-    image: !image?.sampleCount
-      ? unavailable('missing_image')
-      : image.unavailable
-        ? unavailable(image.unavailable)
-        : available,
-    depthSample: paired('depth'),
-    pose: paired('pose'),
+    image: image?.unavailable ? unavailable(image.unavailable) : available,
+    depthSample: atTime('depth'),
+    pose: atTime('pose'),
     metricLength: metric,
     meshExport: count('mesh') ? unavailable('unsupported_format') : unavailable('missing_mesh'),
     pointCloud: metric,
   }
 }
 
-export async function describeContinuous(opened: OpenedContinuous, at?: { index: number; time: number }) {
-  if (at && (!Number.isInteger(at.index) || at.index < 0 || at.index >= opened.frameTimes.length))
+export async function describeContinuous(
+  opened: OpenedContinuous,
+  at?: { index: number | null; timeNs: number },
+) {
+  if (
+    at &&
+    at.index !== null &&
+    (!Number.isInteger(at.index) || at.index < 0 || at.index >= opened.frameTimes.length)
+  )
     throw new RecordingError('frame_out_of_range', 'Frame out of range.')
-  const samples = at
-    ? [
-        {
+  const image =
+    at && at.index !== null
+      ? {
           streamId: 'image',
           sampleId: `${opened.recordingId}/image/${at.index}`,
           index: at.index,
@@ -1135,10 +1364,10 @@ export async function describeContinuous(opened: OpenedContinuous, at?: { index:
           captureNs: String(imageCaptureNs(opened, at.index)),
           offsetNs: 0,
           sameCapture: true,
-        },
-        ...(await continuousSamples(opened, at.index, at.time)),
-      ]
-    : null
+          reason: null,
+        }
+      : { streamId: 'image', sampleId: null, index: null, reason: 'missing_image' }
+  const companions = at ? await continuousSamples(opened, at.index, at.timeNs) : null
   const { recordingId, format, version, status, trailingBytes, files, capture, end, streams, changes } =
     opened
   return {
@@ -1155,11 +1384,8 @@ export async function describeContinuous(opened: OpenedContinuous, at?: { index:
     frameTimes: opened.frameTimes,
     span: opened.span,
     issues: opened.issues,
-    samples,
-    operations: continuousOperations(
-      opened,
-      samples?.filter((s): s is CompanionSample => s.streamId !== 'image'),
-    ),
+    samples: companions ? [image, ...companions] : null,
+    operations: continuousOperations(opened, companions ?? undefined),
   }
 }
 

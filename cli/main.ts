@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, type FileHandle, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, type FileHandle, lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -17,6 +17,8 @@ import {
   type Directory,
   imageCaptureNs,
   type OpenedContinuous,
+  plainName,
+  selectSensorTime,
 } from '../core/continuous.ts'
 import { cloud, dimensions, glb, grouped, obj, ply, surface, type Box } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
@@ -74,7 +76,7 @@ const usage = [
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
   '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
-  '          missing_depth and other missing_STREAM, 4 unsupported_format, mcap_image_unsupported,',
+  '          missing_STREAM and missing_image, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
 ].join('\n')
 
@@ -199,16 +201,32 @@ function folderInput(path: string, handles: FileHandle[]): Directory {
   return {
     kind: 'directory',
     entry: async (name) => {
+      if (!plainName(name))
+        throw new Refusal(
+          'invalid_manifest',
+          'A package member must be a plain file name inside the package.',
+          'invalid',
+          { file: 'manifest.json' },
+        )
       const target = join(path, name)
+      let info: Awaited<ReturnType<typeof lstat>>
       try {
-        if (!(await stat(target)).isFile()) return null
+        info = await lstat(target)
       } catch (e) {
         if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
         throw fileRefusal(e, 'input')
       }
+      if (info.isSymbolicLink())
+        throw new Refusal(
+          'invalid_manifest',
+          `The package member ${name} is a symbolic link. Kumo reads only files stored inside the package.`,
+          'invalid',
+          { file: name },
+        )
+      if (!info.isFile()) return null
       let file: FileHandle
       try {
-        file = await open(target, 'r')
+        file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW)
       } catch (e) {
         throw fileRefusal(e, 'input')
       }
@@ -389,6 +407,13 @@ async function run() {
   const frame = values.frame !== undefined ? scalar(values.frame, 0) : undefined
   const time = values.time
   if (time !== undefined) requestTime(time, null)
+  if (action === 'companion') {
+    argument(
+      (companionStreams as readonly string[]).includes(positionals[2]),
+      `Choose a stream: ${companionStreams.join(', ')}.`,
+    )
+    argument(time !== undefined, 'Give --time S in seconds.')
+  }
   const crop = values.crop !== undefined ? (list(values.crop, 6) as Box) : undefined
   if (crop)
     requireValue(
@@ -427,8 +452,8 @@ async function run() {
             'unsupported',
           )
         : new Refusal(
-            'missing_depth',
-            'This clip has no depth, confidence, pose, calibration or tracking samples.',
+            `missing_${positionals[2]}`,
+            `This clip has no ${positionals[2]} samples. A clip carries images only.`,
             'unavailable',
           )
     }
@@ -596,14 +621,14 @@ async function runContinuous(
 ) {
   if (action === 'describe') {
     argument(frame === undefined || time === undefined, 'Choose --frame or --time, not both.')
-    const selection = time === undefined ? null : selectTime(opened.timeline, time)
-    const index = selection ? selection.sample.index : frame
-    const at =
-      index === undefined
+    const chosen = time === undefined ? null : continuousSelection(opened, time)
+    const at = chosen
+      ? { index: chosen.index, timeNs: chosen.timeNs }
+      : frame === undefined
         ? undefined
-        : { index, time: selection?.ticks ? selection.ticks.requested : (opened.timeline.starts[index] ?? 0) }
+        : { index: frame, timeNs: opened.timeline.starts[frame] ?? 0 }
     const description = await describeContinuous(opened, at)
-    print(selection ? { ...description, selection } : description)
+    print(chosen ? { ...description, selection: chosen.selection } : description)
     return
   }
   if (action === 'frame') {
@@ -618,6 +643,19 @@ async function runContinuous(
   refuse(refusal.issue, refusal.details)
 }
 
+function continuousSelection(opened: OpenedContinuous, time: string) {
+  if (opened.frameTimes.length) {
+    const selection = selectTime(opened.timeline, time)
+    return {
+      selection,
+      index: selection.sample.index as number | null,
+      timeNs: selection.ticks ? selection.ticks.requested : 0,
+    }
+  }
+  const selection = selectSensorTime(opened, time)
+  return { selection, index: null, timeNs: selection.ticks.requested }
+}
+
 async function saveContinuousFrame(
   opened: OpenedContinuous,
   input: string,
@@ -627,6 +665,12 @@ async function saveContinuousFrame(
   argument(time !== undefined, 'Give --time S in seconds. Use describe --frame N to inspect by index.')
   argument(extname(out).toLowerCase() === '.png', 'Choose a new .png path for a video frame.')
   const image = opened.streams.find((s) => s.streamId === 'image')
+  if (image?.unavailable === 'missing_image')
+    throw new Refusal(
+      'missing_image',
+      'This recording has no video images. Read its sensor samples with describe --time and companion.',
+      'unavailable',
+    )
   if (image?.unavailable === 'mcap_image_unsupported')
     throw new Refusal(
       'mcap_image_unsupported',
@@ -669,15 +713,10 @@ async function saveCompanion(
   time: string | undefined,
 ) {
   argument(time !== undefined, 'Give --time S in seconds.')
-  argument(
-    (companionStreams as readonly string[]).includes(stream),
-    `Choose a stream: ${companionStreams.join(', ')}.`,
-  )
   const streamId = stream as CompanionStreamId
-  const selection = selectTime(opened.timeline, time)
-  const imageNs = imageCaptureNs(opened, selection.sample.index)
-  const t = selection.ticks ? selection.ticks.requested : 0
-  const found = await companionAt(opened, streamId, t, imageNs, false)
+  const { selection, index, timeNs } = continuousSelection(opened, time)
+  const imageNs = index === null ? null : imageCaptureNs(opened, index)
+  const found = await companionAt(opened, streamId, timeNs, imageNs, false)
   if (found.index === null || found.gap) {
     const detail = found.gap
       ? `The ${streamId} stream has a gap from ${found.gap.start} s to ${found.gap.end} s. The last sample before it is at ${found.time} s.`
@@ -706,11 +745,10 @@ async function saveCompanion(
     ...found,
     file: payload.file,
     ...('value' in payload ? { value: payload.value } : {}),
-    image: {
-      sampleId: selection.sampleId,
-      time: selection.actual,
-      captureNs: String(imageNs),
-    },
+    image:
+      'sampleId' in selection && imageNs !== null
+        ? { sampleId: selection.sampleId, time: selection.actual, captureNs: String(imageNs) }
+        : null,
     selection,
   })
 }
