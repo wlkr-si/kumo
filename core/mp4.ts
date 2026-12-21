@@ -865,7 +865,7 @@ function parseCtts(bytes: Uint8Array, offset: number): { entries: CttsEntry[]; t
   for (let i = 0; i < entryCount; i++) {
     const pos = 8 + i * 8
     const count = dv.getUint32(pos, false)
-    const sampleOffset = version === 0 ? dv.getUint32(pos + 4, false) : dv.getInt32(pos + 4, false)
+    const sampleOffset = dv.getInt32(pos + 4, false)
     totalSamples += count
     if (totalSamples > MAX_SAMPLES) {
       throw new Mp4Error(
