@@ -75,7 +75,11 @@ export function selectTime(timeline: Timeline, seconds: number): Selection {
     interval: [toSeconds(start), toSeconds(end)],
     gap:
       t >= covered
-        ? { start: toSeconds(covered), end: toSeconds(next), distance: toSeconds(t - start) }
+        ? {
+            start: toSeconds(covered),
+            end: toSeconds(next),
+            distance: Math.round((seconds - toSeconds(start)) * 1e9) / 1e9,
+          }
         : null,
     ticks: scale ? { scale, requested: t, actual: start, interval: [start, end] } : null,
   }

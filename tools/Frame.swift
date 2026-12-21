@@ -14,12 +14,16 @@ struct Arguments {
   let value: Int64
   let scale: Int32
   let output: String
+  let mimeType: String?
 }
+
+let containerTypes = ["mp4": "video/mp4", "mov": "video/quicktime"]
 
 func parseArguments(_ arguments: [String]) throws -> Arguments {
   var options: [String: String] = [:]
   var index = 0
-  let known: Set<String> = ["--input", "--time-value", "--time-scale", "--out"]
+  let required: Set<String> = ["--input", "--time-value", "--time-scale", "--out"]
+  let known = required.union(["--type"])
   while index < arguments.count {
     let name = arguments[index]
     guard known.contains(name) else {
@@ -34,7 +38,7 @@ func parseArguments(_ arguments: [String]) throws -> Arguments {
     options[name] = arguments[index + 1]
     index += 2
   }
-  for name in known.sorted() where options[name] == nil {
+  for name in required.sorted() where options[name] == nil {
     throw Failure(code: "invalid_arguments", message: "Missing \(name)")
   }
   guard let value = Int64(options["--time-value"]!), value >= 0 else {
@@ -50,8 +54,16 @@ func parseArguments(_ arguments: [String]) throws -> Arguments {
   guard !options["--input"]!.isEmpty, !options["--out"]!.isEmpty else {
     throw Failure(code: "invalid_arguments", message: "--input and --out must not be empty")
   }
+  var mimeType: String? = nil
+  if let type = options["--type"] {
+    guard let mime = containerTypes[type] else {
+      throw Failure(code: "invalid_arguments", message: "--type must be mp4 or mov")
+    }
+    mimeType = mime
+  }
   return Arguments(
-    input: options["--input"]!, value: value, scale: scale, output: options["--out"]!)
+    input: options["--input"]!, value: value, scale: scale, output: options["--out"]!,
+    mimeType: mimeType)
 }
 
 func rotationDegrees(_ transform: CGAffineTransform) -> Int {
@@ -125,7 +137,9 @@ func decode(_ arguments: Arguments) async throws -> [String: Any] {
   if FileManager.default.fileExists(atPath: arguments.output) {
     throw Failure(code: "output_exists", message: "Output already exists: refusing to overwrite")
   }
-  let asset = AVURLAsset(url: URL(fileURLWithPath: arguments.input))
+  let asset = AVURLAsset(
+    url: URL(fileURLWithPath: arguments.input),
+    options: arguments.mimeType.map { [AVURLAssetOverrideMIMETypeKey: $0] })
   let tracks: [AVAssetTrack]
   do {
     guard try await asset.load(.isReadable) else {

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, open, unlink, writeFile } from 'node:fs/promises'
-import { join, resolve, extname } from 'node:path'
+import { constants } from 'node:fs'
+import { access, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
@@ -45,17 +46,20 @@ const usage = [
   '  Pixel coordinates are zero-based in the native depth grid. Output paths must be new.',
   '  FILE is a KUMO/1 scan or an H.264 MP4/MOV clip, detected from its content. SCAN commands need depth.',
   '  Frames  --frame N is zero-based in presentation order. --time S is seconds from the start of the',
-  '          recording. Video times round to the nearest tick of the track time base.',
-  '          A sample is shown from its time until the next sample starts, so a time exactly on a',
-  '          boundary selects the later sample. The last sample ends after its duration (video) or 1/hz',
-  `          (KUMO). If a sample is held longer than ${heldFactor} × the typical step (KUMO 1/hz, video`,
-  '          median duration) or a hole follows it, a time inside the gap selects the preceding sample',
-  '          and reports gap start, end and distance (requested minus actual). Times before the first',
-  '          sample or at or after the end are out_of_range.',
+  '          recording. Video times first round to the nearest tick of the track time base, halves',
+  '          rounding up, and the rounded time is checked against the span and boundaries. A sample',
+  '          is shown from its time until the next sample starts, so a time exactly on a boundary',
+  '          selects the later sample, and of samples sharing a timestamp the last one wins. The last',
+  '          sample ends after its duration (video) or 1/hz (KUMO). If a sample is held longer than',
+  `          ${heldFactor} × the typical step (KUMO 1/hz, video median duration) or a hole follows it, a`,
+  '          time inside the gap selects the preceding sample and reports gap start, end and distance',
+  '          (requested minus actual seconds, to the nanosecond). Times before the first sample or at',
+  '          or after the end are out_of_range.',
   '  Errors  Structured reasons print {"error":{"kind","code","message"}} on stdout. Exit 1 operation',
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
-  '          recording, 7 decode_failed or exact_frame_unavailable.',
+  '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
+  '          or output_unwritable. File errors never repeat the path.',
 ].join('\n')
 
 const flags = [
@@ -83,6 +87,10 @@ const exitCodes: Record<string, number> = {
   frame_out_of_range: 3,
   sample_out_of_range: 3,
   missing_decoder: 5,
+  input_not_found: 8,
+  input_unreadable: 8,
+  output_unwritable: 8,
+  file_error: 8,
   decode_failed: 7,
   exact_frame_unavailable: 7,
 }
@@ -93,6 +101,68 @@ function refuse(issue: RecordingError['issue'], extra: Record<string, unknown> =
 }
 function argument(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Refusal('invalid_argument', message, 'request')
+}
+const structuredActions = ['describe', 'frame']
+const valueOptions = ['--time', '--frame']
+function normalise(argv: string[]) {
+  if (!structuredActions.includes(argv[0])) return argv
+  const out: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const next = argv[i + 1]
+    if (valueOptions.includes(argv[i]) && next !== undefined && /^-(\d|\.\d)/.test(next)) {
+      out.push(`${argv[i]}=${next}`)
+      i++
+    } else out.push(argv[i])
+  }
+  return out
+}
+function fileRefusal(e: unknown, side: 'input' | 'output') {
+  const code = (e as NodeJS.ErrnoException)?.code
+  if (side === 'input') {
+    if (code === 'ENOENT' || code === 'ENOTDIR')
+      return new Refusal('input_not_found', 'The input file does not exist. Check the path.', 'request')
+    return new Refusal(
+      'input_unreadable',
+      `The input file cannot be read${code ? ` (${code})` : ''}. Choose a readable regular file.`,
+      'request',
+    )
+  }
+  if (code === 'EEXIST')
+    return new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  if (code === 'ENOENT' || code === 'ENOTDIR')
+    return new Refusal(
+      'output_unwritable',
+      'The output folder does not exist. Create it or choose another path.',
+      'request',
+    )
+  return new Refusal(
+    'output_unwritable',
+    `The output cannot be written${code ? ` (${code})` : ''}. Choose a folder you can write to.`,
+    'request',
+  )
+}
+async function requireInput(path: string) {
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(path)
+  } catch (e) {
+    throw fileRefusal(e, 'input')
+  }
+  if (!info.isFile())
+    throw new Refusal(
+      'input_unreadable',
+      'The input is not a regular file. Choose a recording or clip.',
+      'request',
+    )
+}
+async function requireOutputFolder(path: string) {
+  try {
+    const info = await stat(dirname(resolve(path)))
+    if (!info.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' })
+    await access(dirname(resolve(path)), constants.W_OK)
+  } catch (e) {
+    throw fileRefusal(e, 'output')
+  }
 }
 const decoder = () => fileURLToPath(new URL('kumo-frame', import.meta.url))
 const unavailableMessages: Record<string, string> = {
@@ -111,7 +181,7 @@ function runDecoder(args: string[]) {
     })
   })
 }
-async function decodeFrame(file: string, out: string, selection: Selection) {
+async function decodeFrame(file: string, out: string, selection: Selection, type: 'mp4' | 'mov') {
   const ticks = selection.ticks
   if (!ticks) throw new Refusal('decode_failed', 'This sample has no tick time.', 'invalid')
   try {
@@ -132,6 +202,8 @@ async function decodeFrame(file: string, out: string, selection: Selection) {
     String(ticks.scale),
     '--out',
     resolve(out),
+    '--type',
+    type,
   ])
   if (result.missing)
     throw new Refusal('missing_decoder', 'The Mac frame decoder dist/kumo-frame could not start.', 'missing')
@@ -204,7 +276,22 @@ function list(input: string | undefined, len: number) {
 }
 
 async function run() {
-  const { values, positionals } = parseArgs({ options, allowPositionals: true })
+  const argv = normalise(process.argv.slice(2))
+  const structured = structuredActions.includes(argv[0])
+  let parsed: ReturnType<typeof parseArgs<{ options: typeof options; allowPositionals: true }>>
+  try {
+    parsed = parseArgs({ args: argv, options, allowPositionals: true })
+  } catch (e) {
+    if (!structured) throw e
+    throw new Refusal(
+      'invalid_argument',
+      `${String((e as Error).message)
+        .split('\n')[0]
+        .replace(/\.?$/, '.')} Run ./kumo --help for usage.`,
+      'request',
+    )
+  }
+  const { values, positionals } = parsed
   const [action, input, out] = positionals
   if (!action || action === 'help') {
     console.log(usage)
@@ -221,14 +308,24 @@ async function run() {
     extract: ['frame'],
     measure: ['a', 'b', 'known'],
   }
-  requireValue(
+  const check: (ok: unknown, message: string) => asserts ok = structured ? argument : requireValue
+  check(
     Object.hasOwn(allowed, action) &&
       input &&
       positionals.length === (['points', 'mesh', 'extract', 'frame'].includes(action) ? 3 : 2),
-    usage,
+    structured
+      ? action === 'frame'
+        ? 'Use ./kumo frame FILE NEW_IMAGE --time S.'
+        : 'Use ./kumo describe FILE [--frame N | --time S].'
+      : usage,
   )
   for (const key of Object.keys(values))
-    requireValue(allowed[action].includes(key), `Unsupported option for ${action} --${key}`)
+    check(allowed[action].includes(key), `Unsupported option for ${action} --${key}`)
+  if (structured && values.frame !== undefined)
+    argument(
+      values.frame.trim() !== '' && Number.isInteger(Number(values.frame)),
+      'Give --frame as a zero-based whole number.',
+    )
   const frame = values.frame !== undefined ? scalar(values.frame, 0) : undefined
   let time: number | undefined
   if (values.time !== undefined) {
@@ -244,7 +341,14 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
-  const file = await open(input, 'r')
+  if (structured) await requireInput(input)
+  let file: Awaited<ReturnType<typeof open>>
+  try {
+    file = await open(input, 'r')
+  } catch (e) {
+    if (structured) throw fileRefusal(e, 'input')
+    throw e
+  }
   try {
     const { size } = await file.stat()
     const source: Source = {
@@ -428,7 +532,13 @@ async function run() {
     } else print({ ...report, ...(out ? { path: resolve(out) } : {}) })
   } catch (e) {
     if (e instanceof Refusal) refuse(e.issue, e.details)
-    else if (e instanceof RecordingError && ['describe', 'frame'].includes(action)) refuse(e.issue)
+    else if (e instanceof RecordingError && structured) refuse(e.issue)
+    else if (structured && /^E[A-Z]+$/.test(String((e as NodeJS.ErrnoException)?.code)))
+      refuse({
+        kind: 'request',
+        code: 'file_error',
+        message: `A file operation failed (${(e as NodeJS.ErrnoException).code}).`,
+      })
     else throw e
   } finally {
     await file.close()
@@ -485,6 +595,7 @@ async function saveFrame(
   const operations = operationAvailability(opened, selection.sample.index)
   if (await exists(out))
     throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  await requireOutputFolder(out)
   let saved: Record<string, unknown>
   if (opened.format === 'KUMO') {
     if (!operations.image.available)
@@ -494,9 +605,7 @@ async function saveFrame(
     try {
       await save(out, bytes)
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-      throw e
+      throw fileRefusal(e, 'output')
     }
     saved = {
       format: 'jpeg',
@@ -505,7 +614,7 @@ async function saveFrame(
       rotation: 0,
       transformApplied: false,
     }
-  } else saved = await decodeFrame(input, out, selection)
+  } else saved = await decodeFrame(input, out, selection, opened.format === 'MOV' ? 'mov' : 'mp4')
   print({
     path: resolve(out),
     recordingId: opened.recordingId,
