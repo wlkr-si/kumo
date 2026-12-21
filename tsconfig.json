@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target":"ES2023","module":"ESNext","moduleResolution":"Bundler",
+    "lib":["ES2023","DOM","DOM.Iterable"],"types":["node"],
+    "strict":true,"skipLibCheck":true,"noEmit":true,"allowImportingTsExtensions":true
+  },
+  "include":["core/**/*.ts","cli/**/*.ts","web/**/*.ts"]
+}

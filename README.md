@@ -1,0 +1,53 @@
+# Kumo
+
+[![Part of WLKR.SI](https://wlkr.si/badge.svg)](https://wlkr.si)
+
+Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
+
+**Today** you can scan a room or a stationary object with a LiDAR iPhone, open the recording offline, measure between points and export geometry. The CLI returns JSON for tools and agents. Camera images and depth stay on your devices unless you share them.
+
+**Next goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports. [Roadmap](docs/roadmap.md) · [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) · [Agent guide](AGENTS.md)
+
+## Try it on a Mac
+
+Use Node.js 22 or later, npm and the macOS Swift compiler. The build generates a synthetic office, so you can try the whole example without an iPhone or an account.
+
+```sh
+git clone https://github.com/wlkr-si/kumo.git
+cd kumo
+npm ci
+npm run build
+./kumo inspect dist/office.kumo
+./kumo measure dist/office.kumo --a 4,22,59 --b 4,93,56 --known 2
+out=$(mktemp -d)
+./kumo mesh dist/office.kumo "$out/desk.glb" --class table
+```
+
+The synthetic office has **18 frames and 67 mesh sections**. The table mesh spans 2.00 × 0.78 × 0.82 m along X, Y and Z. The selected pixels near opposite edges of the desktop are about 1.995 m apart. The difference comes from where the points land on the simulated surface. Check real dimensions against a tape before relying on a tight fit.
+
+Open `dist/index.html` in a browser to explore the same room offline. Drag to orbit, Shift-drag to pan and scroll to zoom. Press **F** to fit, **T** for plan view or **M** to measure. Drop a different recording onto the scene to inspect it.
+
+## Record your own space
+
+1. [Build the iPhone app](docs/build.md#iphone) with Xcode and your own signing team. Capture requires a LiDAR iPhone with iOS 18 or later.
+2. Allow camera access. Wait for **Tracking**, tap the record button and walk a slow arc around a desk for 15–30 seconds. Keep some of the previous view in sight. Tap stop.
+3. Use **Share recording** to AirDrop the file to your Mac. Keep a private backup. Recordings contain full camera images, including objects outside a later crop.
+
+KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Ordinary video import, automatic object search and alignment across recordings are planned.
+
+## Work with a recording
+
+```sh
+scan=dist/office.kumo
+out=$(mktemp -d)
+./kumo --help
+./kumo quality "$scan" > "$out/quality.json"
+./kumo extract "$scan" "$out/frames" --frame 9
+./kumo points "$scan" "$out/cloud.ply" --voxel 0.01 --confidence 2
+```
+
+Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
+
+[Field guide](docs/field.md) · [Recording format](docs/recording.md) · [Build from source](docs/build.md) · [Report an issue](https://github.com/wlkr-si/kumo/issues/new) · [MIT license](LICENSE)
+
+Please use the synthetic office or a small generated example in public reports. Keep personal footage, scans, extracted frames and location details private.

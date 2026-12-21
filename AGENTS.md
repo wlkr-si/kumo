@@ -1,0 +1,29 @@
+# Working on Kumo
+
+Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
+
+**First goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports.
+
+## Pick up a task
+
+1. Read the [roadmap](docs/roadmap.md) and the [live tracker](https://github.com/wlkr-si/kumo/issues). Start with the earliest open milestone. Take an open child issue whose blockers are closed and which has no active owner. If an issue was assigned explicitly, follow that scope.
+2. Read its acceptance criteria. Confirm the current command with `./kumo --help` after [building](docs/build.md). For a baseline use `./kumo inspect dist/office.kumo` and `./kumo quality dist/office.kumo`.
+3. Keep one observable outcome per change. Include the issue number, exact commands, a success, a failure and any unverified device behavior. Keep status and dependencies on GitHub.
+
+## Preserve the mission
+
+- A recording can outlive the camera and the model that read it. Preserve originals and keep measured observations, reconstructions, inferences and proposed edits distinct. An answer should point back to its recording, time and region.
+- Check what the selected sample supports. Missing depth, scale, pose or clock alignment stays unknown. A sighting says when an object was visible. Use independent tape readings for fit.
+- Keep capture simple. Store and process locally. Use the generated office for public examples. Keep real camera images, video, scans, derivatives, private paths, credentials and signing material out of commits, issues and releases.
+- Put decisions and validation in the shared core. Expose each new action and its state programmatically with stable IDs, structured results, actionable failures and help. The viewer and agents use the same operations.
+
+## Find the code
+
+| Area | Start here |
+| --- | --- |
+| iPhone capture | `ios/Kumo/Scanner.swift`, `ios/Kumo/Sensors.swift`, `shared/Recording.swift` |
+| Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, [KUMO/1](docs/recording.md) |
+| Clients | `cli/main.ts`, `web/main.ts`, `web/worker.ts` |
+| Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
+
+Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.

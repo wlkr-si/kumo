@@ -1,0 +1,77 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
+import { build } from 'esbuild'
+
+mkdirSync('dist', { recursive: true })
+mkdirSync('.build', { recursive: true })
+const read = (p) => readFileSync(p, 'utf8')
+const base64 = (p) => readFileSync(p).toString('base64')
+const font = (n) => `node_modules/@fontsource-variable/${n}`
+const woff = (n) => base64(`${font(n)}/files/${n}-latin-wght-normal.woff2`)
+if (
+  !existsSync('.build/fixture') ||
+  ['tools/Fixture.swift', 'shared/Recording.swift'].some(
+    (f) => statSync(f).mtimeMs > statSync('.build/fixture').mtimeMs,
+  )
+) {
+  execFileSync(
+    'xcrun',
+    ['swiftc', '-O', '-o', '.build/fixture', 'shared/Recording.swift', 'tools/Fixture.swift'],
+    { stdio: 'inherit' },
+  )
+}
+const dest = `.build/fixture-${randomUUID()}.kumo`
+execFileSync('.build/fixture', [dest], { stdio: 'inherit' })
+const fixture = gzipSync(readFileSync(dest)).toString('base64')
+renameSync(dest, 'dist/office.kumo')
+await build({
+  entryPoints: ['cli/main.ts'],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node22',
+  outfile: 'dist/cli.mjs',
+})
+async function bundle(entry, define = {}) {
+  const built = await build({
+    entryPoints: [entry],
+    write: false,
+    format: 'iife',
+    minify: true,
+    legalComments: 'none',
+    bundle: true,
+    platform: 'browser',
+    target: 'es2022',
+    define,
+  })
+  return built.outputFiles[0].text
+}
+const worker = await bundle('web/worker.ts')
+const script = await bundle('web/main.ts', { workerText: JSON.stringify(worker) })
+const style = read('web/style.css')
+  .replace('SPACE_FONT', woff('space-grotesk'))
+  .replace('JET_FONT', woff('jetbrains-mono'))
+const licenses = [
+  'node_modules/three/LICENSE',
+  `${font('space-grotesk')}/LICENSE`,
+  `${font('jetbrains-mono')}/LICENSE`,
+]
+  .map(read)
+  .join('\n\n')
+const result = read('web/index.html')
+  .replaceAll('MARK_DATA', `data:image/svg+xml;base64,${base64('web/mark.svg')}`)
+  .replace(/<style id="style">\s*<\/style>/, () => `<style>${style}</style>`)
+  .replace('KUMO_FIXTURE', () => fixture)
+  .replace(
+    /<script id="application">\s*<\/script>/,
+    () => `<script>${script.replaceAll(/<\/script/gi, '<\\/script')}</script>`,
+  )
+  .replace(
+    '</body>',
+    () =>
+      `<template id="licenses">${licenses.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</template></body>`,
+  )
+writeFileSync('dist/index.html', result)
+console.log(`kumo · offline viewer ready · ${(Buffer.byteLength(result) / 1e6).toFixed(2)} MB`)

@@ -1,0 +1,37 @@
+# Build Kumo
+
+## Mac tools
+
+Use Node.js 22 or newer, npm and the macOS Swift compiler from Xcode or its command line tools. Run the commands from the repository root.
+
+```sh
+npm ci
+npm run check
+npm run build
+./kumo inspect dist/office.kumo
+./kumo viewer
+```
+
+The viewer command prints the local path to a standalone HTML file. The CLI and viewer use the same generated office. The build bundles the viewer scripts, fonts and dependency licenses. `npm run package` also produces `dist/Kumo.html` and `dist/Kumo-Mac.zip`. The package uses an explicit list of files and checks the recording is synthetic.
+
+For a change to the reader, compare the output on the synthetic office and a deliberately incomplete copy. Preserve every complete observation and report the missing tail. Check the affected command on both a valid and an invalid input. For a viewer change, compare the same action in the viewer and the CLI.
+
+## iPhone
+
+Use Xcode with the iOS SDK, the Metal Toolchain and [XcodeGen](https://github.com/yonaskolb/XcodeGen). If the shader compiler is missing, install the Metal Toolchain in Xcode's Components settings or run `xcodebuild -downloadComponent MetalToolchain`.
+
+```sh
+xcodegen generate
+xcrun swift-format lint --strict --recursive shared ios/Kumo tools/Fixture.swift
+xcodebuild -project Kumo.xcodeproj -scheme Kumo -configuration Debug \
+  -destination 'generic/platform=iOS' -derivedDataPath .build/ios \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+This compiles the app without signing. To capture, open `Kumo.xcodeproj` in Xcode, select the Kumo target, choose your own team in **Signing and Capabilities** and replace the example bundle identifier with a unique one. Run on a LiDAR iPhone with iOS 18 or later. Local signing selections in the generated project are ignored by Git and reset when you regenerate it.
+
+Keep shared settings in `project.yml`. Keep personal identifiers and provisioning files local. Verify camera permission, tracking, each overlay, stop, share and recovery on a real phone. An unsigned build only checks compilation.
+
+## Reporting results
+
+Include the commit, input kind, relevant command, result and known limitations. Use synthetic examples in public. For a physical measurement, share the method and aggregate errors without images, exact locations or private file paths. See the [field guide](field.md).

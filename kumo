@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+if [[ ! -f "$root/dist/cli.mjs" ]]; then
+    printf 'Run npm ci and npm run build in %s first.\n' "$root" >&2
+    exit 1
+fi
+case "${1:-}" in
+    viewer) printf '%s\n' "$root/dist/index.html" ;;
+    sample)
+        [[ $# -eq 2 ]] || { echo 'Use ./kumo sample NEW_FILE.kumo' >&2; exit 1; }
+        node -e 'const fs=require("node:fs"); fs.copyFileSync(process.argv[1],process.argv[2],fs.constants.COPYFILE_EXCL)' "$root/dist/office.kumo" "$2"
+        ;;
+    blend) shift; exec node "$root/tools/blend.mjs" "$@" ;;
+    --help|-h) exec node "$root/dist/cli.mjs" help ;;
+    *) exec node "$root/dist/cli.mjs" "$@" ;;
+esac

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101211">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; worker-src blob:; connect-src 'none'">
+<link rel="icon" href="MARK_DATA">
+<title>kumo / scan viewer</title>
+<style id="style"></style>
+</head>
+<body>
+<header>
+    <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
+    <div class="divider"></div>
+    <span id="name">Reference office</span><span id="source">Synthetic</span>
+    <div class="spacer"></div>
+    <button type="button" id="guide" aria-label="Guide and shortcuts">Guide <kbd>?</kbd></button>
+    <button type="button" id="open" class="primary"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V6h7l2 3h9v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/></svg>Open scan</button>
+    <input type="file" id="file" hidden accept=".kumo">
+</header>
+<main>
+    <section id="stage" aria-label="Interactive 3D scan">
+        <div id="canvas"></div>
+        <div class="tools">
+            <fieldset class="modes" aria-label="View mode">
+                <button type="button" data-mode="points" aria-pressed="true">Points</button>
+                <button type="button" data-mode="mesh" aria-pressed="false">Mesh</button>
+                <button type="button" data-mode="signal" aria-pressed="false">Signal</button>
+            </fieldset>
+            <div class="spacer"></div>
+            <button type="button" id="measure" aria-label="Measure" aria-pressed="false" title="Measure (M)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 16 13-13 5 5-13 13-5-5Zm4-4 2 2m1-5 2 2m1-5 2 2"/></svg><span>Measure</span></button>
+            <button type="button" id="home" aria-label="Fit scan" title="Fit scan (F)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+        </div>
+        <div id="notice" role="status">Reading reference office…</div>
+        <div class="bottom">
+            <div class="line"><span id="scale"></span><span id="legend"></span><div class="spacer"></div><button type="button" id="top" aria-pressed="false">Top view</button></div>
+            <div class="playback">
+                <button type="button" id="play" aria-label="Play scan"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor"/></svg></button>
+                <input id="frame" type="range" min="0" max="1" value="1" aria-label="Capture frame">
+                <output id="count">— / —</output>
+            </div>
+        </div>
+    </section>
+    <aside>
+        <section id="summary">
+            <div class="row"><h1>Recording</h1><span class="live" id="duration">— s</span></div>
+            <div id="mobile-name"></div>
+            <figure id="preview"><img alt="Original camera frame" id="photo"><figcaption id="time"></figcaption></figure>
+            <dl>
+                <dt id="entity">Points</dt><dd id="total">—</dd>
+                <dt>High confidence</dt><dd id="quality">—</dd>
+                <dt>Depth grid</dt><dd id="grid">—</dd>
+                <dt>File size</dt><dd id="size">—</dd>
+            </dl>
+            <div id="warning" role="status" hidden></div>
+        </section>
+        <section class="filters">
+            <h2>Geometry</h2>
+            <div id="point-settings">
+                <div class="row"><label for="voxel">Voxel size</label><output id="spacing">20 mm</output></div>
+                <input id="voxel" type="range" min="5" max="90" step="5" value="20">
+                <div class="row"><label for="min">Confidence</label><select id="min"><option value="0">All</option><option value="1" selected>Medium +</option><option value="2">High</option></select></div>
+            </div>
+            <div id="mesh-settings" hidden>
+                <div class="row"><label for="category">Surface</label><select id="category"><option value="">All classes</option></select></div>
+                <label class="row" for="wire">Wireframe <input id="wire" type="checkbox"></label>
+            </div>
+            <div class="row"><label for="cut">Height cut</label><output id="height">Full</output></div>
+            <input id="cut" type="range" min="1" max="100" value="100">
+            <div class="row"><span>Span · m</span><output id="span">—</output></div>
+        </section>
+        <section class="actions">
+            <button type="button" id="save" class="full"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span id="export">Export points · PLY</span></button>
+            <button type="button" id="copy" class="full">Copy scan JSON</button>
+        </section>
+    </aside>
+</main>
+<footer>
+    <span class="local"><i></i>Local only</span><span id="footnote">Drag to orbit · Shift to pan · Scroll to zoom</span>
+    <div class="spacer"></div><span>kumo / 0.1</span>
+</footer>
+<dialog id="help">
+    <div class="row"><h2>Using Kumo</h2><button type="button" id="close" aria-label="Close guide">Close</button></div>
+    <p>Record on a LiDAR iPhone, then AirDrop the .kumo file to your Mac. Open it here or drop it onto the scene. Files stay in this browser.</p>
+    <p>Drag to orbit. Shift-drag or use two fingers to pan. Pinch or scroll to zoom. Use <kbd>F</kbd> to fit, <kbd>T</kbd> for a plan view, and <kbd>M</kbd> to pick two points. Press Escape to clear a measurement.</p>
+    <p>Points show the sampled color. Signal shows ARKit confidence in mint, amber and red. The timeline reveals accumulated points and the original image. Mesh is the final surface snapshot.</p>
+    <p>Voxel size controls how observations are combined. Height cut hides geometry above a level. Use the CLI for full-resolution work. Check important dimensions with a tape.</p>
+    <div class="example"><code id="command">./kumo inspect dist/office.kumo</code><button type="button" id="copy-command">Copy</button></div>
+    <button type="button" id="sample">Open synthetic office</button>
+</dialog>
+<script type="application/octet-stream" id="fixture">KUMO_FIXTURE</script>
+<script id="application"></script>
+</body>
+</html>
