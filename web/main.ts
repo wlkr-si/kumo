@@ -156,6 +156,11 @@ function progress(id: string) {
 function imageAvailable() {
   return !!opened && opened.frameTimes.length > 0 && operationAvailability(opened, cursor).image.available
 }
+const readingNotice = 'Reading recording…'
+let reading = 0
+function refresh() {
+  state(reading !== 0 || worker !== undefined)
+}
 function state(busy: boolean) {
   window.clearTimeout(selectionTask)
   changing = busy
@@ -349,7 +354,7 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
       requested: selection.requested,
       sampleId: selection.sampleId,
     }
-  state(changing)
+  refresh()
   renderSelection()
   return snapshot()
 }
@@ -508,7 +513,7 @@ function render(refit = false) {
   const showMesh = mode === 'mesh'
   const shape = showMesh ? mesh : points
   if (!shape) return
-  state(false)
+  refresh()
   hint('')
   const warnings = []
   const partial = o.issues.find((issue) => issue.kind === 'invalid' || issue.code === 'missing_end')
@@ -559,8 +564,6 @@ function rebuild(refit = false) {
     render(refit)
     return
   }
-  state(true)
-  hint(showMesh ? 'Building mesh…' : 'Projecting depth…')
   const index = {
     info: s.info,
     frames: s.frames,
@@ -580,6 +583,8 @@ function rebuild(refit = false) {
   }
   const runner = new Worker(workerUrl)
   worker = runner
+  refresh()
+  hint(showMesh ? 'Building mesh…' : 'Projecting depth…')
   runner.onmessage = (e) => {
     if (worker !== runner || e.data.generation !== fileGen) return
     if (e.data.progress) {
@@ -590,6 +595,7 @@ function rebuild(refit = false) {
     runner.terminate()
     worker = undefined
     if (e.data.error) {
+      refresh()
       hint(e.data.error)
       return
     }
@@ -598,7 +604,11 @@ function rebuild(refit = false) {
     render(refit)
   }
   runner.onerror = () => {
-    if (worker === runner) hint('Geometry worker failed. Try a smaller recording.')
+    if (worker !== runner) return
+    runner.terminate()
+    worker = undefined
+    refresh()
+    hint('Geometry worker failed. Try a smaller recording.')
   }
   runner.postMessage(job)
 }
@@ -647,11 +657,13 @@ function timeline(o: Opened) {
 }
 
 async function load(blob: Blob, name: string, ticket = ++version) {
+  if (ticket !== version) return false
   stop()
   worker?.terminate()
   worker = undefined
+  reading = ticket
   state(true)
-  hint('Reading recording…')
+  hint(readingNotice)
   try {
     const source = asSource(blob)
     const incoming = await openRecording(source, { video: true })
@@ -668,8 +680,6 @@ async function load(blob: Blob, name: string, ticket = ++version) {
     return ticket === version
   } catch (e) {
     if (ticket !== version) return false
-    if (scan && mounted) render()
-    else state(false)
     loadError =
       e instanceof RecordingError
         ? e.issue
@@ -679,7 +689,16 @@ async function load(blob: Blob, name: string, ticket = ++version) {
             message: e instanceof Error ? e.message : 'Could not read recording.',
           }
     hint(loadError.message)
+    if (scan && !mounted) rebuild(true)
+    else if (scan) render()
+    if (loadError) hint(loadError.message)
     return true
+  } finally {
+    if (reading === ticket) reading = 0
+    if (ticket === version) {
+      if (byId('notice').textContent === readingNotice) hint('')
+      refresh()
+    }
   }
 }
 
@@ -765,10 +784,10 @@ async function openVideo(o: OpenedVideo, name: string) {
   set('warning', notes.join(' '))
   set('export', 'Export points · PLY')
   hint('')
-  state(false)
+  refresh()
   if (o.frameTimes.length) await choose(o.frameTimes[0])
   else renderSelection()
-  if (gen === fileGen) state(false)
+  if (gen === fileGen) refresh()
 }
 
 async function sample() {
