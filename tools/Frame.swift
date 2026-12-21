@@ -85,6 +85,11 @@ func writeExclusive(_ data: Data, to path: String) throws {
       code: "decode_failed", message: "Could not create output: \(String(cString: strerror(errno)))"
     )
   }
+  if fchmod(descriptor, 0o600) != 0 {
+    close(descriptor)
+    unlink(path)
+    throw Failure(code: "decode_failed", message: "Could not set output permissions")
+  }
   var written = 0
   var failed = false
   data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
@@ -109,12 +114,13 @@ func timeObject(_ time: CMTime) -> [String: Any] {
 }
 
 func decode(_ arguments: Arguments) async throws -> [String: Any] {
-  var isDirectory: ObjCBool = false
+  var status = stat()
   guard
-    FileManager.default.fileExists(atPath: arguments.input, isDirectory: &isDirectory),
-    !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: arguments.input)
+    stat(arguments.input, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
+    access(arguments.input, R_OK) == 0
   else {
-    throw Failure(code: "unreadable_input", message: "Input is missing, unreadable or a directory")
+    throw Failure(
+      code: "unreadable_input", message: "Input is missing, unreadable or not a regular file")
   }
   if FileManager.default.fileExists(atPath: arguments.output) {
     throw Failure(code: "output_exists", message: "Output already exists: refusing to overwrite")
@@ -186,19 +192,36 @@ func emit(_ object: [String: Any]) {
   FileHandle.standardOutput.write(Data("\n".utf8))
 }
 
+let gate = NSLock()
+let deadlineSeconds = 30
+
+func finish(_ object: [String: Any], status: Int32) -> Never {
+  gate.lock()
+  if status != 0, let error = object["error"] as? [String: String] {
+    FileHandle.standardError.write(
+      Data("kumo-frame: \(error["code"] ?? ""): \(error["message"] ?? "")\n".utf8))
+  }
+  emit(object)
+  exit(status)
+}
+
+func failure(_ code: String, _ message: String) -> [String: Any] {
+  ["error": ["code": code, "message": message]]
+}
+
 @main struct Frame {
   static func main() async {
+    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(deadlineSeconds)) {
+      finish(
+        failure("decode_failed", "Timed out after \(deadlineSeconds) seconds"), status: 2)
+    }
     do {
       let arguments = try parseArguments(Array(CommandLine.arguments.dropFirst()))
-      emit(try await decode(arguments))
-    } catch let failure as Failure {
-      FileHandle.standardError.write(Data("kumo-frame: \(failure.code): \(failure.message)\n".utf8))
-      emit(["error": ["code": failure.code, "message": failure.message]])
-      exit(2)
+      finish(try await decode(arguments), status: 0)
+    } catch let problem as Failure {
+      finish(failure(problem.code, problem.message), status: 2)
     } catch {
-      FileHandle.standardError.write(Data("kumo-frame: \(error)\n".utf8))
-      emit(["error": ["code": "decode_failed", "message": error.localizedDescription]])
-      exit(2)
+      finish(failure("decode_failed", error.localizedDescription), status: 2)
     }
   }
 }
