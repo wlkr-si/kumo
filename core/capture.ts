@@ -60,8 +60,13 @@ export function view(bytes: Uint8Array) {
 export class RecordingError extends Error {
   readonly issue: { kind: 'missing' | 'invalid'; code: string; message: string }
 
-  constructor(code: string, message: string, kind: 'missing' | 'invalid' = 'invalid') {
-    super(message)
+  constructor(
+    code: string,
+    message: string,
+    kind: 'missing' | 'invalid' = 'invalid',
+    legacyMessage = message,
+  ) {
+    super(legacyMessage)
     this.issue = { kind, code, message }
   }
 }
@@ -112,85 +117,85 @@ export async function readScan(source: Source): Promise<Scan> {
     const sizes = view(prefix)
     const a = sizes.getUint32(0, true),
       b = sizes.getUint32(4, true)
-    requireRecord(count(a, 65536) && b <= 67108864, 'invalid_length', 'Invalid record length.')
     const offset = pos + 8 + a
-    if (offset > source.size) break
-    const header = a + 8 <= prefix.length ? prefix.subarray(8, 8 + a) : await read(pos + 8, a)
-    const row = parseHeader(header, pos + 8)
-    requireRecord(
-      row && typeof row === 'object' && (info || row.kind === 'info'),
-      'invalid_header',
-      'Missing Kumo header.',
-    )
-    const expected = payloadBytes(row)
-    const incomplete = offset + b > source.size
-    if (incomplete && expected !== b) {
-      const error = new RecordingError('invalid_record_length', `Invalid payload length at byte ${pos + 4}.`)
-      if (!frames.length && !meshes.length) throw error
-      tailIssue = error.issue
-      break
-    }
-    switch (row.kind) {
-      case 'info':
-        requireRecord(
-          !info &&
+    const incomplete = offset <= source.size && offset + b > source.size
+    try {
+      requireRecord(count(a, 65536) && b <= 67108864, 'invalid_length', 'Invalid record length.')
+      if (offset > source.size) break
+      const header = a + 8 <= prefix.length ? prefix.subarray(8, 8 + a) : await read(pos + 8, a)
+      const row = parseHeader(header, pos + 8)
+      requireRecord(
+        row && typeof row === 'object' && (info || row.kind === 'info'),
+        'invalid_header',
+        'Missing Kumo header.',
+      )
+      const expected = payloadBytes(row)
+      if (incomplete && expected !== b)
+        throw new RecordingError('invalid_record_length', `Invalid payload length at byte ${pos + 4}.`)
+      switch (row.kind) {
+        case 'info':
+          requireRecord(
+            !info &&
+              !b &&
+              (row.source === 'arkit' || row.source === 'synthetic') &&
+              typeof row.created === 'string' &&
+              typeof row.device === 'string' &&
+              count(row.hz, 240),
+            'invalid_info',
+            'Invalid recording metadata.',
+          )
+          info = row
+          break
+        case 'frame': {
+          const { imageWidth: iw, imageHeight: ih, intrinsics: k, time: t } = row
+          requireRecord(
+            expected === b &&
+              count(iw, 16384) &&
+              count(ih, 16384) &&
+              numbers(k, 4) &&
+              k[0] > 0 &&
+              k[1] > 0 &&
+              numbers(row.pose, 16) &&
+              Number.isFinite(t) &&
+              t >= 0 &&
+              t > (frames.at(-1)?.time ?? -1),
+            'invalid_frame',
+            'Invalid depth frame.',
+          )
+          if (!incomplete) frames.push({ ...row, offset })
+          break
+        }
+        case 'mesh':
+          requireRecord(expected === b && numbers(row.pose, 16), 'invalid_mesh', 'Invalid mesh section.')
+          if (!incomplete) meshes.push({ ...row, offset })
+          break
+        case 'end':
+          requireRecord(
             !b &&
-            (row.source === 'arkit' || row.source === 'synthetic') &&
-            typeof row.created === 'string' &&
-            typeof row.device === 'string' &&
-            count(row.hz, 240),
-          'invalid_info',
-          'Invalid recording metadata.',
-        )
-        info = row
-        break
-      case 'frame': {
-        const { imageWidth: iw, imageHeight: ih, intrinsics: k, time: t } = row
-        requireRecord(
-          expected === b &&
-            count(iw, 16384) &&
-            count(ih, 16384) &&
-            numbers(k, 4) &&
-            k[0] > 0 &&
-            k[1] > 0 &&
-            numbers(row.pose, 16) &&
-            Number.isFinite(t) &&
-            t >= 0 &&
-            t > (frames.at(-1)?.time ?? -1),
-          'invalid_frame',
-          'Invalid depth frame.',
-        )
-        if (!incomplete) frames.push({ ...row, offset })
-        break
+              row.frames === frames.length &&
+              row.meshes === meshes.length &&
+              typeof row.reason === 'string' &&
+              Number.isFinite(row.elapsed) &&
+              row.elapsed >= 0 &&
+              offset === source.size,
+            'invalid_end',
+            'Incorrect recording totals.',
+          )
+          end = row
+          break
       }
-      case 'mesh':
-        requireRecord(expected === b && numbers(row.pose, 16), 'invalid_mesh', 'Invalid mesh section.')
-        if (!incomplete) meshes.push({ ...row, offset })
-        break
-      case 'end':
-        requireRecord(
-          !b &&
-            row.frames === frames.length &&
-            row.meshes === meshes.length &&
-            typeof row.reason === 'string' &&
-            Number.isFinite(row.elapsed) &&
-            row.elapsed >= 0 &&
-            offset === source.size,
-          'invalid_end',
-          'Incorrect recording totals.',
-        )
-        end = row
-        break
+    } catch (error) {
+      if (!incomplete || !(error instanceof RecordingError)) throw error
+      tailIssue = error.issue
     }
     if (incomplete) break
     pos = offset + b
   }
-  if (!info || (!frames.length && !meshes.length))
-    throw new RecordingError(
-      info ? 'missing_samples' : 'missing_info',
-      'No recoverable samples in this file.',
-      'missing',
-    )
+  if (!info || (!frames.length && !meshes.length)) {
+    const message = 'No recoverable samples in this file.'
+    if (tailIssue) throw new RecordingError(tailIssue.code, tailIssue.message, tailIssue.kind, message)
+    throw new RecordingError(info ? 'missing_samples' : 'missing_info', message, 'missing')
+  }
   return { source, info, frames, meshes, end, validBytes: pos, tailIssue }
 }
 
