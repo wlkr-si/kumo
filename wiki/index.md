@@ -1,0 +1,8 @@
+# Kumo wiki
+
+Orchestrator memory for plow runs. History, dated. Cite issues, PRs and commits.
+
+- [log](log.md) — append-only dated decisions, changes and findings
+- [milestone-01](milestone-01.md) — plan, pieces and status for 01 · Open scans and ordinary video
+- [video-pipeline](video-pipeline.md) — how a time request becomes an image in each client, and the conventions to keep
+- [retros](retros.md) — what slowed or broke each issue and the fix made
