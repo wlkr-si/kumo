@@ -50,4 +50,4 @@ Each record stores one final mesh anchor. For V vertices and F triangles, read 3
 
 Classes in order from zero are `unknown`, `wall`, `floor`, `ceiling`, `table`, `seat`, `window` and `door`. Treat unrecognized labels as unknown. The final mesh and the depth observations are independent representations and may cover different surfaces.
 
-The encoder is [Recording.swift](https://github.com/wlkr-si/kumo/blob/main/shared/Recording.swift). The reference reader is [capture.ts](https://github.com/wlkr-si/kumo/blob/main/core/capture.ts). The `offset` values in extracted frame manifests are absolute payload offsets into the original file.
+The encoder is [Recording.swift](https://github.com/wlkr-si/kumo/blob/main/shared/Recording.swift). The reference reader is [capture.ts](https://github.com/wlkr-si/kumo/blob/main/core/capture.ts). The `offset` values in extracted frame manifests are absolute payload offsets into the original file. For the experimental continuous video and MCAP capture formats, see [continuous capture](continuous.md).

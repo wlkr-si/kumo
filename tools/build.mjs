@@ -45,6 +45,33 @@ if (!existsSync('.build/clip') || statSync('tools/Clip.swift').mtimeMs > statSyn
 execFileSync('.build/clip', ['dist'], { stdio: 'inherit' })
 const fragmented = readFileSync('dist/clip-fragmented.mp4')
 writeFileSync('dist/clip-fragmented-cut.mp4', fragmented.subarray(0, -1))
+if (
+  !existsSync('.build/continuous') ||
+  [
+    'tools/Continuous.swift',
+    'shared/Capture.swift',
+    'shared/Mcap.swift',
+    'shared/Continuous.swift',
+  ].some((f) => statSync(f).mtimeMs > statSync('.build/continuous').mtimeMs)
+) {
+  copyFileSync('tools/Continuous.swift', '.build/ContinuousTool.swift')
+  execFileSync(
+    'xcrun',
+    [
+      'swiftc',
+      '-O',
+      '-parse-as-library',
+      '-o',
+      '.build/continuous',
+      'shared/Capture.swift',
+      'shared/Mcap.swift',
+      'shared/Continuous.swift',
+      '.build/ContinuousTool.swift',
+    ],
+    { stdio: 'inherit' },
+  )
+}
+execFileSync('.build/continuous', ['dist'], { stdio: 'inherit' })
 if (!existsSync('.build/frame') || statSync('tools/Frame.swift').mtimeMs > statSync('.build/frame').mtimeMs) {
   execFileSync(
     'xcrun',

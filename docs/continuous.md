@@ -1,0 +1,104 @@
+# Continuous capture format
+
+Kumo's experimental continuous recorder writes H.264 video alongside asynchronous sensor streams in two candidate layouts so both can be measured on a LiDAR iPhone before choosing one default. Both layouts are written through the same `CaptureWriter` interface in [Capture.swift](../shared/Capture.swift) via `makeCaptureWriter(format:directory:name:info:)` in [Continuous.swift](../shared/Continuous.swift), backed by the standalone MCAP writer in [Mcap.swift](../shared/Mcap.swift). [KUMO/1](recording.md) remains unchanged.
+
+## Layouts
+
+| Format | Shareable item | Contents |
+| --- | --- | --- |
+| `package` | `NAME.kumoc/` (directory package) | `manifest.json`, `video.mp4` (fragmented MP4, H.264 `avc1`), `sensors.mcap` |
+| `mcap` | `NAME.mcap` (single file) | One MCAP file carrying `image` (`foxglove.CompressedVideo`) and all sensor channels |
+
+In `package` mode, `NAME.kumoc` is an Apple package directory so Files and AirDrop move it as a single item.
+
+## Clock and timing
+
+- **Capture clock.** Every sample timestamp is an unsigned 64-bit integer number of nanoseconds on the device host-uptime clock (`CaptureClock.nanoseconds(ARFrame.timestamp)`).
+- **Recording origin.** `originNs` is the capture timestamp of the first video sample. It is recorded in `manifest.json` and in the `kumo.origin` MCAP metadata record as soon as the first video frame is written.
+- **Wall clock.** `created` is wall-clock ISO 8601 metadata for humans and is not an external clock alignment claim.
+- **MCAP timestamps.** Each MCAP message sets `log_time` to the sample's capture-clock nanoseconds and `publish_time` to the write time on the same host-uptime clock (`ProcessInfo.processInfo.systemUptime`).
+- **Exact video timestamps in `package` mode.** `video.mp4` uses `movieTimeScale = 1_000_000_000` and `mediaTimeScale = 1_000_000_000` (1 tick = 1 nanosecond), with sample PTS equal to `capture_time_ns - originNs`. Adding `originNs` to a packet's `pts` recovers the exact capture nanosecond without a separate video-index channel.
+  - **Why CMAF delegate + 1-sample lookahead.** Testing on macOS showed two Apple `AVAssetWriter` pitfalls: (1) URL-based `AVAssetWriter(outputURL:)` with `movieFragmentInterval` defragments back into `ftyp` + `mdat` + `moov` on `finishWriting`, and (2) when live `VTCompressionSession` buffers carry `duration == .invalid`, flushing a fragment before the next frame's timestamp is known causes `AVAssetWriter` to reuse the prior frame's duration and shift the next fragment's `tfdt` by the jitter delta. `PackageWriter` therefore uses `AVAssetWriter(contentType: .mpeg4Movie)` with `.mpeg4CMAFCompliant`, `preferredOutputSegmentInterval = .indefinite`, a segment delegate that writes and `fsync`s each `ftyp`+`moov` and `moof`+`mdat` segment directly to `video.mp4`, and a 1-sample lookahead buffer so every flushed frame carries its exact nanosecond duration (`nextTime - time`). `AVAssetWriter` automatically writes 64-bit `version = 1` `tfdt` boxes beyond the 4.29 s 32-bit boundary.
+- **No fabricated pairs.** Each stream keeps its own observed timestamps. A depth or confidence sample belongs to a video image only when both carry the exact same capture timestamp.
+
+## Manifest (`manifest.json`)
+
+Present in `package` recordings (`NAME.kumoc/manifest.json`). Written atomically at start (`status: "recording"`, `originNs: null`), rewritten atomically on the first video frame (filling `originNs` and video dimensions), and rewritten atomically on `finish` (`status: "complete"`, `endTimeNs`, `reason`, final `counts`).
+
+| Field | Meaning |
+| --- | --- |
+| `format`, `version` | `"kumo.continuous.package"`, `1` |
+| `status` | `"recording"` while open or interrupted, `"complete"` after `finish` |
+| `source`, `device`, `created`, `coordinates` | From `CaptureInfo` |
+| `clock` | `"host_uptime_ns"` |
+| `originNs` | Capture timestamp (ns) of the first video frame, or `null` if none arrived |
+| `endTimeNs`, `reason` | Completion timestamp (ns) and reason set by `finish`, or `null` when partial |
+| `video` | `{ file: "video.mp4", codec: "avc1", timescale: 1000000000, width, height, frames }` |
+| `sensors` | `{ file: "sensors.mcap", streams: [...] }` |
+| `counts` | Per-stream message counts across all eight `CaptureStream` IDs |
+
+## Streams, topics, schemas and encodings
+
+MCAP topics match `CaptureStream.rawValue`. Both `sensors.mcap` and `NAME.mcap` carry two MCAP metadata records: `kumo.capture` (format, version, source, device, created, coordinates, clock) and `kumo.origin` (`origin_ns`, `video_codec`, `video_width`, `video_height`).
+
+| Topic | Message encoding | Schema name | Schema encoding | Units and authoritative fields |
+| --- | --- | --- | --- | --- |
+| `image` (`mcap` only) | `protobuf` | `foxglove.CompressedVideo` | `protobuf` | `timestamp` (`google.protobuf.Timestamp`), `frame_id = "camera"`, `format = "h264"`, `data` = Annex B H.264 access unit with SPS and PPS before every keyframe |
+| `pose` | `json` | `kumo.Pose` | `jsonschema` | `time_ns`, `transform` (16 column-major floats: ARKit camera to world, metres, Y up, −Z forward) |
+| `calibration` | `json` | `kumo.Calibration` | `jsonschema` | `time_ns`, `fx`, `fy`, `cx`, `cy` in full-image pixels, `width`, `height` |
+| `tracking` | `json` | `kumo.Tracking` | `jsonschema` | `time_ns`, `state`, optional `reason` (written at start and on every change) |
+| `depth` | `protobuf` | `foxglove.RawImage` | `protobuf` | `encoding = "32FC1"`, `step = width * 4`, `data` = little-endian Float32 axial depth in metres on the native depth grid, `frame_id = "camera"` |
+| `confidence` | `protobuf` | `foxglove.RawImage` | `protobuf` | `encoding = "mono8"`, `step = width`, `data` = UInt8 confidence (`0` low, `1` medium, `2` high) on the native depth grid, `frame_id = "camera"` |
+| `mesh` | `protobuf` | `kumo.MeshSection` | `protobuf` | Final mesh anchors at stop: `timestamp`, repeated float `pose` (16 column-major), `vertices`, `faces`, `positions` (`12 * vertices` bytes Float32 LE XYZ), `indices` (`12 * faces` bytes UInt32 LE), `classes` (`faces` bytes UInt8, same class enum as [KUMO/1](recording.md#mesh)) |
+| `events` | `json` | `kumo.Event` | `jsonschema` | `time_ns`, `kind`, optional `stream`, `count`, `detail` string map |
+
+Every protobuf schema embeds a complete self-contained `FileDescriptorSet` (including `google/protobuf/timestamp.proto`) built deterministically in [Mcap.swift](../shared/Mcap.swift), so external tools decode every channel without Kumo.
+
+### Event kinds
+
+Standard `events` `kind` values are `start`, `drop` (with `stream`, `count` and `detail.reason`, e.g. `queue_full`), `gap`, `reset`, `interruption`, `thermal` and `end`. `finish(reason:time:)` appends the `end` event automatically before closing.
+
+## MCAP chunking, partial writes and interruption
+
+- `McapWriter` writes the MCAP magic, `Header` (empty `profile`, `library = "kumo-swift/0.1"`), `Metadata`, `Schema` and `Channel` records at the start of the data section and synchronizes them to disk before chunking begins.
+- Messages accumulate in a single uncompressed chunk in memory (`compression = ""`). A chunk closes and is written with its per-channel `MessageIndex` records and synchronized (`fsync`) whenever adding a message would span at least 1 s of `log_time` or exceed 4 MiB.
+- `finish(reason:time:)` writes the `end` event, flushes the final chunk, writes `DataEnd` (with IEEE 802.3 CRC-32 over the entire data section from byte 0), the summary section (repeated schemas, channels, `Statistics`, `ChunkIndex`es, `MetadataIndex`es), `SummaryOffset` records, `Footer` (with summary CRC-32) and the closing magic.
+- `preservePartial()` flushes the open video segment (if any) and open MCAP chunk, synchronizes and closes without writing an `end` event, `DataEnd`, summary, `Footer`, closing magic, or `"complete"` manifest status.
+- If the process is killed abruptly (`SIGKILL`), all previously synchronized 1-second MCAP chunks and CMAF `moof`+`mdat` video fragments remain on disk and are recoverable by a linear scan or `mcap recover`.
+
+Writers are not thread-safe; callers drive one writer from one serial queue. Invalid samples (non-finite transforms, mismatched buffer sizes, non-H.264 buffers, non-monotonic video timestamps, or writes after close) throw `ContinuousFault` without crashing.
+
+## External dependencies
+
+Writing uses only Apple system frameworks (`Foundation`, `AVFoundation`, `CoreMedia`, `UniformTypeIdentifiers`, `simd`, and `VideoToolbox` in the generator). No third-party Swift packages are required.
+
+Inspecting outside Kumo uses standard tools:
+
+- [mcap CLI](https://mcap.dev/guides/cli) (`mcap doctor`, `mcap info`, `mcap list`, `mcap cat`, `mcap recover`)
+- Python `mcap` and `mcap-protobuf-support` packages for programmatic protobuf decoding
+- `ffprobe` and `ffmpeg` for inspecting `video.mp4` and comparing decoded frames against extracted Annex B H.264
+
+## Synthetic reference recordings
+
+`npm run build` compiles [Continuous.swift](../tools/Continuous.swift) to `.build/continuous` and writes:
+
+- `dist/continuous.kumoc` and `dist/continuous.mcap`: 120 numbered 320×240 H.264 frames encoded once with VideoToolbox (no frame reordering, keyframes at least every second, ~30 Hz with sub-microsecond jitter and a 0.4 s gap at frame 60) fed identically to both writers, plus pose, calibration, a 1 s tracking lapse and world-origin reset, depth and confidence (`64×48`) with a missing stretch across frames 70–94, a `queue_full` drop run, thermal state changes, 3 final mesh sections and the `end` event.
+- `dist/continuous-interrupted.kumoc` and `dist/continuous-interrupted.mcap`: copies stopped at 2.5 s via `preservePartial()` without finishing.
+- `dist/continuous.json`: expected per-stream counts and first/last nanosecond timestamps for both complete and interrupted recordings.
+
+Run `.build/continuous <output-dir> --stop-after <seconds>` to generate an interrupted pair at any custom cutoff time.
+
+## Inspecting outside Kumo
+
+```sh
+mcap doctor --strict-message-order dist/continuous.kumoc/sensors.mcap
+mcap doctor --strict-message-order dist/continuous.mcap
+mcap info dist/continuous.mcap
+mcap list channels dist/continuous.mcap
+mcap list metadata dist/continuous.mcap
+mcap cat --format=ndjson --topics events dist/continuous.mcap
+mcap cat --format=ndjson --topics mesh dist/continuous.mcap
+mcap recover dist/continuous-interrupted.mcap -o /tmp/recovered.mcap
+mcap doctor --strict-message-order /tmp/recovered.mcap
+ffprobe -v error -show_streams -count_packets dist/continuous.kumoc/video.mp4
+```
