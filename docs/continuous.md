@@ -192,6 +192,8 @@ A flipped byte in a finished MCAP chunk caused a CRC mismatch and Kumo refused t
 
 Reconsider this choice if a target platform cannot move a package as one item or if a future reader needs single-file random access without AVFoundation-compatible video.
 
+The iPhone app keeps **Keyframes** (KUMO/1) as its default and offers Continuous as a choice. The share round trip that gated the change is proven, but `measure`, `points`, `mesh`, `quality`, `extract` and the viewer do not read continuous recordings yet, and seeking a long recording is slow. [#36](https://github.com/wlkr-si/kumo/issues/36) tracks that work and the switch.
+
 ### Phone measurements
 
 Two separate runs on an iPhone 17 Pro Max with LiDAR and iOS 27.2.1 measured each writer on its own. The phone writes images, depth, confidence, pose and calibration per camera frame at about 60 Hz. It records tracking at startup and on state changes, and writes mesh sections at stop. Image latency runs from capture to write.
@@ -220,13 +222,15 @@ The updated seek measurements used ten pseudorandom CLI calls per recording on t
 
 ### Five-minute recording
 
-**Phone status only, readback pending.** Over 300.5 s the phone reported 18,024 images and 18,024 samples each of depth, confidence, pose and calibration. It reported 4,787,691,399 bytes (about 956 MB per minute) and zero drops. Every status check showed nominal thermal state. Writer time was 29.7% of wall time, the queue peaked at 42 items and 2.7 MB, and capture-to-write latency was 54 ms median and 178 ms maximum.
+The phone was propped facing the desk for one 300.5 s package recording. Its final status reported 18,024 images and 18,024 samples each of depth, confidence, pose and calibration, 4,787,691,399 bytes (about 956 MB per minute) and zero drops. Every status check, about every 40 s, showed nominal thermal state. Writer time was 29.7% of wall time, the queue peaked at 42 items and 2.7 MB, and capture-to-write latency was 54 ms median and 178 ms maximum.
+
+The Mac read back the copied package with `./kumo describe` on main at 3118b56. It was complete with end reason `duration`, with 18,024 images and 18,024 samples of depth, confidence, pose and calibration at 59.98 Hz, no drops or gaps in any stream, and a longest image interval of 16.673 ms, one frame at 60 Hz. The movie was 344,268,216 bytes and the sensor log 4,443,422,248 bytes. `./kumo frame` took a median of 5.2 s and at most 6.3 s per fresh CLI process at nine times spread across the recording, mostly indexing the 4.4 GB sensor log, against 0.55 s for a 40 s recording. The final image, index 18,023 at 300.497 s, decoded at 1920 × 1440 with an exact capture time. The [#7 closing evidence](https://github.com/wlkr-si/kumo/issues/7#issuecomment-7929706178) has the full record.
 
 ### Sharing, sensor coverage and interruption
 
 After capture, **Share recording** on the saved recording screen sent one package to the Mac via AirDrop. The copy in Downloads matched a private local copy on the Mac byte for byte. Its size and stream counts matched the phone’s report. It contained 2,427 images with zero drops or gaps. A hand marker at image 663 had depth, confidence and pose at the same capture timestamp. With the lens fully covered, tracking reported `limited` with `insufficientFeatures` from 23.193 to 26.694 s. Depth stayed present throughout. While the lens was fully covered every depth pixel was low confidence (sampled at 20.0 and 23.1 s); as the cover lifted, a few percent medium and then about half high returned while tracking was still `limited`. Check the confidence map before using a depth value.
 
-A separate package recording killed with SIGKILL at about 22 s reopened as partial with `missing_end` and no mesh. All 1,357 recovered images had exact capture times through 22.609 s. Other streams reached 22.626 s. The movie had no trailing bytes. The paired Mac replay below compares both layouts at controlled kill points.
+A separate package recording killed with SIGKILL at about 22 s reopened as partial with `missing_end` and no mesh. All 1,357 recovered images had exact capture times through 22.609 s. Depth, confidence, pose and calibration reached 22.626 s. The movie had no trailing bytes. The paired Mac replay below compares both layouts at controlled kill points.
 
 ### Repeat the comparison
 
