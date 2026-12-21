@@ -120,6 +120,10 @@ async function guarded(run: () => Promise<unknown>) {
       : fault('internal_error', e instanceof Error ? e.message : String(e), 'invalid')
   }
 }
+const supersededOpen = (name: string) => ({
+  ...fault('superseded', 'A newer file was opened before this one finished loading.'),
+  name,
+})
 const api = {
   select: (time: unknown) =>
     guarded(async () =>
@@ -132,14 +136,9 @@ const api = {
   open: (blob: unknown, name: unknown = 'recording') =>
     guarded(async () => {
       if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
-      await load(blob, String(name))
-      return snapshot()
+      return (await load(blob, String(name))) ? snapshot() : supersededOpen(String(name))
     }),
-  openSample: () =>
-    guarded(async () => {
-      await sample()
-      return snapshot()
-    }),
+  openSample: () => guarded(async () => ((await sample()) ? snapshot() : supersededOpen('office.kumo'))),
 }
 Object.defineProperty(window, 'kumo', {
   get() {
@@ -576,12 +575,13 @@ function rebuild(refit = false) {
     index,
     mode: showMesh ? 'mesh' : 'points',
     filter: className,
+    generation: fileGen,
     options: { confidence: value('min'), voxel: value('voxel') / 1000, pixelStep: step, limit: 950000 },
   }
   const runner = new Worker(workerUrl)
   worker = runner
   runner.onmessage = (e) => {
-    if (worker !== runner) return
+    if (worker !== runner || e.data.generation !== fileGen) return
     if (e.data.progress) {
       const [n, total] = e.data.progress
       hint(`Projecting depth · ${cnt(n)} / ${cnt(total)}`)
@@ -646,8 +646,7 @@ function timeline(o: Opened) {
   }
 }
 
-async function load(blob: Blob, name: string) {
-  const ticket = ++version
+async function load(blob: Blob, name: string, ticket = ++version) {
   stop()
   worker?.terminate()
   worker = undefined
@@ -656,7 +655,7 @@ async function load(blob: Blob, name: string) {
   try {
     const source = asSource(blob)
     const incoming = await openRecording(source, { video: true })
-    if (ticket !== version) return
+    if (ticket !== version) return false
     forget()
     opened = incoming
     loadError = null
@@ -666,8 +665,9 @@ async function load(blob: Blob, name: string) {
     timeline(incoming)
     if (incoming.format === 'KUMO') await openScan(incoming, blob, name, source)
     else await openVideo(incoming, name)
+    return ticket === version
   } catch (e) {
-    if (ticket !== version) return
+    if (ticket !== version) return false
     if (scan && mounted) render()
     else state(false)
     loadError =
@@ -679,6 +679,7 @@ async function load(blob: Blob, name: string) {
             message: e instanceof Error ? e.message : 'Could not read recording.',
           }
     hint(loadError.message)
+    return true
   }
 }
 
@@ -771,12 +772,13 @@ async function openVideo(o: OpenedVideo, name: string) {
 }
 
 async function sample() {
+  const ticket = ++version
   const raw = atob(byId('fixture').textContent?.trim() ?? '')
   const compressed = Uint8Array.from(raw, (c) => c.charCodeAt(0))
   const file = await new Response(
     new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')),
   ).blob()
-  await load(file, 'office.kumo')
+  return load(file, 'office.kumo', ticket)
 }
 let refusalNotice = ''
 function clearMarks() {
