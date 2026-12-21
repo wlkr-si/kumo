@@ -1,11 +1,18 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import {
+  closeSync,
   copyFileSync,
+  linkSync,
+  lstatSync,
+  rmdirSync,
+  unlinkSync,
   createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -13,9 +20,9 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,7 +43,6 @@ const lidarModels = new Set([
   'iPhone19,1',
   'iPhone19,2',
 ])
-const recordingExtensions = ['.kumo', '.mcap', '.kumoc']
 const recordFormats = ['package', 'mcap', 'keyframes']
 const stopNotification = 'kumo.capture.stop'
 const statusPath = 'Library/Application Support/Kumo/status.json'
@@ -152,7 +158,7 @@ function helpText() {
   lines.push(
     '',
     'Output: one JSON document on stdout, diagnostics on stderr. Failures print {"ok":false,"error":{...}} on stdout and a message with the fix on stderr.',
-    'Selection: --device accepts a CoreDevice identifier, UDID or name. Without it the single connected LiDAR iPhone is used. Identifiers are hidden unless --show-ids is given.',
+    'Selection: --device accepts a CoreDevice identifier, UDID or name. Without it the single connected LiDAR iPhone is used. Bundle identifier, team, device names and identifiers are replaced by placeholders in all output unless --show-ids is given (accepted by every command).',
     'Environment: KUMO_DEVICE_DIR sets the parent of default pull destinations (default ~/.kumo/device).',
     'Nothing here prompts, passes -allowProvisioningUpdates, launches the app (other than record) or captures.',
     '',
@@ -172,6 +178,7 @@ function parseArguments(argv) {
       'Run with --help to list commands: ' + Object.keys(commands).join(', ') + '.',
     )
   }
+  const flags = { ...spec.flags, 'show-ids': 'bool' }
   const options = {}
   const positional = []
   for (let i = 0; i < rest.length; i++) {
@@ -180,7 +187,7 @@ function parseArguments(argv) {
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=')
       const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq)
-      const kind = spec.flags[key]
+      const kind = flags[key]
       if (!kind) {
         throw new Failure('usage', 'Unknown option --' + key + ' for ' + name + '.', 'Usage: ' + spec.usage)
       }
@@ -189,7 +196,7 @@ function parseArguments(argv) {
         options[key] = true
       } else {
         const value = eq === -1 ? rest[++i] : arg.slice(eq + 1)
-        if (value === undefined || value === '') {
+        if (value === undefined || value === '' || value.startsWith('--')) {
           throw new Failure('usage', '--' + key + ' needs a value.', 'Usage: ' + spec.usage)
         }
         options[key] = value
@@ -248,8 +255,28 @@ function run(command, args, { cwd = root, timeout = 120000, logPath, env } = {})
   })
 }
 
+let showIds = false
+const secrets = new Map()
+
+function hide(value, placeholder) {
+  if (typeof value === 'string' && value.length >= 4 && value !== defaultBundleId) secrets.set(value, placeholder)
+}
+
+function redact(text) {
+  if (showIds) return text
+  let out = text
+  for (const [value, placeholder] of [...secrets].sort((a, b) => b[0].length - a[0].length)) {
+    out = out.split(value).join(placeholder)
+  }
+  return out
+}
+
+function emit(value) {
+  process.stdout.write(redact(JSON.stringify(value, null, 2)) + '\n')
+}
+
 function note(message) {
-  process.stderr.write(message + '\n')
+  process.stderr.write(redact(message) + '\n')
 }
 
 function parseJson(text) {
@@ -335,6 +362,8 @@ function signingConfiguration() {
   const local = parseXcconfig(join(root, 'ios/Local.xcconfig'))
   const team = local.DEVELOPMENT_TEAM ?? ''
   const bundleId = local.PRODUCT_BUNDLE_IDENTIFIER ?? base.PRODUCT_BUNDLE_IDENTIFIER ?? defaultBundleId
+  hide(team, '<team>')
+  hide(bundleId, '<bundle-id>')
   return {
     localFile: existsSync(join(root, 'ios/Local.xcconfig')),
     teamSet: team !== '',
@@ -358,7 +387,7 @@ function requireSigning() {
 
 async function listPhones() {
   const result = await devicectl(['list', 'devices'], { timeout: 45000 })
-  return (result.devices ?? [])
+  const phones = (result.devices ?? [])
     .filter((d) => d.hardwareProperties?.reality === 'physical' && d.hardwareProperties?.deviceType === 'iPhone')
     .map((d) => ({
       identifier: d.identifier,
@@ -373,23 +402,33 @@ async function listPhones() {
       transport: d.connectionProperties?.transportType,
       tunnel: d.connectionProperties?.tunnelState,
     }))
+  for (const phone of phones) {
+    hide(phone.identifier, '<device-id>')
+    hide(phone.udid, '<udid>')
+    if (phone.name !== phone.model) hide(phone.name, '<device-name>')
+  }
+  return phones
+}
+
+function selectPhones(phones, options) {
+  const selector = options.device ?? process.env.KUMO_DEVICE
+  if (!selector) return phones
+  const found = phones.filter((p) => [p.identifier, p.udid, p.name].includes(selector))
+  if (found.length === 0) {
+    throw new Failure(
+      'no_device',
+      'No connected iPhone matches the selector.',
+      'Run status --show-ids to list connected iPhones and pass one with --device.',
+    )
+  }
+  return found
 }
 
 async function resolveDevice(options) {
   const phones = await listPhones()
-  const selector = options.device ?? process.env.KUMO_DEVICE
-  if (selector) {
-    const found = phones.find((p) => [p.identifier, p.udid, p.name].includes(selector))
-    if (!found) {
-      throw new Failure(
-        'no_device',
-        'No connected iPhone matches the selector.',
-        'Run status --show-ids to list connected iPhones and pass one with --device.',
-      )
-    }
-    return found
-  }
-  const lidar = phones.filter((p) => p.lidar && p.pairing === 'paired')
+  const selected = selectPhones(phones, options)
+  if (options.device ?? process.env.KUMO_DEVICE) return selected[0]
+  const lidar = selected.filter((p) => p.lidar && p.pairing === 'paired')
   if (lidar.length === 0) {
     throw new Failure(
       'no_device',
@@ -408,7 +447,9 @@ async function resolveDevice(options) {
 }
 
 function bundleIdFor(options) {
-  return options['bundle-id'] ?? process.env.KUMO_BUNDLE_ID ?? signingConfiguration().bundleId
+  const bundleId = options['bundle-id'] ?? process.env.KUMO_BUNDLE_ID ?? signingConfiguration().bundleId
+  hide(bundleId, '<bundle-id>')
+  return bundleId
 }
 
 async function installedApp(device, bundleId) {
@@ -418,7 +459,7 @@ async function installedApp(device, bundleId) {
   )
   const app = (result.apps ?? []).find((a) => a.bundleIdentifier === bundleId)
   return app
-    ? { installed: true, bundleId: app.bundleIdentifier, version: app.version, build: app.bundleVersion }
+    ? { installed: true, bundleId: app.bundleIdentifier, version: app.version, build: app.bundleVersion, bundleUrl: app.url }
     : { installed: false, bundleId }
 }
 
@@ -445,7 +486,7 @@ function ids(device, options) {
 }
 
 async function commandStatus(options) {
-  const phones = await listPhones()
+  const phones = selectPhones(await listPhones(), options)
   const bundleId = bundleIdFor(options)
   const signing = signingConfiguration()
   const entries = []
@@ -454,7 +495,8 @@ async function commandStatus(options) {
     let app = { installed: null }
     if (lock.reachable) {
       try {
-        app = await installedApp(phone, bundleId)
+        const { bundleUrl: _ignored, ...visible } = await installedApp(phone, bundleId)
+        app = visible
       } catch (error) {
         if (!(error instanceof Failure)) throw error
         app = { installed: null, error: error.code }
@@ -650,7 +692,7 @@ async function commandInstall(options) {
   note('installing on the phone')
   const result = await devicectl(['device', 'install', 'app', '--device', device.identifier, appPath], { timeout: 600000 })
   const installSeconds = formatDuration(Date.now() - started)
-  const app = await installedApp(device, bundleId)
+  const { bundleUrl: _ignored, ...app } = await installedApp(device, bundleId)
   return {
     ok: true,
     ...ids(device, options),
@@ -722,43 +764,87 @@ async function commandFiles(options) {
   return { ok: true, ...ids(device, options), path: subdirectory, count: items.length, items }
 }
 
-function isRecordingName(name) {
-  return recordingExtensions.some((ext) => name.endsWith(ext))
+function isRecordingItem(item) {
+  if (item.name.endsWith('.kumoc')) return item.kind === 'package'
+  if (item.name.endsWith('.kumo') || item.name.endsWith('.mcap')) return item.kind === 'file'
+  return false
 }
 
-function nearestExisting(path) {
-  let current = resolve(path)
-  const rest = []
-  while (!existsSync(current)) {
-    rest.unshift(basename(current))
-    const parent = dirname(current)
-    if (parent === current) break
-    current = parent
+function entryExists(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
+    throw error
   }
-  return join(realpathSync(current), ...rest)
+}
+
+function physicalPath(path) {
+  let current = sep
+  const written = isAbsolute(path) ? path : process.cwd() + sep + path
+  for (const segment of written.split(sep)) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      current = dirname(current)
+      continue
+    }
+    const next = current === sep ? sep + segment : current + sep + segment
+    if (!entryExists(next)) {
+      current = next
+      continue
+    }
+    try {
+      current = realpathSync(next)
+    } catch {
+      current = next
+    }
+  }
+  return current
 }
 
 async function repositoryRoots() {
-  const roots = new Set([realpathSync(root)])
+  const candidates = new Set([root])
+  const top = await run('git', ['rev-parse', '--show-toplevel'])
+  if (top.code === 0 && top.stdout.trim()) candidates.add(top.stdout.trim())
   const list = await run('git', ['worktree', 'list', '--porcelain'])
   if (list.code === 0) {
     for (const line of list.stdout.split('\n')) {
-      if (line.startsWith('worktree ') && existsSync(line.slice(9))) roots.add(realpathSync(line.slice(9)))
+      if (line.startsWith('worktree ')) candidates.add(line.slice(9))
     }
   }
-  return [...roots]
+  const identities = []
+  for (const candidate of candidates) {
+    try {
+      const stat = statSync(candidate, { bigint: true })
+      identities.push({ dev: stat.dev, ino: stat.ino })
+    } catch {
+      continue
+    }
+  }
+  return identities
 }
 
 async function ensureOutsideRepository(path) {
-  const candidate = nearestExisting(path)
-  for (const repo of await repositoryRoots()) {
-    if (candidate === repo || candidate.startsWith(repo + sep)) {
+  const roots = await repositoryRoots()
+  let current = physicalPath(path)
+  for (;;) {
+    let stat = null
+    try {
+      stat = statSync(current, { bigint: true })
+    } catch {
+      stat = null
+    }
+    if (stat && roots.some((r) => r.dev === stat.dev && r.ino === stat.ino)) {
       throw new Failure(
         'refused',
         'The destination is inside the repository, where recordings must never be written.',
         'Pass --to with a directory outside every checkout, or set KUMO_DEVICE_DIR.',
       )
     }
+    const parent = dirname(current)
+    if (parent === current) return
+    current = parent
   }
 }
 
@@ -775,6 +861,29 @@ function directoryBytes(path) {
   return { bytes, files }
 }
 
+function publishExclusive(partial, target, kind) {
+  const refuse = () =>
+    new Failure('refused', 'The destination already holds an item with that name.', 'Choose a new --to directory; pull never overwrites.')
+  if (kind === 'file') {
+    try {
+      linkSync(partial, target)
+    } catch (error) {
+      if (error.code === 'EEXIST') throw refuse()
+      throw error
+    }
+    unlinkSync(partial)
+    return
+  }
+  try {
+    mkdirSync(target, { mode: 0o700 })
+  } catch (error) {
+    if (error.code === 'EEXIST') throw refuse()
+    throw error
+  }
+  for (const entry of readdirSync(partial)) renameSync(join(partial, entry), join(target, entry))
+  rmdirSync(partial)
+}
+
 async function commandPull(options, positional) {
   const name = positional[0]
   if (!name && !options.latest) {
@@ -787,27 +896,35 @@ async function commandPull(options, positional) {
     throw new Failure('usage', 'NAME must be a single item name from files.', 'Run files and pass an item name without slashes.')
   }
   const parent = options.to
-    ? resolve(options.to)
-    : join(process.env.KUMO_DEVICE_DIR ? resolve(process.env.KUMO_DEVICE_DIR) : join(homedir(), '.kumo', 'device'), stamp())
+    ? options.to
+    : join(process.env.KUMO_DEVICE_DIR ? process.env.KUMO_DEVICE_DIR : join(homedir(), '.kumo', 'device'), stamp())
   await ensureOutsideRepository(parent)
   const device = await resolveDevice(options)
   const bundleId = bundleIdFor(options)
   const subdirectory = options.path ?? 'Documents'
   const items = await documentItems(device, bundleId, subdirectory)
-  const recordings = items.filter((i) => isRecordingName(i.name))
-  const item = name ? items.find((i) => i.name === name) : recordings[0]
-  if (!item) {
-    throw new Failure(
-      'not_found',
-      name ? 'No item with that name in ' + subdirectory + '.' : 'No recordings in ' + subdirectory + '.',
-      'Run files to see what the app holds.',
-    )
+  const recordings = items.filter(isRecordingItem)
+  let item
+  if (name) {
+    item = items.find((i) => i.name === name)
+    if (!item) throw new Failure('not_found', 'No item with that name in ' + subdirectory + '.', 'Run files to see what the app holds.')
+    if (!isRecordingItem(item)) {
+      throw new Failure(
+        'refused',
+        'Only .kumo and .mcap files and .kumoc package directories can be pulled.',
+        'Run files and pass a recording name.',
+      )
+    }
+  } else {
+    item = recordings[0]
+    if (!item) throw new Failure('not_found', 'No recordings in ' + subdirectory + '.', 'Run files to see what the app holds.')
   }
-  const target = join(parent, item.name)
-  if (existsSync(target)) {
+  const parentPath = physicalPath(parent)
+  const target = join(parentPath, item.name)
+  if (entryExists(target)) {
     throw new Failure('refused', 'The destination already holds an item with that name.', 'Choose a new --to directory; pull never overwrites.')
   }
-  const partial = join(parent, '.partial-' + process.pid + '-' + item.name)
+  const partial = join(parentPath, '.partial-' + process.pid + '-' + randomBytes(4).toString('hex') + '-' + item.name)
   const argv = [
     'device',
     'copy',
@@ -823,15 +940,17 @@ async function commandPull(options, positional) {
     '--domain-identifier',
     bundleId,
   ]
-  const description = { name: item.name, kind: item.kind, bytes: item.bytes, files: item.files, to: parent }
+  const description = { name: item.name, kind: item.kind, bytes: item.bytes, files: item.files, to: parentPath }
   if (options['dry-run']) return { ok: true, dryRun: true, ...description, command: ['xcrun', 'devicectl', ...argv] }
-  mkdirSync(parent, { recursive: true, mode: 0o700 })
+  mkdirSync(parentPath, { recursive: true, mode: 0o700 })
   const started = Date.now()
   note('copying ' + item.name + ' (' + item.bytes + ' bytes)')
+  let keep = false
   try {
     await devicectl(argv, { timeout: 1800000 })
     const got = directoryBytes(partial)
     if (got.bytes !== item.bytes) {
+      keep = true
       throw new Failure(
         'device_command_failed',
         'The copy has ' + got.bytes + ' bytes but the phone lists ' + item.bytes + '.',
@@ -839,14 +958,10 @@ async function commandPull(options, positional) {
         'partial copy kept at ' + partial,
       )
     }
-    if (existsSync(target)) throw new Failure('refused', 'The destination appeared during the copy.', 'Retry with a new --to directory.')
-    renameSync(partial, target)
+    publishExclusive(partial, target, item.kind === 'file' ? 'file' : 'directory')
     return { ok: true, ...description, verifiedBytes: got.bytes, verifiedFiles: got.files, seconds: formatDuration(Date.now() - started) }
-  } catch (error) {
-    if (!(error instanceof Failure && error.detail?.startsWith('partial copy kept'))) {
-      rmSync(partial, { recursive: true, force: true })
-    }
-    throw error
+  } finally {
+    if (!keep) rmSync(partial, { recursive: true, force: true })
   }
 }
 
@@ -867,12 +982,50 @@ function frameGaps(times) {
   return { count: gaps.length, largestSeconds: gaps.length ? Math.round(Math.max(...gaps) * 1e6) / 1e6 : 0 }
 }
 
-function sniffFormat(path) {
-  const stat = statSync(path)
-  if (stat.isDirectory()) return existsSync(join(path, 'manifest.json')) ? 'KUMOC' : 'DIRECTORY'
-  const head = readFileSync(path).subarray(0, 8)
-  if (head.subarray(1, 5).toString('latin1') === 'MCAP') return 'MCAP'
+const pathLike =
+  /(?<![\w.:-])(?:[A-Za-z]:\\[^\s"'`]+|~?(?:\/[^\s/"'`]+)+\/?)|[^\s"'`/\\]+\.(?:kumoc?|mcap|mp4|mov|json)\b/g
+
+function safeText(value, limit = 80) {
+  if (value === null || value === undefined) return null
+  const text = String(value).replace(pathLike, '<path>').replace(/\s+/g, ' ').trim()
+  return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+}
+
+function safeKey(value) {
+  return safeText(value ?? 'unknown', 40) || 'unknown'
+}
+
+function readHead(path, length) {
+  const fd = openSync(path, 'r')
+  try {
+    const buffer = Buffer.alloc(length)
+    const read = readSync(fd, buffer, 0, length, 0)
+    return buffer.subarray(0, read)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function sniffFormat(path, stat) {
+  if (stat.isDirectory()) {
+    const parts = ['manifest.json', 'video.mp4', 'sensors.mcap'].filter((p) => existsSync(join(path, p)))
+    return path.endsWith('.kumoc') || parts.length > 0 ? 'KUMOC' : 'DIRECTORY'
+  }
+  const head = readHead(path, 8)
+  if (head.length >= 5 && head.subarray(1, 5).toString('latin1') === 'MCAP') return 'MCAP'
   return null
+}
+
+function readManifest(path) {
+  const file = join(path, 'manifest.json')
+  if (!existsSync(file)) return { present: false }
+  try {
+    const stat = statSync(file)
+    if (stat.size > 1048576) return { present: true, readable: false }
+    return { present: true, readable: true, value: JSON.parse(readFileSync(file, 'utf8')) }
+  } catch {
+    return { present: true, readable: false }
+  }
 }
 
 async function kumoDescribe(path) {
@@ -904,38 +1057,83 @@ function streamSummary(stream) {
   }
 }
 
+function scanMcap(path) {
+  return new Promise((resolveScan) => {
+    const streams = new Map()
+    const child = spawn('mcap', ['--color', 'never', 'cat', '--time-format', 'ns', path], { cwd: root })
+    let pending = ''
+    const consume = (line) => {
+      const match = /^(\d+) (\S+) \[/.exec(line)
+      if (!match) return
+      const time = BigInt(match[1])
+      const entry = streams.get(match[2])
+      if (!entry) streams.set(match[2], { count: 1, first: time, last: time })
+      else {
+        entry.count += 1
+        if (time < entry.first) entry.first = time
+        if (time > entry.last) entry.last = time
+      }
+    }
+    const timer = setTimeout(() => child.kill('SIGKILL'), 1800000)
+    child.stdout.on('data', (chunk) => {
+      pending += chunk.toString('latin1')
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) consume(line)
+    })
+    child.stderr.resume()
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolveScan(null)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      consume(pending)
+      resolveScan(code === 0 || code === 3 ? streams : null)
+    })
+  })
+}
+
+function secondsBetween(from, to) {
+  return Number(to - from) / 1e9
+}
+
 async function mcapFacts(path) {
   const info = await run('mcap', ['--color', 'never', 'info', '--time-format', 'ns', path], { timeout: 300000 })
   if (info.missing) return { available: false, reason: 'mcap_cli_missing' }
-  if (info.code !== 0) return { available: true, indexed: false, reason: lastLines(info.stderr, 2) }
+  if (info.code !== 0) return { available: true, indexed: false, reason: safeText(lastLines(info.stderr, 2)) }
   const text = info.stdout
   const field = (name) => new RegExp('^' + name + ':\\s*(.*)$', 'm').exec(text)?.[1]?.trim()
-  const start = Number(field('start'))
-  const end = Number(field('end'))
+  const scanned = await scanMcap(path)
+  let origin = null
+  if (scanned) for (const entry of scanned.values()) if (origin === null || entry.first < origin) origin = entry.first
   const streams = []
   for (const line of text.split('\n')) {
     const match = /^\t\((\d+)\)\s+(.+?)\s+(\d+)\s+msgs/.exec(line)
-    if (match) {
-      const count = Number(match[3])
-      streams.push({
-        id: match[2].trim(),
-        count,
-        startSeconds: null,
-        endSeconds: null,
-        observedHz: observedRate(count, 0, (end - start) / 1e9),
-      })
-    }
+    if (!match) continue
+    const topic = match[2].trim()
+    const count = Number(match[3])
+    const seen = scanned?.get(topic)
+    streams.push({
+      id: safeKey(topic),
+      count,
+      startSeconds: seen && origin !== null ? secondsBetween(origin, seen.first) : null,
+      endSeconds: seen && origin !== null ? secondsBetween(origin, seen.last) : null,
+      observedHz: seen ? observedRate(count, 0, secondsBetween(seen.first, seen.last)) : null,
+    })
   }
+  const first = BigInt(field('start') ?? 0)
+  const last = BigInt(field('end') ?? 0)
   const result = {
     available: true,
     indexed: true,
     messages: Number(field('messages')),
-    durationSeconds: end > start ? Math.round(((end - start) / 1e9) * 1e6) / 1e6 : 0,
+    durationSeconds: last > first ? Math.round(secondsBetween(first, last) * 1e6) / 1e6 : 0,
     streams,
     events: null,
   }
   if (streams.some((s) => s.id === 'events')) {
-    const cat = await run('mcap', ['cat', '--format', 'ndjson', '--topics', 'events', path], { timeout: 300000 })
+    const cat = await run('mcap', ['--color', 'never', 'cat', '--format', 'ndjson', '--topics', 'events', path], { timeout: 300000 })
     const events = cat.stdout
       .split('\n')
       .filter(Boolean)
@@ -946,27 +1144,28 @@ async function mcapFacts(path) {
           return {}
         }
       })
-    const byKind = {}
-    const dropped = {}
+    const byKind = new Map()
+    const dropped = new Map()
     let droppedTotal = 0
     for (const event of events) {
-      byKind[event.kind] = (byKind[event.kind] ?? 0) + 1
+      const kind = safeKey(event.kind)
+      byKind.set(kind, (byKind.get(kind) ?? 0) + 1)
       if (event.kind === 'drop') {
-        const count = Number(event.count ?? 0)
+        const count = Number.isFinite(Number(event.count)) ? Number(event.count) : 0
         droppedTotal += count
-        const stream = event.stream ?? 'unknown'
-        dropped[stream] = (dropped[stream] ?? 0) + count
+        const stream = safeKey(event.stream)
+        dropped.set(stream, (dropped.get(stream) ?? 0) + count)
       }
     }
-    const end = events.findLast((e) => e.kind === 'end')
+    const ended = events.findLast((e) => e.kind === 'end')
     result.events = {
       total: events.length,
-      byKind,
+      byKind: Object.fromEntries(byKind),
       droppedSamples: droppedTotal,
-      droppedByStream: dropped,
-      gaps: byKind.gap ?? 0,
-      interruptions: byKind.interruption ?? 0,
-      endReason: end ? (end.detail?.reason ?? end.reason ?? 'end') : null,
+      droppedByStream: Object.fromEntries(dropped),
+      gaps: byKind.get('gap') ?? 0,
+      interruptions: byKind.get('interruption') ?? 0,
+      endReason: ended ? (safeText(ended.detail?.reason ?? ended.reason) ?? 'end') : null,
     }
   }
   return result
@@ -981,7 +1180,7 @@ async function mcapSummary(path) {
     const recover = await run('mcap', ['--color', 'never', 'recover', path, '-o', target], { timeout: 600000 })
     if (![0, 3].includes(recover.code) || !existsSync(target)) return direct
     const facts = await mcapFacts(target)
-    return { ...facts, indexed: false, recovered: true, recoveryNote: lastLines(recover.stderr, 1) }
+    return { ...facts, indexed: false, recovered: true, recoveryNote: safeText(lastLines(recover.stderr, 1)) }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -1024,12 +1223,12 @@ async function videoSummary(path) {
 async function commandSummary(positional) {
   const path = positional[0]
   if (!path) throw new Failure('usage', 'Give the recording path.', 'Usage: ' + commands.summary.usage)
-  if (!existsSync(path)) {
+  if (!entryExists(path)) {
     throw new Failure('not_found', 'No recording at the given path.', 'Check the path with pull output or files, then rerun summary.')
   }
   const full = resolve(path)
   const stat = statSync(full)
-  const sniffed = sniffFormat(full)
+  const sniffed = sniffFormat(full, stat)
   const bytes = stat.isDirectory() ? directoryBytes(full).bytes : stat.size
   const read = await kumoDescribe(full)
   const out = { ok: true, container: stat.isDirectory() ? 'directory' : 'file', bytes }
@@ -1063,7 +1262,7 @@ async function commandSummary(positional) {
     return out
   }
   out.format = sniffed ?? 'unknown'
-  out.reader = { cli: read.exit === 4 ? 'unsupported' : 'cannot_read', code: read.code, exit: read.exit, note: 'The repository CLI cannot read this format yet; facts below come from mcap and ffprobe.' }
+  out.reader = { cli: read.exit === 4 ? 'unsupported' : 'cannot_read', code: safeKey(read.code), exit: read.exit, note: 'The repository CLI cannot read this format yet; facts below come from mcap and ffprobe.' }
   if (sniffed === 'MCAP') {
     const mcap = await mcapSummary(full)
     out.mcap = mcap
@@ -1073,21 +1272,31 @@ async function commandSummary(positional) {
     out.drops = mcap.events ? { droppedSamples: mcap.events.droppedSamples, byStream: mcap.events.droppedByStream } : null
     out.gaps = mcap.events ? { count: mcap.events.gaps } : null
   } else if (sniffed === 'KUMOC') {
-    const manifestPath = join(full, 'manifest.json')
-    let manifest = null
-    try {
-      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    } catch {
-      manifest = null
-    }
+    const manifest = readManifest(full)
     const parts = {}
     for (const name of ['video.mp4', 'sensors.mcap']) {
       parts[name] = existsSync(join(full, name)) ? statSync(join(full, name)).size : null
     }
     out.parts = parts
-    out.manifest = manifest
-      ? { readable: true, status: manifest.status ?? null, endReason: manifest.endReason ?? manifest.reason ?? null, format: manifest.format ?? null, version: manifest.version ?? null }
-      : { readable: false }
+    out.issues = []
+    if (!manifest.present) {
+      out.issues.push('missing_manifest')
+      out.manifest = { present: false }
+    } else if (!manifest.readable) {
+      out.issues.push('manifest_unreadable')
+      out.manifest = { present: true, readable: false }
+    } else {
+      const value = manifest.value ?? {}
+      out.manifest = {
+        present: true,
+        readable: true,
+        status: safeText(value.status),
+        endReason: safeText(value.endReason ?? value.reason),
+        format: safeText(value.format),
+        version: safeText(value.version),
+      }
+    }
+    out.complete = manifest.present && manifest.readable
     if (existsSync(join(full, 'video.mp4'))) out.video = await videoSummary(join(full, 'video.mp4'))
     if (existsSync(join(full, 'sensors.mcap'))) {
       const mcap = await mcapSummary(join(full, 'sensors.mcap'))
@@ -1096,8 +1305,13 @@ async function commandSummary(positional) {
       out.drops = mcap.events ? { droppedSamples: mcap.events.droppedSamples, byStream: mcap.events.droppedByStream } : null
       out.gaps = mcap.events ? { count: mcap.events.gaps } : null
     }
-    out.status = out.manifest.status ?? (out.mcap ? mcapStatus(out.mcap) : 'no_sensors')
-    out.endReason = out.mcap ? mcapEndReason(out.mcap) : (out.manifest.endReason ?? 'no_sensors')
+    if (!out.complete) {
+      out.status = 'incomplete_package'
+      out.endReason = out.mcap ? mcapEndReason(out.mcap) : 'no_manifest'
+    } else {
+      out.status = out.manifest.status ?? (out.mcap ? mcapStatus(out.mcap) : 'no_sensors')
+      out.endReason = out.mcap ? mcapEndReason(out.mcap) : (out.manifest.endReason ?? 'no_sensors')
+    }
   }
   return out
 }
@@ -1153,6 +1367,10 @@ async function commandStop(options) {
   return { ok: true, posted: stopNotification, next: 'Poll state until phase is idle, then pull --latest.' }
 }
 
+function bundleLocation(url) {
+  return String(url ?? '').replace(/^file:\/\//, '').replace(/^\/private(?=\/)/, '')
+}
+
 async function commandInterrupt(options) {
   if (!options['shane-present']) {
     throw new Failure(
@@ -1161,9 +1379,20 @@ async function commandInterrupt(options) {
       'Rerun with --shane-present only while Shane is present and taking part.',
     )
   }
+  const bundleId = bundleIdFor(options)
   const device = await resolveDevice(options)
+  const app = await installedApp(device, bundleId)
+  const location = bundleLocation(app.bundleUrl)
+  if (!app.installed || !location) {
+    throw new Failure(
+      'refused',
+      'The app for the targeted bundle identifier could not be resolved on the phone, so no process will be targeted.',
+      'Run status to confirm the app is installed for this bundle identifier, then rerun.',
+    )
+  }
+  const prefix = location.endsWith('/') ? location : location + '/'
   const processes = await devicectl(['device', 'info', 'processes', '--device', device.identifier], { timeout: 60000 })
-  const match = (processes.runningProcesses ?? []).find((p) => /\/Kumo\.app\//.test(p.executable ?? ''))
+  const match = (processes.runningProcesses ?? []).find((p) => bundleLocation(p.executable).startsWith(prefix))
   const pid = match?.processIdentifier ?? null
   const args = ['device', 'process', 'terminate', '--device', device.identifier, '--pid', pid === null ? '<pid>' : String(pid)]
   if (!options.graceful) args.push('--kill')
@@ -1215,6 +1444,7 @@ async function main() {
       return
     }
     const { name, options, positional } = parsed
+    showIds = options['show-ids'] === true
     const handlers = {
       status: () => commandStatus(options),
       build: () => commandBuild(options),
@@ -1228,7 +1458,7 @@ async function main() {
       state: () => commandState(options),
     }
     const result = await handlers[name]()
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+    emit(result)
   } catch (error) {
     const failure = error instanceof Failure ? error : null
     const code = failure ? failure.code : 'unexpected'
@@ -1236,9 +1466,9 @@ async function main() {
     const message = failure ? failure.message : String(error?.message ?? error)
     const body = { ok: false, error: { code, exit, message, action: failure?.action ?? null } }
     if (failure?.detail) body.error.detail = failure.detail
-    process.stdout.write(JSON.stringify(body, null, 2) + '\n')
-    process.stderr.write('error (' + code + '): ' + message + '\n')
-    if (failure?.action) process.stderr.write('fix: ' + failure.action + '\n')
+    emit(body)
+    note('error (' + code + '): ' + message)
+    if (failure?.action) note('fix: ' + failure.action)
     process.exitCode = exit
   }
 }

@@ -45,16 +45,16 @@ Nothing in the generated project holds a team or bundle identifier, so `xcodegen
 
 ### Device commands
 
-`tools/device.mjs` drives a connected LiDAR iPhone without clicks. Use `npm run --silent device -- COMMAND` so npm prints nothing before the JSON. Each command writes one JSON document to stdout and diagnostics to stderr, and `--help` lists every option and exit code (2 usage, 3 no device, 4 device unavailable, 5 signing, 6 build failed, 7 not found, 8 refused, 9 device command failed, 10 missing tooling).
+`tools/device.mjs` drives a connected LiDAR iPhone without clicks. Use `npm run --silent device -- COMMAND` so npm prints nothing before the JSON. Each command writes one JSON document to stdout and diagnostics to stderr. The bundle identifier, team, device names and device identifiers are replaced by placeholders such as `<bundle-id>` and `<device-id>` in every output, including dry-run commands, unless `--show-ids` is given. Options that take a value refuse a missing value or one that starts with `--`. `--help` lists every option and exit code (2 usage, 3 no device, 4 device unavailable, 5 signing, 6 build failed, 7 not found, 8 refused, 9 device command failed, 10 missing tooling).
 
 | Command | What it does |
 | --- | --- |
-| `status` | LiDAR iPhones, pairing, lock state, Developer Mode, installed Kumo version and whether local signing is set. Identifiers stay hidden unless `--show-ids`. |
+| `status` | LiDAR iPhones, pairing, lock state, Developer Mode, installed Kumo version and whether local signing is set. |
 | `build` | Backs up a changed `Kumo.xcodeproj` to `.build/xcodeproj-backup/TIMESTAMP/`, runs `xcodegen generate`, then a signed Debug device build into `.build/ios`. It never passes `-allowProvisioningUpdates`; a signing failure prints Xcode's error and the one action to take. |
 | `install` | Installs the built app with `devicectl` and shows the installed version. It does not launch the app. |
 | `files` | Lists items in the app's Documents: name, kind (`file`, `package` or `directory`), bytes, modified. |
-| `pull NAME\|--latest [--to DIR]` | Copies a `.kumo` file, `.mcap` file or `.kumoc` directory to a new location, verifies the byte count and never overwrites. It refuses destinations inside any checkout of this repository. The default parent is `$KUMO_DEVICE_DIR` (or `~/.kumo/device`) plus a timestamp. |
-| `summary PATH` | Redacted JSON for a recording: format, status, end reason, per-stream counts, ranges and observed rates, drops, gaps and bytes. It uses `./kumo describe` and `inspect`; formats the CLI cannot read yet are summarised with `mcap` and `ffprobe` and say so. Run `npm run build` first. |
+| `pull NAME\|--latest [--to DIR]` | Copies a `.kumo` file, `.mcap` file or `.kumoc` package directory (nothing else, by name or with `--latest`) to a new location, verifies the byte count and publishes it exclusively, so any existing entry at the name, even a dangling symlink, is refused. It refuses destinations inside any checkout of this repository, however the path is spelled or linked. The default parent is `$KUMO_DEVICE_DIR` (or `~/.kumo/device`) plus a timestamp. |
+| `summary PATH` | Redacted JSON for a recording: format, status, end reason, per-stream counts, ranges and observed rates, drops, gaps and bytes. It uses `./kumo describe` and `inspect`; formats the CLI cannot read yet are summarised with `mcap` and `ffprobe` and say so, with per-stream ranges and rates from each stream's own first and last log time. A package without `manifest.json` reports `incomplete_package` and `missing_manifest` plus what survives. Free text from manifests and events has paths replaced by `<path>`. Run `npm run build` first. |
 | `record --format package\|mcap\|keyframes --seconds N --shane-present` | Launches the experimental recorder with `-kumo-record FORMAT -kumo-seconds N`. |
 | `stop` | Posts the `kumo.capture.stop` Darwin notification. |
 | `interrupt --shane-present` | Kills the app process mid-recording to prove a partial recording survives. |
