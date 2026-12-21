@@ -186,7 +186,7 @@ ffprobe -v error -show_streams -count_packets dist/continuous.kumoc/video.mp4
 
 **Use the `.kumoc` package for continuous capture.** On 2026-12-21 the two writers had similar phone costs. The package kept a playable movie even when the sensor log was damaged. AVFoundation and ffprobe opened `video.mp4` directly. A movie without a sensor log remains a valid recording with movie timing only. Open it as a clip in Kumo. Depth, pose and metric reference are unavailable.
 
-The package’s biggest cost is portability. Apple share sheets handle it as one item, but it is a directory. Other platforms may need a ZIP archive to keep the members together. The single MCAP is one file, but it loses native playback. No native player we tried opened it as a movie. The CLI continues to read it.
+The package’s biggest cost is portability. Apple share sheets handle it as one item, but it is a directory. Other platforms may need a ZIP archive to keep the members together. The single MCAP is one file, but it loses native playback. AVFoundation and ffprobe did not open it as a movie. The CLI continues to read it.
 
 A flipped byte in a finished MCAP chunk caused a CRC mismatch and Kumo refused the whole recording. The same damage to the package’s `sensors.mcap` blocked the package read, but `video.mp4` still opened separately. If the movie is lost, the standalone sensor log still supplies observations.
 
@@ -224,7 +224,7 @@ The updated seek measurements used ten pseudorandom CLI calls per recording on t
 
 ### Sharing, sensor coverage and interruption
 
-After capture, **Share recording** on the saved recording screen sent one package to the Mac via AirDrop. The copy in Downloads matched a private local copy on the Mac byte for byte. Its size and stream counts matched the phone’s report. It contained 2,427 images with zero drops or gaps. A hand marker at image 663 had depth, confidence and pose at the same capture timestamp. With the lens fully covered, tracking reported `limited` with `insufficientFeatures` from 23.193 to 26.694 s. **Depth was still present with 100% low confidence.** Check the confidence map before using a depth value.
+After capture, **Share recording** on the saved recording screen sent one package to the Mac via AirDrop. The copy in Downloads matched a private local copy on the Mac byte for byte. Its size and stream counts matched the phone’s report. It contained 2,427 images with zero drops or gaps. A hand marker at image 663 had depth, confidence and pose at the same capture timestamp. With the lens fully covered, tracking reported `limited` with `insufficientFeatures` from 23.193 to 26.694 s. Depth stayed present throughout. While the lens was fully covered every depth pixel was low confidence (sampled at 20.0 and 23.1 s); as the cover lifted, a few percent medium and then about half high returned while tracking was still `limited`. Check the confidence map before using a depth value.
 
 A separate package recording killed with SIGKILL at about 22 s reopened as partial with `missing_end` and no mesh. All 1,357 recovered images had exact capture times through 22.609 s. Other streams reached 22.626 s. The movie had no trailing bytes. The paired Mac replay below compares both layouts at controlled kill points.
 
