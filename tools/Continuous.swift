@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CoreText
@@ -30,8 +31,14 @@ private struct GeneratorError: Error, CustomStringConvertible {
 private struct EncodedFrame {
   let index: Int
   let timeNs: UInt64
-  let keyframe: Bool
   let sample: CMSampleBuffer
+
+  var keyframe: Bool {
+    let attachments =
+      CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+      as? [[CFString: Any]]
+    return (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) != true
+  }
 }
 
 private struct StreamExpectation: Encodable {
@@ -224,13 +231,7 @@ private func encodeSyntheticSequence(timestamps: [UInt64]) throws -> [EncodedFra
           "Encode callback failed at frame \(index) (\(callbackStatus)).")
         return
       }
-      let attachments =
-        CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
-        as? [[CFString: Any]]
-      let notSync = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
-      encoded.append(
-        EncodedFrame(
-          index: index, timeNs: captureTime, keyframe: !notSync, sample: sampleBuffer))
+      encoded.append(EncodedFrame(index: index, timeNs: captureTime, sample: sampleBuffer))
     }
     guard status == noErr else {
       throw GeneratorError("Could not submit frame \(index) to encoder (\(status)).")
@@ -355,24 +356,19 @@ private func feedPair(
   frames: [EncodedFrame],
   directory: URL,
   baseName: String,
-  stopAfterSeconds: Double?
+  stopAfterSeconds: Double?,
+  killFormat: CaptureFormat? = nil
 ) throws -> RecordingExpectation {
-  let infoPackage = CaptureInfo(
-    source: "synthetic",
-    device: syntheticDeviceName,
-    created: "2026-12-21T00:00:00Z",
-    format: .package)
-  let infoMcap = CaptureInfo(
-    source: "synthetic",
-    device: syntheticDeviceName,
-    created: "2026-12-21T00:00:00Z",
-    format: .mcap)
-
-  let packageWriter = try makeCaptureWriter(
-    format: .package, directory: directory, name: baseName, info: infoPackage)
-  let mcapWriter = try makeCaptureWriter(
-    format: .mcap, directory: directory, name: baseName, info: infoMcap)
-  let writers: [CaptureWriter] = [packageWriter, mcapWriter]
+  let formats: [CaptureFormat] = killFormat.map { [$0] } ?? [.package, .mcap]
+  let writers = try formats.map { format in
+    let info = CaptureInfo(
+      source: "synthetic",
+      device: syntheticDeviceName,
+      created: "2026-12-21T00:00:00Z",
+      format: format)
+    return try makeCaptureWriter(
+      format: format, directory: directory, name: baseName, info: info)
+  }
   let tracker = StreamTracker()
 
   let cutoffNs: UInt64? = stopAfterSeconds.map {
@@ -484,6 +480,11 @@ private func feedPair(
       for writer in writers { try writer.event(thermal) }
       tracker.record(.events, time: time)
     }
+  }
+
+  if killFormat != nil {
+    _ = withExtendedLifetime(writers) { kill(getpid(), SIGKILL) }
+    throw GeneratorError("Could not interrupt the writer.")
   }
 
   if stopAfterSeconds != nil {
@@ -630,20 +631,58 @@ private func installGeneratedItems(_ names: [String], from staging: URL, to outp
   }
 }
 
+private func interruptReplay(directory: URL, arguments: [String]) async throws {
+  guard arguments.count == 5, let format = CaptureFormat(rawValue: arguments[3]),
+    let offset = UInt64(arguments[4]), offset <= 3_600_000_000_000
+  else {
+    throw GeneratorError("Usage: continuous NEW_DIR --kill-replay MOVIE package|mcap OFFSET_NS")
+  }
+  let asset = AVURLAsset(url: URL(fileURLWithPath: arguments[2]))
+  guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+    throw GeneratorError("Expected a synthetic H.264 movie.")
+  }
+  let reader = try AVAssetReader(asset: asset)
+  let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+  reader.add(output)
+  guard reader.startReading() else { throw GeneratorError("Cannot read the synthetic movie.") }
+  var frames: [EncodedFrame] = []
+  for (index, time) in frameTimestamps().enumerated() {
+    let delta = time - originNs
+    if delta > offset { break }
+    let expected = CMTime(value: Int64((delta + 500) / 1000), timescale: 1_000_000)
+    var next = output.copyNextSampleBuffer()
+    while next?.numSamples == 0 { next = output.copyNextSampleBuffer() }
+    guard let sample = next, sample.numSamples == 1,
+      CMTimeCompare(sample.presentationTimeStamp, expected) == 0
+    else { throw GeneratorError("Movie does not match the synthetic capture timeline.") }
+    frames.append(EncodedFrame(index: index, timeNs: time, sample: sample))
+  }
+  reader.cancelReading()
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+  _ = try feedPair(
+    frames: frames, directory: directory, baseName: "replay", stopAfterSeconds: nil,
+    killFormat: format)
+}
+
 @main struct ContinuousGenerator {
-  static func main() {
+  static func main() async {
     do {
-      try run()
+      try await run()
     } catch {
       fputs("continuous: \(error)\n", stderr)
       exit(2)
     }
   }
 
-  private static func run() throws {
+  private static func run() async throws {
     let args = Array(CommandLine.arguments.dropFirst())
     guard let outputPath = args.first else {
       throw GeneratorError("Usage: continuous <output-dir> [--stop-after <seconds>]")
+    }
+    if args.count > 1, args[1] == "--kill-replay" {
+      try await interruptReplay(
+        directory: URL(fileURLWithPath: outputPath, isDirectory: true), arguments: args)
+      return
     }
     var customStop: Double?
     var index = 1

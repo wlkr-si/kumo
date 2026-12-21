@@ -2416,6 +2416,10 @@ export async function readMessage(
   file: McapFile,
   ref: McapMessageRef,
 ): Promise<Uint8Array> {
+  return (await readMessageRecord(source, file, ref)).data
+}
+
+export async function readMessageRecord(source: Source, file: McapFile, ref: McapMessageRef) {
   if (ref.location.kind === 'file') {
     if (
       ref.location.dataOffset < 0 ||
@@ -2429,7 +2433,7 @@ export async function readMessage(
       )
     }
     const data = await readExact(source, ref.location.dataOffset, ref.location.dataLength)
-    return data
+    return { data, sequence: ref.sequence }
   }
   const chunk = ref.location.chunk
   const records = await loadChunkRecords(source, file, chunk)
@@ -2476,7 +2480,7 @@ export async function readMessage(
     )
   }
   const dataStart = payloadStart + 22
-  return records.subarray(dataStart, dataStart + message.dataLength)
+  return { data: records.subarray(dataStart, dataStart + message.dataLength), sequence: message.sequence }
 }
 
 function parseMessageAt(p: Payload): ParsedMessage {

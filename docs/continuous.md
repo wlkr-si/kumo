@@ -9,7 +9,7 @@ Kumo's experimental continuous recorder writes H.264 video alongside asynchronou
 | `package` | `NAME.kumoc/` (directory package) | `manifest.json`, `video.mp4` (fragmented MP4, H.264 `avc1`, omitted when no video frames arrive), `sensors.mcap` |
 | `mcap` | `NAME.mcap` (single file) | One MCAP file carrying `image` (`foxglove.CompressedVideo`) and all sensor channels |
 
-In `package` mode, `NAME.kumoc` is an Apple package directory so Files and AirDrop move it as a single item.
+In `package` mode, `NAME.kumoc` is an Apple package directory intended to travel as one item. A real Files or AirDrop round trip still needs verification.
 
 ## Clock and timing
 
@@ -106,6 +106,7 @@ The shared core and the CLI read both layouts. Kumo detects them from content: a
 ./kumo describe dist/continuous.mcap --time 3.0
 out=$(mktemp -d)
 ./kumo frame dist/continuous.kumoc "$out/frame.png" --time 1.0
+./kumo frame dist/continuous.mcap "$out/single.png" --time 1.0
 ./kumo companion dist/continuous.kumoc depth "$out/depth.f32" --time 1.0
 ./kumo companion dist/continuous.mcap pose "$out/pose.json" --time 1.0
 ```
@@ -136,7 +137,9 @@ A recording without images, such as a package whose manifest says `complete_no_v
 
 ### Saving a frame or a companion sample
 
-`./kumo frame RECORDING NEW.png --time S` selects the image by its capture time and passes that sample's movie tick (`pts_ticks` at the movie timescale) to `dist/kumo-frame`, which must return exactly that tick. The result adds `captureNs`, `movieTime` and `captureExact`, false for a sample timed from the movie. A single MCAP refuses with `mcap_image_unsupported` until Kumo decodes its Annex B images.
+`./kumo frame RECORDING NEW.png --time S` selects by capture time. For a package, `dist/kumo-frame` must return the selected movie tick. The result adds `captureNs`, `movieTime` and `captureExact`, false when only microsecond movie time is available.
+
+For a single MCAP, `annexBFrames` walks the image index back to the preceding H.264 IDR keyframe and returns access units in decode order through the selected image. The CLI passes the sequence to `dist/kumo-frame --annexb`. A missing keyframe, a jump in MCAP image sequence numbers or a broken H.264 reference chain gives `missing_reference`. A camera can skip a capture before encoding, so a time gap alone does not break the chain. Preserve the original image sequence numbers during recovery. Renumbering after a loss can hide missing references when the codec counters happen to align. Decoding can resume at the next IDR. Before saving the PNG, Kumo verifies that the decoder found one picture per message and returned the requested zero-based frame within the sequence (`image.decoderTime.frame`). The recording-wide index stays in `sample.index`. The MCAP log supplies `captureNs`, `captureExact` is true and `movieTime` is null. Other MCAP image encodings give `mcap_image_unsupported`.
 
 `./kumo companion RECORDING STREAM NEW_FILE --time S` writes the `pose`, `calibration`, `tracking`, `depth` or `confidence` sample in effect at that time to a new file. Depth is Float32LE metres and confidence UInt8 levels, row by row on the native grid. Pose, calibration and tracking are the original JSON message bytes. The result repeats the sample reference and adds `file` (format, width, height, step, units and bytes), the parsed `value` for JSON streams and the selected `image`. Kumo refuses with `missing_STREAM` instead of writing a stale sample when the time is in that stream's gap, before its first sample or after its end. The refusal reports the stale sample and gap. `describe --time` and `frame` use the same rule for `depthSample` and `pose`, so an operation they report available is one `companion` writes. `companion` checks STREAM and `--time` before reading the input, and a clip refuses with `missing_STREAM`.
 
@@ -155,6 +158,7 @@ Errors print `{"error":{"kind","code","message"}}` on stdout. Exit codes 2, 3 an
 | 1 | `missing_STREAM` from `companion`, `missing_image` and `missing_video` from `frame`, missing evidence such as `missing_mesh` from scan commands |
 | 4 | `unsupported_format`, `mcap_image_unsupported`, `unsupported_recording` (an MCAP without `kumo.capture`), `unsupported_version` (manifest or `kumo.capture`), `unsupported_container` |
 | 6 | `missing_manifest` (a folder without `manifest.json`), `invalid_manifest` (also a member that is a symbolic link or not a plain file name), `missing_package_file`, `missing_origin`, `invalid_metadata` (a `kumo.capture` clock other than `host_uptime_ns`), `invalid_container` with `container` and `file`, `invalid_sample` (also a negative event count) |
+| 7 | `missing_reference` (interrupted H.264 sequence), `decode_failed`, `exact_frame_unavailable` |
 
 ### In code
 
@@ -177,3 +181,65 @@ mcap recover dist/continuous-interrupted.mcap -o /tmp/recovered.mcap
 mcap doctor /tmp/recovered.mcap
 ffprobe -v error -show_streams -count_packets dist/continuous.kumoc/video.mp4
 ```
+
+## Draft storage decision for #6
+
+Keep the package as the leading continuous format until we measure both writers separately on a phone. Its movie plays independently and remains useful if someone loses the sensor log. KUMO/1 stays the capture default pending the [share check](https://github.com/wlkr-si/kumo/issues/7). Existing scans still open directly.
+
+### Repeat the comparison
+
+Use a Mac with Node 22.6 or newer for TypeScript stripping, the [build tools](build.md) and `ffprobe` on PATH. Run from the repository root. The comparison leaves both originals intact. Both `compare` and single-MCAP frame extraction keep working files in private folders (mode 0700) under the system temporary directory. Set `TMPDIR` to a private location when handling sensitive material. The commands remove their working files on return and on SIGINT, SIGTERM or SIGHUP. SIGKILL and power loss bypass cleanup.
+
+```sh
+npm run build
+npm run --silent compare -- dist/continuous.kumoc dist/continuous.mcap
+npm run --silent compare -- dist/continuous-interrupted.kumoc dist/continuous-interrupted.mcap
+./kumo describe dist/continuous.kumoc/video.mp4
+./kumo inspect dist/office.kumo
+```
+
+The JSON reports member sizes and per-stream payload bytes. Package image bytes include the AVCC samples and the JSON index messages. Overhead covers everything outside the stream payloads, including the manifest and container indexes. Times are decimal strings in capture nanoseconds. Per-second rates divide by the image timeline span, including gaps. `observedHz` uses median spacing.
+
+For synthetic inputs with matching creation times, the comparison pairs images by index over the common prefix. `--samples N` chooses reproducible pseudorandom indices without replacement until exhausted (default 10). Each seek measures a fresh `./kumo frame` process through PNG output. Hashing runs outside the timer. The median and nearest-rank p95 include process startup and file indexing, with no cache flush. For separate captures the report gives rates and skips cross-recording hash and timestamp comparisons. `writerMetrics` reads the `kumo.metrics/1` event or returns null when absent.
+
+### One synthetic run
+
+Both complete recordings held 120 images, 115 poses, 2 calibrations, 3 tracking states, 95 depth maps, 95 confidence maps, 3 mesh sections and 9 events. All 10 sampled PNG pairs matched byte for byte. Every package index timestamp matched the single MCAP log, and every MCAP log timestamp matched the protobuf timestamp. Movie ticks rounded by at most 498 ns. Both interrupted recordings returned 64 images with matching counts across all streams, 10 matching PNG pairs and at most 497 ns of movie rounding.
+
+| Observation | Package | Single MCAP |
+| --- | ---: | ---: |
+| Complete bytes | 1,753,882 | 1,739,611 |
+| Complete seek median / p95, ms | 220 / 236 | 205 / 218 |
+| Interrupted bytes | 1,132,604 | 1,124,470 |
+| Interrupted seek median / p95, ms | 217 / 220 | 201 / 204 |
+| Images after SIGKILL at 25%, 50%, 75% of the complete timeline | 30, 59, 60 | 30, 30, 60 |
+| Images retaining exact capture times | 30, 59, 60 | 30, 30, 60 |
+| Depth maps at those stops | 30, 59, 60 | 30, 30, 60 |
+
+`--cuts N` selects N evenly spaced capture times within the shared synthetic timeline (default 3). For each time, the comparison starts a fresh `.build/continuous` process per format. Each process reads the same compressed H.264 samples from the package movie without re-encoding, checks their movie ticks against the generator timeline and replays the original synthetic sensor sequence. Immediately after submitting all samples through the selected time, the process sends itself SIGKILL with the writer still open. It never calls `finish` or `preservePartial`. The comparison checks the termination signal, reads counts with `./kumo describe` and checks each recovered image timestamp against its source.
+
+The 50% result comes from this fixture's extra keyframe immediately before the video gap. That keyframe flushed the preceding movie fragment while the single MCAP still held those images in an open chunk. With `--cuts 30`, recovered image counts tied at 26 of 30 points. The package recovered more images at 0.99, 1.97, 2.11 and 2.25 seconds.
+
+The shorter fixture itself used `preservePartial`. Replaying it with SIGKILL at the same fractions recovered 0, 30 and 30 images in each format, all with exact timestamps. These are Mac process kills at sample boundaries. They do not measure phone crash loss during an in-flight write.
+
+For separate phone captures, the comparison reads the supplied recordings directly. A partial input gets one recovery entry with counts and the number of images with exact timing available. Complete inputs have no recovery entry. No replay runs and `--cuts` has no effect.
+
+**Package risk.** A transfer that splits the folder can lose exact timing and all sensor evidence. Open a surviving `video.mp4` directly as a clip with movie timing only. Kumo reports missing depth, pose and metric reference. AVFoundation decoded the first image and ffprobe identified MP4 with H.264 in both movies.
+
+**Single MCAP risk.** One file keeps every stream together, but ordinary movie playback loses container support. AVFoundation refused both files. In this run ffprobe guessed raw H.264 with diagnostics on both files. A raw stream guess cannot establish MCAP timing. Use the MCAP tools above for external inspection.
+
+Flipping one byte inside a finished MCAP chunk caused a CRC mismatch. Kumo refused the entire single MCAP. The same corruption in `sensors.mcap` caused Kumo to refuse the package, but `video.mp4` still opened on its own.
+
+Switch the recommendation to single MCAP if Files or AirDrop separates the package, or if repeated phone runs show the package writer losing materially more images or depth under the same workload. The small synthetic size and seek differences alone do not settle the choice.
+
+### Phone evidence pending
+
+Run each writer separately on the same scene and duration. Publish aggregate numbers only.
+
+| Phone observation | Package | Single MCAP |
+| --- | --- | --- |
+| Image and depth rates, drops, thermal changes | Pending | Pending |
+| Per-stream writer calls, total and maximum ms | Pending | Pending |
+| Queue peak items and bytes, image latency median and maximum ms | Pending | Pending |
+| Bytes/s, seek median and p95, images and depth recovered after kill | Pending | Pending |
+| One-item share, reopen and external playback | Pending | Pending |

@@ -1,5 +1,12 @@
 import { RecordingError, type Source, view } from './capture.ts'
-import { McapError, type McapFile, type McapMessageRef, readMcap, readMessage } from './mcap.ts'
+import {
+  McapError,
+  type McapFile,
+  type McapMessageRef,
+  readMcap,
+  readMessage,
+  readMessageRecord,
+} from './mcap.ts'
 import { Mp4Error, type Movie, presentationOrder, readMovie, type VideoTrack } from './mp4.ts'
 import {
   decodeBytesField,
@@ -63,7 +70,7 @@ const streamFacts: Record<CaptureStreamId, { encoding: string; units: string; sa
 type Sample = {
   captureNs: bigint
   ref: McapMessageRef | null
-  movie?: { value: number; scale: number; exact: boolean }
+  movie?: { value: number; scale: number; exact: boolean; bytes: number }
 }
 type StreamIndex = {
   streamId: CaptureStreamId
@@ -509,13 +516,13 @@ function videoIndex(
       return {
         captureNs: entry.captureNs,
         ref: null,
-        movie: { value: s.presentationTime, scale, exact: true },
+        movie: { value: s.presentationTime, scale, bytes: s.size, exact: true },
       }
     if (entry) mismatched++
     return {
       captureNs: fromMovie(s.presentationTime),
       ref: null,
-      movie: { value: s.presentationTime, scale, exact: movieExact },
+      movie: { value: s.presentationTime, scale, bytes: s.size, exact: movieExact },
     }
   })
   if (samples.some((s, i) => i > 0 && s.captureNs < samples[i - 1].captureNs)) {
@@ -861,7 +868,7 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
       if (parts.imageInfo.height) stream.height = parts.imageInfo.height
       if (!n) stream.unavailable = 'missing_image'
       else if (parts.imageInfo.indexOnly) stream.unavailable = 'missing_video'
-      else if (layout === 'mcap') stream.unavailable = 'mcap_image_unsupported'
+      else if (layout === 'mcap' && !parts.imageInfo.decodable) stream.unavailable = 'mcap_image_unsupported'
       else if (!parts.imageInfo.decodable) stream.unavailable = 'unsupported_codec'
     }
     if (!n && id !== 'events') {
@@ -1232,7 +1239,10 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
     imageInfo: {
       width: Number.isSafeInteger(width) && width > 0 ? width : undefined,
       height: Number.isSafeInteger(height) && height > 0 ? height : undefined,
-      decodable: false,
+      decodable:
+        imageChannel?.messageEncoding === 'protobuf' &&
+        mcap.schemas.get(imageChannel.schemaId)?.name === 'foxglove.CompressedVideo' &&
+        (imageChannel.metadata.codec ?? 'h264') === 'h264',
       codec: imageChannel?.metadata.codec ?? 'h264',
       indexOnly: imageChannel ? mcap.schemas.get(imageChannel.schemaId)?.name === 'kumo.ImageIndex' : false,
     },
@@ -1240,6 +1250,51 @@ export async function openMcapRecording(source: Source): Promise<OpenedContinuou
     issues,
     manifest: null,
   })
+}
+
+function isIdr(unit: Uint8Array) {
+  for (let i = 2; i + 1 < unit.length; i++) {
+    if (unit[i] !== 1 || unit[i - 1] || unit[i - 2]) continue
+    const type = unit[i + 1] & 31
+    if (type === 1 || type === 5) return type === 5
+  }
+  throw new RecordingError('invalid_sample', 'The image has no Annex B H.264 picture.')
+}
+
+export async function annexBFrames(opened: OpenedContinuous, index: number) {
+  const { source, mcap } = opened.continuous.sensors
+  const images = opened.continuous.streams.get('image')?.samples
+  if (!images?.[index]) throw new RecordingError('frame_out_of_range', 'Frame out of range.')
+  const units: Uint8Array[] = []
+  let nextSequence: number | null = null
+  try {
+    for (let i = index; i >= 0; i--) {
+      const ref = images[i].ref
+      if (!ref) throw new RecordingError('invalid_sample', 'The image has no MCAP message.')
+      const record = await readMessageRecord(source, mcap, ref)
+      if (i < index && (record.sequence === null || ((record.sequence + 1) >>> 0) !== nextSequence))
+        throw new Refusal(
+          'missing_reference',
+          'The H.264 image sequence is interrupted. Choose an image at or after the next keyframe.',
+          'invalid',
+        )
+      nextSequence = record.sequence
+      const fields = decodeFields(record.data)
+      const format = lastField(fields, 4)
+      const data = lastField(fields, 3)
+      if (!format || decodeStringField(format) !== 'h264' || !data)
+        throw new RecordingError('invalid_sample', 'Expected a foxglove.CompressedVideo H.264 image.')
+      const unit = decodeBytesField(data)
+      units.push(new Uint8Array(unit))
+      if (isIdr(unit)) return units.reverse()
+    }
+  } catch (e) {
+    if (e instanceof McapError) throw mcapRefusal(e, 'mcap')
+    if (e instanceof ProtobufError)
+      throw new RecordingError('invalid_sample', 'The image is not a valid foxglove.CompressedVideo message.')
+    throw e
+  }
+  throw new Refusal('missing_reference', 'No preceding H.264 keyframe was found for this image.', 'invalid')
 }
 
 export function imageMovieTime(opened: OpenedContinuous, index: number) {

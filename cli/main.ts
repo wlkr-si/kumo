@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { constants } from 'node:fs'
+import { constants, copyFileSync } from 'node:fs'
 import { access, type FileHandle, lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
 import {
+  annexBFrames,
   companionAt,
   companionPayload,
   type CompanionStreamId,
@@ -16,7 +17,6 @@ import {
   describeContinuous,
   type Directory,
   imageAt,
-  imageCaptureNs,
   imageMovieTime,
   type OpenedContinuous,
   plainName,
@@ -36,6 +36,7 @@ import {
 } from '../core/recording.ts'
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
+import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
@@ -62,7 +63,7 @@ const usage = [
   '  RECORDING is a continuous NAME.kumoc package folder or NAME.mcap file. describe, frame and companion',
   '          also accept it as FILE. Its times count from the first video sample in nanosecond ticks.',
   '          describe --time reports every companion stream in effect at that time with its own sample',
-  '          ID and whether it shares the image capture timestamp. frame needs a .kumoc package.',
+  '          ID and whether it shares the image capture timestamp. frame reads H.264 from either layout.',
   '  Frames  --frame N is zero-based in presentation order. --time S is seconds from the start of the',
   '          recording, read as an exact decimal. Video times round to the nearest tick of the track',
   '          time base, halves rounding up, and the rounded time is checked against the span and',
@@ -76,7 +77,7 @@ const usage = [
   '  Errors  Structured reasons print {"error":{"kind","code","message"}} on stdout. Exit 1 operation',
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
-  '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
+  '          recording, 7 decode_failed, missing_reference or exact_frame_unavailable, 8 input_not_found, input_unreadable',
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
   '          missing_STREAM, missing_image and missing_video, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
@@ -112,6 +113,7 @@ const exitCodes: Record<string, number> = {
   output_unwritable: 8,
   file_error: 8,
   decode_failed: 7,
+  missing_reference: 7,
   exact_frame_unavailable: 7,
 }
 const kindExits: Record<string, number> = { unavailable: 1, request: 2, unsupported: 4 }
@@ -263,6 +265,40 @@ async function decodeFrame(
   type: 'mp4' | 'mov',
 ) {
   if (!target) throw new Refusal('decode_failed', 'This sample has no tick time.', 'invalid')
+  return decodeImage(out, target, [
+    '--input',
+    resolve(file),
+    '--time-value',
+    String(target.value),
+    '--time-scale',
+    String(target.scale),
+    '--type',
+    type,
+  ])
+}
+
+async function decodeMcap(opened: OpenedContinuous, index: number, out: string) {
+  const units = await annexBFrames(opened, index)
+  return withTemporaryDirectory('kumo-frame-', async (dir) => {
+    const path = join(dir, 'input.h264')
+    const png = join(dir, 'frame.png')
+    await writeFile(path, units, { flag: 'wx', mode: 0o600 })
+    const frame = units.length - 1
+    const result = await decodeImage(png, { frame }, ['--annexb', path, '--frame', String(frame)])
+    try {
+      copyFileSync(png, out, constants.COPYFILE_EXCL)
+    } catch (e) {
+      throw fileRefusal(e, 'output')
+    }
+    return result
+  })
+}
+
+async function decodeImage(
+  out: string,
+  target: { value: number; scale: number } | { frame: number },
+  args: string[],
+) {
   try {
     await access(decoder())
   } catch {
@@ -272,18 +308,7 @@ async function decodeFrame(
       'missing',
     )
   }
-  const result = await runDecoder([
-    '--input',
-    resolve(file),
-    '--time-value',
-    String(target.value),
-    '--time-scale',
-    String(target.scale),
-    '--out',
-    resolve(out),
-    '--type',
-    type,
-  ])
+  const result = await runDecoder([...args, '--out', resolve(out)])
   if (result.missing)
     throw new Refusal('missing_decoder', 'The Mac frame decoder dist/kumo-frame could not start.', 'missing')
   let reply: {
@@ -291,7 +316,8 @@ async function decodeFrame(
     height?: number
     rotation?: number
     transformApplied?: boolean
-    actual?: { value: number; scale: number }
+    frames?: number
+    actual?: { value: number; scale: number } | { frame: number }
     error?: { code: string; message: string }
   }
   try {
@@ -303,8 +329,8 @@ async function decodeFrame(
     const code =
       reply.error?.code === 'output_exists'
         ? 'output_exists'
-        : reply.error?.code === 'exact_frame_unavailable'
-          ? 'exact_frame_unavailable'
+        : reply.error?.code === 'exact_frame_unavailable' || reply.error?.code === 'missing_reference'
+          ? reply.error.code
           : 'decode_failed'
     throw new Refusal(
       code,
@@ -315,15 +341,24 @@ async function decodeFrame(
       },
     )
   }
+  if ('frame' in target && reply.frames !== target.frame + 1)
+    throw new Refusal(
+      'missing_reference',
+      'The decoded pictures do not match the MCAP image sequence.',
+      'invalid',
+    )
   const actual = reply.actual
   if (
     !actual ||
-    BigInt(actual.value) * BigInt(target.scale) !== BigInt(target.value) * BigInt(actual.scale)
+    ('frame' in target
+      ? !('frame' in actual) || actual.frame !== target.frame
+      : !('value' in actual) ||
+        BigInt(actual.value) * BigInt(target.scale) !== BigInt(target.value) * BigInt(actual.scale))
   ) {
     await unlink(out).catch(() => undefined)
     throw new Refusal(
       'exact_frame_unavailable',
-      'The decoder returned a different frame time than the selected sample.',
+      'The decoder returned a different frame than the selected sample.',
       'invalid',
       { decoder: reply },
     )
@@ -689,7 +724,7 @@ async function saveContinuousFrame(
   if (image?.unavailable === 'mcap_image_unsupported')
     throw new Refusal(
       'mcap_image_unsupported',
-      'Saving an image from a single-file MCAP recording is not supported yet. Use describe --time and companion to read its samples, or record a .kumoc package.',
+      'Use a Kumo MCAP with H.264 images encoded as foxglove.CompressedVideo.',
       'unsupported',
       { encoding: image.encoding },
     )
@@ -705,21 +740,22 @@ async function saveContinuousFrame(
     throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(out)
   const videoFile = opened.continuous.videoFile
-  if (!videoFile)
-    throw new Refusal('mcap_image_unsupported', 'This recording has no video file.', 'unsupported')
   const movie = imageMovieTime(opened, selection.sample.index)
-  const saved = await decodeFrame(join(input, videoFile), out, movie, 'mp4')
+  const saved = videoFile
+    ? await decodeFrame(join(input, videoFile), out, movie, 'mp4')
+    : await decodeMcap(opened, selection.sample.index, out)
   const t = selection.ticks ? selection.ticks.requested : 0
+  const selected = imageAt(opened, selection.sample.index, t)
   const samples = await continuousSamples(opened, selection.sample.index, t)
   print({
     path: resolve(out),
     recordingId: opened.recordingId,
     format: opened.format,
     ...selection,
-    captureNs: String(imageCaptureNs(opened, selection.sample.index)),
+    captureNs: String(selected.captureNs),
     movieTime: movie && { value: movie.value, scale: movie.scale },
-    captureExact: movie?.exact ?? false,
-    captureBoundNs: imageAt(opened, selection.sample.index, t).boundNs,
+    captureExact: selected.exact,
+    captureBoundNs: selected.boundNs,
     image: saved,
     operations: continuousOperations(opened, samples),
   })
