@@ -203,6 +203,18 @@ export class Scene {
     if (this.measuring) this.onMeasure('Pick the first point')
     this.invalidate()
   }
+  reset() {
+    this.clear()
+    if (this.object) this.remove(this.object)
+    this.object = undefined
+    this.count = 0
+    this.invalidate()
+  }
+  mark(a: T.Vector3Tuple, b: T.Vector3Tuple) {
+    this.clear()
+    this.add(new T.Vector3(...a))
+    this.add(new T.Vector3(...b))
+  }
   toggle(active: boolean) {
     this.measuring = active
     this.container.classList.toggle('measure', active)
@@ -238,6 +250,11 @@ export class Scene {
       hit.object instanceof T.Points && hit.index !== undefined
         ? new T.Vector3().fromBufferAttribute(hit.object.geometry.getAttribute('position'), hit.index)
         : hit.point
+    this.add(p)
+  }
+  private add(p: T.Vector3) {
+    const unit =
+      (this.camera.right - this.camera.left) / Math.max(1, this.container.clientWidth) / this.camera.zoom
     if (this.selected.length === 2) this.clear()
     this.selected.push(p)
     const dot = new T.Mesh(

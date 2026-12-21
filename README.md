@@ -27,7 +27,7 @@ out=$(mktemp -d)
 
 The synthetic office has **18 frames and 67 mesh sections**. The table mesh spans 2.00 × 0.78 × 0.82 m along X, Y and Z. The selected pixels near opposite edges of the desktop are about 1.995 m apart. The difference comes from where the points land on the simulated surface. Check real dimensions against a tape before relying on a tight fit.
 
-Open `dist/index.html` in a browser to explore the same room offline. Drag to orbit, Shift-drag to pan and scroll to zoom. Press **F** to fit, **T** for plan view or **M** to measure. Drop a different recording onto the scene to inspect it.
+Open `dist/index.html` in a browser to explore the same room offline. Drag to orbit, Shift-drag to pan and scroll to zoom. Press **F** to fit, **T** for plan view or **M** to measure. Drop a different recording or an H.264 clip such as `dist/clip.mp4` onto the page to inspect it, then type a time to see the frame shown at that moment.
 
 ## Record your own space
 
@@ -50,7 +50,7 @@ out=$(mktemp -d)
 ./kumo points "$scan" "$out/cloud.ply" --voxel 0.01 --confidence 2
 ```
 
-`describe` lists streams, recovered samples and [available operations](docs/recording.md#reading-a-recording). Omit `--frame` for the whole recording. `frame` saves the image shown at a time from a scan or [an ordinary clip](docs/video.md) and reports the selected sample and any gap. In the offline viewer, read `window.kumo.description` for the current frame and `window.kumo.error` for the last open failure.
+`describe` lists streams, recovered samples and [available operations](docs/recording.md#reading-a-recording). Omit `--frame` for the whole recording. `frame` saves the image shown at a time from a scan or [an ordinary clip](docs/video.md) and reports the selected sample and any gap. In the offline viewer, `window.kumo` exposes the same description, selection and reasons, with `kumo.select(seconds)` and `kumo.measure()` for agents. See [same frame from both clients](docs/video.md#same-frame-from-both-clients).
 
 Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
 

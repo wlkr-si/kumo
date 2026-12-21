@@ -523,6 +523,120 @@ code {
   overflow-wrap: anywhere;
   font-family: var(--mono);
 }
+#still {
+  position: absolute;
+  inset: 70px 20px 104px;
+  margin: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  pointer-events: none;
+}
+#still-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+#still-note {
+  position: absolute;
+  inset: auto 0 0;
+  text-align: center;
+  font: 12px / 1.5 var(--mono);
+  color: var(--faint);
+}
+#still-note:empty {
+  display: none;
+}
+#still[data-state="error"] #still-canvas {
+  visibility: hidden;
+}
+#still[data-state="error"] #still-note {
+  inset: 50% 10% auto;
+  transform: translateY(-50%);
+  color: var(--ember);
+}
+#still[data-state="warning"] #still-note {
+  color: var(--ember);
+}
+#stage.still {
+  background: #0c0f0e;
+}
+#stage.still .modes,
+#stage.still #canvas,
+#stage.still #scale,
+#stage.still #top,
+#stage.still #home {
+  display: none;
+}
+#selection h2 {
+  flex: 1;
+}
+.at {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 12px var(--mono);
+  color: var(--faint);
+}
+#at {
+  width: 104px;
+  min-height: 32px;
+  padding: 0 8px;
+  color: var(--ink);
+  font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  background: #1c201e;
+  border: 1px solid #363d39;
+  border-radius: 7px;
+  appearance: textfield;
+}
+#at::-webkit-inner-spin-button,
+#at::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+#at[aria-invalid="true"] {
+  border-color: var(--ember);
+}
+#selection-error {
+  margin: 10px 0 0;
+  font: 11px / 1.5 var(--mono);
+  color: var(--ember);
+}
+#selection dl {
+  margin-top: 14px;
+}
+#selection h3 {
+  margin: 18px 0 0;
+  font:
+    500 13px Space,
+    sans-serif;
+  color: var(--faint);
+}
+#operations dd.yes {
+  color: var(--green);
+}
+#operations dd.no {
+  color: var(--faint);
+}
+#recording-id,
+#sample-index {
+  cursor: help;
+}
+#gap.held {
+  color: var(--ember);
+}
+#selection .example {
+  margin: 16px 0 0;
+  font-size: 11px;
+}
+#preview[hidden] + dl {
+  margin-top: 16px;
+}
+#save-frame {
+  font-weight: 600;
+}
 :root [hidden] {
   display: none;
 }
@@ -688,6 +802,18 @@ code {
   #preview {
     margin: 0;
     height: 104px;
+  }
+  #preview[hidden] + dl {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+  #still {
+    inset: 62px 12px 112px;
+  }
+  #at {
+    font-size: 16px;
+    min-height: 40px;
+    width: 120px;
   }
   #photo {
     position: absolute;
