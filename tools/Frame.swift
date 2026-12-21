@@ -282,10 +282,11 @@ struct PPSInfo {
 }
 
 struct SliceKey: Equatable {
-  let refIdcZero: Bool
+  let refIdc: UInt8
   let isIDR: Bool
   let idrPicId: Int
   let frameNum: Int
+  let spsId: Int
   let ppsId: Int
   let colourPlaneId: Int
   let fieldPicFlag: Bool
@@ -297,11 +298,19 @@ struct SliceKey: Equatable {
   let deltaPoc1: Int
   let firstMBInSlice: Int
   let redundantPicCnt: Int
+  let isBSlice: Bool
 }
 
 struct AccessUnit {
   let isIDR: Bool
-  let parameterSetsChanged: Bool
+  let refIdc: UInt8
+  let spsId: Int
+  let frameNum: Int
+  let pocType: Int
+  let pocLsb: Int
+  let fieldPicFlag: Bool
+  let bottomFieldFlag: Bool
+  let hasBSlice: Bool
   let spsList: [[UInt8]]
   let ppsList: [[UInt8]]
   let payloadNALs: [[UInt8]]
@@ -530,7 +539,10 @@ func parseSliceKey(
 ) throws -> SliceKey {
   var reader = BitReader(unescaped: unescapeRBSP(nal.bytes, startIndex: 1, maxBytes: 64))
   let firstMB = try reader.readUE()
-  _ = try reader.readUE()
+  let sliceType = try reader.readUE()
+  guard sliceType <= 9 else {
+    throw Failure(code: "invalid_stream", message: "Invalid slice_type \(sliceType)")
+  }
   let ppsId = try reader.readUE()
   guard let pps = ppsTable[ppsId] else {
     throw Failure(code: "invalid_stream", message: "Slice references missing PPS \(ppsId)")
@@ -568,10 +580,11 @@ func parseSliceKey(
   }
   let redundantPicCnt = pps.redundantPicCntPresent ? try reader.readUE() : 0
   return SliceKey(
-    refIdcZero: nal.refIdc == 0,
+    refIdc: nal.refIdc,
     isIDR: isIDR,
     idrPicId: idrPicId,
     frameNum: frameNum,
+    spsId: sps.id,
     ppsId: ppsId,
     colourPlaneId: colourPlaneId,
     fieldPicFlag: fieldPicFlag,
@@ -582,7 +595,8 @@ func parseSliceKey(
     deltaPoc0: deltaPoc0,
     deltaPoc1: deltaPoc1,
     firstMBInSlice: firstMB,
-    redundantPicCnt: redundantPicCnt)
+    redundantPicCnt: redundantPicCnt,
+    isBSlice: (sliceType % 5) == 1)
 }
 
 func isNewPicture(previous: SliceKey, current: SliceKey) -> Bool {
@@ -590,7 +604,7 @@ func isNewPicture(previous: SliceKey, current: SliceKey) -> Bool {
     || previous.ppsId != current.ppsId
     || previous.fieldPicFlag != current.fieldPicFlag
     || previous.bottomFieldFlag != current.bottomFieldFlag
-    || previous.refIdcZero != current.refIdcZero
+    || (previous.refIdc == 0) != (current.refIdc == 0)
     || previous.isIDR != current.isIDR
     || previous.colourPlaneId != current.colourPlaneId
   {
@@ -615,158 +629,284 @@ func isNewPicture(previous: SliceKey, current: SliceKey) -> Bool {
   return false
 }
 
-func parseAnnexBNALUnits(_ data: Data) throws -> [NALUnit] {
-  let bytes = [UInt8](data)
-  let count = bytes.count
-  guard count >= 4 else {
-    throw Failure(code: "invalid_stream", message: "Annex B stream is empty or truncated")
-  }
-  var i = 0
-  while i < count && bytes[i] == 0 {
-    i += 1
-  }
-  guard i >= 2, i < count, bytes[i] == 0x01 else {
-    throw Failure(
-      code: "invalid_stream", message: "Stream does not start with an Annex B start code")
-  }
-  var units: [NALUnit] = []
-  while i < count {
-    let nalStart = i + 1
-    var j = nalStart
-    var nextStart: Int? = nil
-    while j + 2 < count {
-      if bytes[j] == 0 && bytes[j + 1] == 0 && bytes[j + 2] == 1 {
-        nextStart = j
-        break
-      }
-      j += 1
-    }
-    var nalEnd = nextStart ?? count
-    if nextStart != nil && nalEnd > nalStart && bytes[nalEnd - 1] == 0 {
-      nalEnd -= 1
-    }
-    guard nalEnd > nalStart else {
-      throw Failure(code: "invalid_stream", message: "Empty NAL unit in Annex B stream")
-    }
-    let header = bytes[nalStart]
-    guard (header & 0x80) == 0 else {
-      throw Failure(
-        code: "invalid_stream", message: "Invalid NAL header: forbidden zero bit is set")
-    }
-    let nalType = header & 0x1F
-    guard nalType >= 1 && nalType <= 23 else {
-      throw Failure(
-        code: "invalid_stream", message: "Unsupported or invalid H.264 NAL type \(nalType)")
-    }
-    units.append(
-      NALUnit(
-        refIdc: (header >> 5) & 0x03,
-        type: nalType,
-        bytes: Array(bytes[nalStart..<nalEnd])))
-    guard let found = nextStart else {
-      break
-    }
-    i = found + 2
-  }
-  guard !units.isEmpty else {
-    throw Failure(code: "invalid_stream", message: "Annex B stream contains no NAL units")
-  }
-  return units
+struct ParsedStream {
+  let accessUnits: [AccessUnit]
+  let complete: Bool
 }
 
-func groupAccessUnits(_ units: [NALUnit]) throws -> [AccessUnit] {
+func parseAccessUnits(_ data: Data, targetFrame: Int) throws -> ParsedStream {
   var spsInfo: [Int: SPSInfo] = [:]
   var ppsInfo: [Int: PPSInfo] = [:]
   var spsBytes: [Int: [UInt8]] = [:]
   var ppsBytes: [Int: [UInt8]] = [:]
-  var activeSPS: [[UInt8]] = []
-  var activePPS: [[UInt8]] = []
   var currentPayload: [[UInt8]] = []
   var currentHasVCL = false
-  var currentIsIDR = false
-  var currentParamChanged = false
   var currentSliceKey: SliceKey? = nil
+  var currentPpsIds: Set<Int> = []
+  var currentHasBSlice = false
   var accessUnits: [AccessUnit] = []
+  var prevRefFrameNum: Int? = nil
+  var prevSpsId: Int? = nil
+  var prevPocLsb: Int? = nil
+  var prevPocStep: Int? = nil
+  var prevWasTopField = false
+  var gopHasBSlice = false
+  var tailError: Failure? = nil
+  var reachedEOF = false
 
-  func flushCurrent() {
-    guard currentHasVCL else { return }
-    accessUnits.append(
-      AccessUnit(
-        isIDR: currentIsIDR,
-        parameterSetsChanged: currentParamChanged,
-        spsList: activeSPS,
-        ppsList: activePPS,
-        payloadNALs: currentPayload))
+  func flushCurrent() throws {
+    guard currentHasVCL, let sliceKey = currentSliceKey else { return }
+    guard let sps = spsInfo[sliceKey.spsId], let spsData = spsBytes[sliceKey.spsId] else {
+      throw Failure(
+        code: "invalid_stream", message: "Picture references missing SPS \(sliceKey.spsId)")
+    }
+    let ppsList = currentPpsIds.sorted().compactMap { ppsBytes[$0] }
+    guard !ppsList.isEmpty else {
+      throw Failure(
+        code: "invalid_stream", message: "Picture references missing PPS \(sliceKey.ppsId)")
+    }
+    let auIndex = accessUnits.count
+    let au = AccessUnit(
+      isIDR: sliceKey.isIDR,
+      refIdc: sliceKey.refIdc,
+      spsId: sliceKey.spsId,
+      frameNum: sliceKey.frameNum,
+      pocType: sliceKey.pocType,
+      pocLsb: sliceKey.pocLsb,
+      fieldPicFlag: sliceKey.fieldPicFlag,
+      bottomFieldFlag: sliceKey.bottomFieldFlag,
+      hasBSlice: currentHasBSlice,
+      spsList: [spsData],
+      ppsList: ppsList,
+      payloadNALs: currentPayload)
+    if auIndex == 0 && !au.isIDR {
+      throw Failure(
+        code: "invalid_stream", message: "Annex B stream must start with an IDR keyframe")
+    }
+    if au.isIDR {
+      if au.frameNum != 0 {
+        throw Failure(
+          code: "missing_reference",
+          message: "IDR frame at access unit \(auIndex) has non-zero frame_num \(au.frameNum)")
+      }
+      prevRefFrameNum = 0
+      prevSpsId = au.spsId
+      prevPocLsb = au.pocType == 0 ? au.pocLsb : nil
+      prevPocStep = nil
+      prevWasTopField = au.fieldPicFlag && !au.bottomFieldFlag
+      gopHasBSlice = au.hasBSlice
+    } else {
+      guard let prevRef = prevRefFrameNum else {
+        throw Failure(
+          code: "missing_reference",
+          message: "Non-IDR access unit \(auIndex) has no preceding IDR reference")
+      }
+      if au.spsId != prevSpsId {
+        throw Failure(
+          code: "missing_reference",
+          message:
+            "Active SPS changed from \(prevSpsId ?? -1) to \(au.spsId) at access unit \(auIndex) without an IDR"
+        )
+      }
+      let maxFrameNum = 1 << sps.log2MaxFrameNum
+      let isComplementaryBottom =
+        !sps.frameMbsOnly && au.fieldPicFlag && au.bottomFieldFlag && prevWasTopField
+      let expectedFrameNum = isComplementaryBottom ? prevRef : (prevRef + 1) % maxFrameNum
+      if au.frameNum != expectedFrameNum {
+        throw Failure(
+          code: "missing_reference",
+          message:
+            "Missing reference frame before access unit \(auIndex): expected frame_num \(expectedFrameNum), found \(au.frameNum)"
+        )
+      }
+      if au.hasBSlice {
+        gopHasBSlice = true
+      }
+      if !gopHasBSlice && sps.picOrderCntType == 0 && !au.fieldPicFlag,
+        let prevPoc = prevPocLsb
+      {
+        let maxPocLsb = 1 << sps.log2MaxPocLsb
+        let delta = (au.pocLsb - prevPoc + maxPocLsb) % maxPocLsb
+        if delta == 0 {
+          throw Failure(
+            code: "missing_reference",
+            message:
+              "POC discontinuity before access unit \(auIndex): repeated pic_order_cnt_lsb \(au.pocLsb)"
+          )
+        }
+        if let step = prevPocStep {
+          if delta != step {
+            throw Failure(
+              code: "missing_reference",
+              message:
+                "POC discontinuity before access unit \(auIndex): expected step \(step), found \(delta)"
+            )
+          }
+        } else {
+          prevPocStep = delta
+        }
+        prevPocLsb = au.pocLsb
+      }
+      if au.refIdc != 0 {
+        prevRefFrameNum = au.frameNum
+      }
+      prevWasTopField = au.fieldPicFlag && !au.bottomFieldFlag
+    }
+    accessUnits.append(au)
     currentPayload = []
     currentHasVCL = false
-    currentIsIDR = false
-    currentParamChanged = false
     currentSliceKey = nil
+    currentPpsIds = []
+    currentHasBSlice = false
   }
 
-  for unit in units {
-    switch unit.type {
-    case 7:
-      if currentHasVCL { flushCurrent() }
-      let parsed = try parseSPS(unit.bytes)
-      spsInfo[parsed.id] = parsed
-      if spsBytes[parsed.id] != unit.bytes {
-        spsBytes[parsed.id] = unit.bytes
-        activeSPS = spsBytes.keys.sorted().compactMap { spsBytes[$0] }
-        currentParamChanged = true
+  try data.withUnsafeBytes { raw in
+    guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else {
+      throw Failure(code: "invalid_stream", message: "Annex B stream is empty or truncated")
+    }
+    let count = raw.count
+    guard count >= 4 else {
+      throw Failure(code: "invalid_stream", message: "Annex B stream is empty or truncated")
+    }
+    var i = 0
+    while i < count && ptr[i] == 0 {
+      i += 1
+    }
+    guard i >= 2, i < count, ptr[i] == 0x01 else {
+      throw Failure(
+        code: "invalid_stream", message: "Stream does not start with an Annex B start code")
+    }
+    while i < count {
+      let nalStart = i + 1
+      var j = nalStart
+      var nextStart: Int? = nil
+      while j + 2 < count {
+        if ptr[j] == 0 && ptr[j + 1] == 0 && ptr[j + 2] == 1 {
+          nextStart = j
+          break
+        }
+        j += 1
       }
-    case 8:
-      if currentHasVCL { flushCurrent() }
-      let parsed = try parsePPS(unit.bytes)
-      ppsInfo[parsed.id] = parsed
-      if ppsBytes[parsed.id] != unit.bytes {
-        ppsBytes[parsed.id] = unit.bytes
-        activePPS = ppsBytes.keys.sorted().compactMap { ppsBytes[$0] }
-        currentParamChanged = true
+      var nalEnd = nextStart ?? count
+      if nextStart != nil && nalEnd > nalStart && ptr[nalEnd - 1] == 0 {
+        nalEnd -= 1
       }
-    case 6, 9, 13, 14, 15:
-      if unit.type != 14 && currentHasVCL {
-        flushCurrent()
+      let canIgnoreTail = accessUnits.count == targetFrame && currentHasVCL
+      if nalEnd <= nalStart {
+        let error = Failure(code: "invalid_stream", message: "Empty NAL unit in Annex B stream")
+        if canIgnoreTail {
+          tailError = error
+          break
+        }
+        throw error
       }
-      if unit.type == 6 || unit.type == 14 {
-        currentPayload.append(unit.bytes)
+      let header = ptr[nalStart]
+      if (header & 0x80) != 0 {
+        let error = Failure(
+          code: "invalid_stream", message: "Invalid NAL header: forbidden zero bit is set")
+        if canIgnoreTail {
+          tailError = error
+          break
+        }
+        throw error
       }
-    case 10, 11:
-      flushCurrent()
-    case 1, 5:
-      let key = try parseSliceKey(unit, spsTable: spsInfo, ppsTable: ppsInfo)
-      if let previous = currentSliceKey, isNewPicture(previous: previous, current: key) {
-        flushCurrent()
+      let nalType = header & 0x1F
+      if nalType < 1 || nalType > 23 {
+        let error = Failure(
+          code: "invalid_stream", message: "Unsupported or invalid H.264 NAL type \(nalType)")
+        if canIgnoreTail {
+          tailError = error
+          break
+        }
+        throw error
       }
-      if !currentHasVCL {
-        currentHasVCL = true
-        currentIsIDR = unit.type == 5
+      let unitBytes = Array(UnsafeBufferPointer(start: ptr + nalStart, count: nalEnd - nalStart))
+      let unit = NALUnit(refIdc: (header >> 5) & 0x03, type: nalType, bytes: unitBytes)
+      do {
+        switch unit.type {
+        case 7:
+          if currentHasVCL {
+            try flushCurrent()
+            if accessUnits.count > targetFrame { return }
+          }
+          let parsed = try parseSPS(unit.bytes)
+          spsInfo[parsed.id] = parsed
+          spsBytes[parsed.id] = unit.bytes
+        case 8:
+          if currentHasVCL {
+            try flushCurrent()
+            if accessUnits.count > targetFrame { return }
+          }
+          let parsed = try parsePPS(unit.bytes)
+          ppsInfo[parsed.id] = parsed
+          ppsBytes[parsed.id] = unit.bytes
+        case 6, 9, 13, 14, 15:
+          if unit.type != 14 && currentHasVCL {
+            try flushCurrent()
+            if accessUnits.count > targetFrame { return }
+          }
+          if unit.type == 6 || unit.type == 14 {
+            currentPayload.append(unit.bytes)
+          }
+        case 10, 11:
+          if currentHasVCL {
+            try flushCurrent()
+            if accessUnits.count > targetFrame { return }
+          }
+        case 1, 5:
+          let key = try parseSliceKey(unit, spsTable: spsInfo, ppsTable: ppsInfo)
+          if let previous = currentSliceKey, isNewPicture(previous: previous, current: key) {
+            try flushCurrent()
+            if accessUnits.count > targetFrame { return }
+          }
+          if !currentHasVCL {
+            currentHasVCL = true
+          }
+          currentSliceKey = key
+          currentPpsIds.insert(key.ppsId)
+          if key.isBSlice {
+            currentHasBSlice = true
+          }
+          currentPayload.append(unit.bytes)
+        case 2, 3, 4:
+          currentPayload.append(unit.bytes)
+        case 12:
+          break
+        default:
+          break
+        }
+      } catch let problem as Failure {
+        if problem.code == "invalid_stream" && accessUnits.count == targetFrame && currentHasVCL {
+          tailError = problem
+          break
+        }
+        throw problem
       }
-      currentSliceKey = key
-      currentPayload.append(unit.bytes)
-    case 2, 3, 4:
-      currentPayload.append(unit.bytes)
-    case 12:
-      break
-    default:
-      break
+      guard let found = nextStart else {
+        reachedEOF = true
+        break
+      }
+      i = found + 2
     }
   }
-  flushCurrent()
 
-  guard let first = accessUnits.first else {
-    throw Failure(code: "invalid_stream", message: "Annex B stream contains no video pictures")
+  if accessUnits.count <= targetFrame && currentHasVCL {
+    try flushCurrent()
   }
-  guard first.isIDR else {
+  guard !accessUnits.isEmpty else {
+    throw tailError
+      ?? Failure(code: "invalid_stream", message: "Annex B stream contains no video pictures")
+  }
+  guard targetFrame < accessUnits.count else {
+    if let err = tailError {
+      throw err
+    }
     throw Failure(
-      code: "invalid_stream", message: "Annex B stream must start with an IDR keyframe")
+      code: "exact_frame_unavailable",
+      message:
+        "No frame at index \(targetFrame): stream contains \(accessUnits.count) access units")
   }
-  guard !first.spsList.isEmpty && !first.ppsList.isEmpty else {
-    throw Failure(
-      code: "invalid_stream",
-      message: "Annex B stream must include SPS and PPS before the first frame")
-  }
-  return accessUnits
+  return ParsedStream(accessUnits: accessUnits, complete: reachedEOF && tailError == nil)
 }
 
 func makeFormatDescription(spsList: [[UInt8]], ppsList: [[UInt8]]) throws
@@ -952,17 +1092,12 @@ func decodeAnnexB(_ arguments: AnnexBArguments) throws -> [String: Any] {
       code: "unreadable_input",
       message: "Could not read Annex B input: \(error.localizedDescription)")
   }
-  let nalUnits = try parseAnnexBNALUnits(data)
-  let accessUnits = try groupAccessUnits(nalUnits)
-  guard arguments.frame < accessUnits.count else {
-    throw Failure(
-      code: "exact_frame_unavailable",
-      message:
-        "No frame at index \(arguments.frame): stream contains \(accessUnits.count) access units")
-  }
+  let parsed = try parseAccessUnits(data, targetFrame: arguments.frame)
+  let accessUnits = parsed.accessUnits
 
-  var format = try makeFormatDescription(
-    spsList: accessUnits[0].spsList, ppsList: accessUnits[0].ppsList)
+  var activeSPS = accessUnits[0].spsList
+  var activePPS = accessUnits[0].ppsList
+  var format = try makeFormatDescription(spsList: activeSPS, ppsList: activePPS)
   var session = try makeDecompressionSession(format: format)
   defer { VTDecompressionSessionInvalidate(session) }
 
@@ -971,11 +1106,14 @@ func decodeAnnexB(_ arguments: AnnexBArguments) throws -> [String: Any] {
 
   for index in 0...arguments.frame {
     let au = accessUnits[index]
-    if index > 0 && au.parameterSetsChanged {
-      format = try makeFormatDescription(spsList: au.spsList, ppsList: au.ppsList)
+    if index > 0 && (au.spsList != activeSPS || au.ppsList != activePPS) {
+      activeSPS = au.spsList
+      activePPS = au.ppsList
+      format = try makeFormatDescription(spsList: activeSPS, ppsList: activePPS)
       if !VTDecompressionSessionCanAcceptFormatDescription(
         session, formatDescription: format)
       {
+        VTDecompressionSessionWaitForAsynchronousFrames(session)
         VTDecompressionSessionInvalidate(session)
         session = try makeDecompressionSession(format: format)
       }
@@ -1030,15 +1168,18 @@ func decodeAnnexB(_ arguments: AnnexBArguments) throws -> [String: Any] {
   let transformApplied = arguments.rotation != nil
   let finalImage = try rotateImage(rawImage, clockwiseDegrees: rotation)
   try writeExclusive(try encodePNG(finalImage), to: arguments.output)
-  return [
+  var result: [String: Any] = [
     "width": finalImage.width,
     "height": finalImage.height,
     "requested": ["frame": arguments.frame],
     "actual": ["frame": arguments.frame],
     "rotation": rotation,
     "transformApplied": transformApplied,
-    "frames": accessUnits.count,
   ]
+  if parsed.complete {
+    result["frames"] = accessUnits.count
+  }
+  return result
 }
 
 func emit(_ object: [String: Any]) {
