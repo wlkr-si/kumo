@@ -530,64 +530,100 @@ private func feedPair(
     streams: tracker.snapshot())
 }
 
-private func isGeneratorOwned(_ url: URL) -> Bool {
+private func ownershipFailure(_ url: URL) -> String? {
   let fm = FileManager.default
-  var isDir: ObjCBool = false
-  guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return true }
+  let attrs: [FileAttributeKey: Any]
+  do {
+    attrs = try fm.attributesOfItem(atPath: url.path)
+  } catch let err as NSError
+    where err.domain == NSCocoaErrorDomain && err.code == NSFileReadNoSuchFileError
+  {
+    return nil
+  } catch {
+    return "unreadable existing item"
+  }
+  let fileType = attrs[.type] as? FileAttributeType
   let name = url.lastPathComponent
   if name.hasSuffix(".kumoc") {
-    guard isDir.boolValue,
-      let attrs = try? fm.attributesOfItem(atPath: url.path),
-      (attrs[.type] as? FileAttributeType) == .typeDirectory,
-      let entries = try? fm.contentsOfDirectory(atPath: url.path)
-    else { return false }
+    guard fileType == .typeDirectory else { return "not a package directory" }
+    guard let entries = try? fm.contentsOfDirectory(atPath: url.path) else {
+      return "unreadable directory"
+    }
     let allowed: Set<String> = ["manifest.json", "sensors.mcap", "video.mp4"]
     guard entries.contains("manifest.json"), Set(entries).isSubset(of: allowed) else {
-      return false
+      return "unexpected package contents"
+    }
+    for entry in entries {
+      let child = url.appendingPathComponent(entry)
+      guard let childAttrs = try? fm.attributesOfItem(atPath: child.path),
+        (childAttrs[.type] as? FileAttributeType) == .typeRegular
+      else {
+        return "non-regular entry \(entry) inside package"
+      }
     }
     guard let data = try? Data(contentsOf: url.appendingPathComponent("manifest.json")),
       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       (obj["source"] as? String) == "synthetic",
       (obj["device"] as? String) == syntheticDeviceName
-    else { return false }
-    return true
+    else { return "manifest is not from synthetic continuous generator" }
+    return nil
   }
-  if isDir.boolValue { return false }
-  guard let attrs = try? fm.attributesOfItem(atPath: url.path),
-    (attrs[.type] as? FileAttributeType) == .typeRegular
-  else { return false }
+  guard fileType == .typeRegular else { return "not a regular file" }
   if name.hasSuffix(".json") {
     guard let data = try? Data(contentsOf: url),
-      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      (obj["generator"] as? String) == generatorMarker
-    else { return false }
-    return true
+      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return "not valid JSON" }
+    if (obj["generator"] as? String) == generatorMarker {
+      return nil
+    }
+    if (obj["originNs"] as? NSNumber)?.uint64Value == originNs
+      && (obj["gapFrameIndex"] as? NSNumber)?.intValue == gapFrameIndex
+      && (obj["gapDurationNs"] as? NSNumber)?.uint64Value == gapDurationNs,
+      let complete = obj["complete"] as? [String: Any],
+      let interrupted = obj["interrupted"] as? [String: Any],
+      (complete["package"] as? String) == "continuous.kumoc",
+      (interrupted["package"] as? String) == "continuous-interrupted.kumoc"
+    {
+      return nil
+    }
+    if (obj["originNs"] as? NSNumber)?.uint64Value == originNs,
+      (obj["package"] as? String) == "continuous-interrupted.kumoc",
+      (obj["mcap"] as? String) == "continuous-interrupted.mcap"
+    {
+      return nil
+    }
+    return "JSON missing synthetic generator marker"
   }
   if name.hasSuffix(".mcap") {
     guard let handle = try? FileHandle(forReadingFrom: url),
       let prefix = try? handle.read(upToCount: 4096)
-    else { return false }
+    else { return "unreadable MCAP file" }
     try? handle.close()
     guard prefix.starts(with: McapWriter.magic),
       prefix.range(of: Data(syntheticDeviceName.utf8)) != nil
-    else { return false }
-    return true
+    else { return "MCAP is not from synthetic continuous generator" }
+    return nil
   }
-  return false
+  return "unexpected file name"
+}
+
+private func checkOwnedOrAbsent(_ names: [String], in outputDir: URL) throws {
+  for name in names {
+    let dest = outputDir.appendingPathComponent(name)
+    if let reason = ownershipFailure(dest) {
+      throw GeneratorError(
+        "Refusing to overwrite existing non-generator item at \(dest.lastPathComponent) (\(reason))."
+      )
+    }
+  }
 }
 
 private func installGeneratedItems(_ names: [String], from staging: URL, to outputDir: URL) throws {
+  try checkOwnedOrAbsent(names, in: outputDir)
   let fm = FileManager.default
   for name in names {
     let dest = outputDir.appendingPathComponent(name)
-    if fm.fileExists(atPath: dest.path) && !isGeneratorOwned(dest) {
-      throw GeneratorError(
-        "Refusing to overwrite existing non-generator item at \(dest.lastPathComponent).")
-    }
-  }
-  for name in names {
-    let dest = outputDir.appendingPathComponent(name)
-    if fm.fileExists(atPath: dest.path) {
+    if (try? fm.attributesOfItem(atPath: dest.path)) != nil {
       try fm.removeItem(at: dest)
     }
     try fm.moveItem(at: staging.appendingPathComponent(name), to: dest)
@@ -645,13 +681,7 @@ private func installGeneratedItems(_ names: [String], from staging: URL, to outp
         "continuous-interrupted.mcap",
         "continuous.json",
       ]
-    for name in targetNames {
-      let dest = outputDir.appendingPathComponent(name)
-      if FileManager.default.fileExists(atPath: dest.path) && !isGeneratorOwned(dest) {
-        throw GeneratorError(
-          "Refusing to overwrite existing non-generator item at \(dest.lastPathComponent).")
-      }
-    }
+    try checkOwnedOrAbsent(targetNames, in: outputDir)
 
     let timestamps = frameTimestamps()
     let encoded = try encodeSyntheticSequence(timestamps: timestamps)

@@ -8,6 +8,7 @@ enum ContinuousFault: LocalizedError {
   case create(String)
   case invalidSample(String)
   case formatChanged(String)
+  case timelineOverflow(String)
   case writeFailed(String)
   case closed
 
@@ -16,6 +17,8 @@ enum ContinuousFault: LocalizedError {
     case .create(let detail): return "Could not create continuous recording: \(detail)"
     case .invalidSample(let detail): return "Invalid capture sample: \(detail)"
     case .formatChanged(let detail): return "Video format changed during recording: \(detail)"
+    case .timelineOverflow(let detail):
+      return "Video timeline gap exceeds representable duration: \(detail)"
     case .writeFailed(let detail): return "Could not write continuous recording: \(detail)"
     case .closed: return "Recording writer is already closed."
     }
@@ -37,6 +40,11 @@ func makeCaptureWriter(
 }
 
 private enum ContinuousSchemas {
+  static let imageIndex = Data(
+    """
+    {"$schema":"https://json-schema.org/draft/2020-12/schema","title":"kumo.ImageIndex","type":"object","required":["time_ns","sample","pts_ticks","timescale","keyframe","bytes"],"properties":{"time_ns":{"type":"integer","minimum":0},"sample":{"type":"integer","minimum":0},"pts_ticks":{"type":"integer","minimum":0},"timescale":{"type":"integer","minimum":1},"keyframe":{"type":"boolean"},"bytes":{"type":"integer","minimum":1}},"additionalProperties":false}
+    """.utf8)
+
   static let pose = Data(
     """
     {"$schema":"https://json-schema.org/draft/2020-12/schema","title":"kumo.Pose","type":"object","required":["time_ns","transform"],"properties":{"time_ns":{"type":"integer","minimum":0},"transform":{"type":"array","items":{"type":"number"},"minItems":16,"maxItems":16}},"additionalProperties":false}
@@ -56,6 +64,24 @@ private enum ContinuousSchemas {
     """
     {"$schema":"https://json-schema.org/draft/2020-12/schema","title":"kumo.Event","type":"object","required":["time_ns","kind","count","detail"],"properties":{"time_ns":{"type":"integer","minimum":0},"kind":{"type":"string","minLength":1},"stream":{"type":["string","null"]},"count":{"type":"integer","minimum":0},"detail":{"type":"object","additionalProperties":{"type":"string"}}},"additionalProperties":false}
     """.utf8)
+}
+
+private struct ImageIndexPayload: Encodable {
+  let timeNs: UInt64
+  let sample: Int
+  let ptsTicks: UInt64
+  let timescale: Int32
+  let keyframe: Bool
+  let bytes: Int
+
+  enum CodingKeys: String, CodingKey {
+    case timeNs = "time_ns"
+    case sample
+    case ptsTicks = "pts_ticks"
+    case timescale
+    case keyframe
+    case bytes
+  }
 }
 
 private struct PosePayload: Encodable {
@@ -190,6 +216,11 @@ private struct ValidatedH264Sample {
   let hasInBandPps: Bool
   let avcc: Data
   let nalRanges: [(start: Int, end: Int, nalType: UInt8)]
+}
+
+private enum ImageChannelMode {
+  case compressedVideo
+  case movieIndex(timescale: Int32)
 }
 
 private func currentPublishTimeNs() -> UInt64 {
@@ -364,83 +395,14 @@ private func buildAnnexB(_ validated: ValidatedH264Sample) -> Data {
   return annexB
 }
 
-private func patchMoofSequence(_ segmentData: Data, sequenceNumber: UInt32) -> Data {
-  var patched = segmentData
-  let total = patched.count
-  var offset = 0
-  while offset + 8 <= total {
-    let size32 = readBigEndianUInt32(patched, at: offset)
-    var headerSize = 8
-    var boxSize = Int(size32)
-    if size32 == 1 {
-      guard offset + 16 <= total else { break }
-      let size64 = readBigEndianUInt64(patched, at: offset + 8)
-      guard size64 >= 16, size64 <= UInt64(total - offset) else { break }
-      headerSize = 16
-      boxSize = Int(size64)
-    } else if size32 == 0 {
-      boxSize = total - offset
-    } else if size32 < 8 || offset + boxSize > total {
-      break
-    }
-
-    if matchesFourCC(patched, at: offset + 4, a: 0x6D, b: 0x6F, c: 0x6F, d: 0x66) {
-      var childOffset = offset + headerSize
-      let moofEnd = offset + boxSize
-      while childOffset + 8 <= moofEnd {
-        let childSize32 = readBigEndianUInt32(patched, at: childOffset)
-        var childHeader = 8
-        var childSize = Int(childSize32)
-        if childSize32 == 1 {
-          guard childOffset + 16 <= moofEnd else { break }
-          let childSize64 = readBigEndianUInt64(patched, at: childOffset + 8)
-          guard childSize64 >= 16, childSize64 <= UInt64(moofEnd - childOffset) else { break }
-          childHeader = 16
-          childSize = Int(childSize64)
-        } else if childSize32 == 0 {
-          childSize = moofEnd - childOffset
-        } else if childSize32 < 8 || childOffset + childSize > moofEnd {
-          break
-        }
-        if matchesFourCC(patched, at: childOffset + 4, a: 0x6D, b: 0x66, c: 0x68, d: 0x64)
-          && childOffset + childHeader + 8 <= moofEnd
-        {
-          let seqPos = childOffset + childHeader + 4
-          var be = sequenceNumber.bigEndian
-          withUnsafeBytes(of: &be) { bytes in
-            patched.replaceSubrange(seqPos..<(seqPos + 4), with: bytes)
-          }
-          return patched
-        }
-        childOffset += childSize
-      }
-    }
-    offset += boxSize
-  }
-  return patched
-}
-
-private func readBigEndianUInt32(_ data: Data, at offset: Int) -> UInt32 {
-  (UInt32(data[offset]) << 24)
-    | (UInt32(data[offset + 1]) << 16)
-    | (UInt32(data[offset + 2]) << 8)
-    | UInt32(data[offset + 3])
-}
-
-private func readBigEndianUInt64(_ data: Data, at offset: Int) -> UInt64 {
-  let hi = UInt64(readBigEndianUInt32(data, at: offset))
-  let lo = UInt64(readBigEndianUInt32(data, at: offset + 4))
-  return (hi << 32) | lo
-}
-
-private func matchesFourCC(
-  _ data: Data, at offset: Int, a: UInt8, b: UInt8, c: UInt8, d: UInt8
-) -> Bool {
-  data[offset] == a && data[offset + 1] == b && data[offset + 2] == c && data[offset + 3] == d
+private func roundedMicroseconds(_ nanoseconds: UInt64) -> UInt64 {
+  let (sum, overflow) = nanoseconds.addingReportingOverflow(500)
+  return overflow ? nanoseconds / 1_000 : sum / 1_000
 }
 
 private final class SensorLog {
   let writer: McapWriter
+  let imageChannel: UInt16
   let poseChannel: UInt16
   let calibrationChannel: UInt16
   let trackingChannel: UInt16
@@ -448,7 +410,6 @@ private final class SensorLog {
   let confidenceChannel: UInt16
   let meshChannel: UInt16
   let eventsChannel: UInt16
-  let imageChannel: UInt16?
 
   private let jsonEncoder: JSONEncoder
   private(set) var counts: [CaptureStream: Int] = {
@@ -457,7 +418,7 @@ private final class SensorLog {
     return dict
   }()
 
-  init(url: URL, info: CaptureInfo, includeImageChannel: Bool) throws {
+  init(url: URL, info: CaptureInfo, imageChannelMode: ImageChannelMode) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     jsonEncoder = encoder
@@ -476,7 +437,8 @@ private final class SensorLog {
           "version": "1",
         ])
 
-      if includeImageChannel {
+      switch imageChannelMode {
+      case .compressedVideo:
         let videoSchema = try writer.registerSchema(
           name: "foxglove.CompressedVideo",
           encoding: "protobuf",
@@ -486,8 +448,20 @@ private final class SensorLog {
           messageEncoding: "protobuf",
           schemaId: videoSchema,
           metadata: ["codec": "h264", "frame_id": "camera"])
-      } else {
-        imageChannel = nil
+      case .movieIndex(let timescale):
+        let indexSchema = try writer.registerSchema(
+          name: "kumo.ImageIndex",
+          encoding: "jsonschema",
+          data: ContinuousSchemas.imageIndex)
+        imageChannel = try writer.registerChannel(
+          topic: CaptureStream.image.rawValue,
+          messageEncoding: "json",
+          schemaId: indexSchema,
+          metadata: [
+            "codec": "avc1",
+            "file": "video.mp4",
+            "timescale": String(timescale),
+          ])
       }
 
       let poseSchema = try writer.registerSchema(
@@ -549,16 +523,18 @@ private final class SensorLog {
     }
   }
 
-  func recordOrigin(time: UInt64, width: Int, height: Int) throws {
+  func recordOrigin(time: UInt64, width: Int, height: Int, timescale: Int32? = nil) throws {
+    var meta: [String: String] = [
+      "origin_ns": String(time),
+      "video_codec": "avc1",
+      "video_height": String(height),
+      "video_width": String(width),
+    ]
+    if let timescale {
+      meta["video_timescale"] = String(timescale)
+    }
     do {
-      try writer.addMetadata(
-        name: "kumo.origin",
-        metadata: [
-          "origin_ns": String(time),
-          "video_codec": "avc1",
-          "video_height": String(height),
-          "video_width": String(width),
-        ])
+      try writer.addMetadata(name: "kumo.origin", metadata: meta)
       try writer.synchronize()
     } catch {
       throw ContinuousFault.writeFailed(error.localizedDescription)
@@ -566,15 +542,31 @@ private final class SensorLog {
   }
 
   func writeImage(annexB: Data, time: UInt64) throws {
-    guard let channel = imageChannel else {
-      throw ContinuousFault.writeFailed("Image channel is not registered.")
-    }
     var proto = ProtobufEncoder(capacity: 32 + annexB.count)
     proto.writeMessage(field: 1, value: ProtobufEncoder.timestamp(nanoseconds: time))
     proto.writeString(field: 2, value: "camera")
     proto.writeBytes(field: 3, value: annexB)
     proto.writeString(field: 4, value: "h264")
-    try writeMessage(channel: channel, stream: .image, time: time, payload: proto.data)
+    try writeMessage(channel: imageChannel, stream: .image, time: time, payload: proto.data)
+  }
+
+  func writeImageIndex(
+    time: UInt64,
+    sample: Int,
+    ptsTicks: UInt64,
+    timescale: Int32,
+    keyframe: Bool,
+    bytes: Int
+  ) throws {
+    let payload = try encodeJson(
+      ImageIndexPayload(
+        timeNs: time,
+        sample: sample,
+        ptsTicks: ptsTicks,
+        timescale: timescale,
+        keyframe: keyframe,
+        bytes: bytes))
+    try writeMessage(channel: imageChannel, stream: .image, time: time, payload: payload)
   }
 
   func writePose(_ sample: PoseSample) throws {
@@ -762,8 +754,6 @@ private final class FragmentFileSink: NSObject, AVAssetWriterDelegate {
   private var closed = false
   private var writtenBytes = 0
   private var writeError: Error?
-  private var wroteInitSegment = false
-  private var nextSequenceNumber: UInt32 = 1
   private let segmentSemaphore = DispatchSemaphore(value: 0)
 
   var bytes: Int {
@@ -795,28 +785,12 @@ private final class FragmentFileSink: NSObject, AVAssetWriterDelegate {
   ) {
     lock.lock()
     if !closed, let handle = file {
-      if segmentType == .initialization {
-        if !wroteInitSegment {
-          wroteInitSegment = true
-          do {
-            try handle.write(contentsOf: segmentData)
-            try handle.synchronize()
-            writtenBytes += segmentData.count
-          } catch {
-            writeError = error
-          }
-        }
-      } else {
-        let sequence = nextSequenceNumber
-        nextSequenceNumber = sequence &+ 1
-        let output = patchMoofSequence(segmentData, sequenceNumber: sequence)
-        do {
-          try handle.write(contentsOf: output)
-          try handle.synchronize()
-          writtenBytes += output.count
-        } catch {
-          writeError = error
-        }
+      do {
+        try handle.write(contentsOf: segmentData)
+        try handle.synchronize()
+        writtenBytes += segmentData.count
+      } catch {
+        writeError = error
       }
     }
     lock.unlock()
@@ -844,14 +818,15 @@ private final class FragmentFileSink: NSObject, AVAssetWriterDelegate {
 }
 
 final class PackageWriter: CaptureWriter {
-  private static let videoTimescale: Int32 = 1_000_000_000
-  private static let defaultNominalDurationNs: UInt64 = 33_333_333
-  private static let maxSampleDurationNs: UInt64 = 2_000_000_000
-  private static let maxNominalUpdateNs: UInt64 = 250_000_000
+  private static let videoTimescale: Int32 = 1_000_000
+  private static let defaultNominalDurationTicks: UInt64 = 33_333
+  private static let maxSampleDurationTicks: UInt64 = UInt64(UInt32.max)
+  private static let maxNominalUpdateTicks: UInt64 = 250_000
 
   private struct PendingVideoFrame {
     let sample: CMSampleBuffer
     let timeNs: UInt64
+    let movieTicks: UInt64
     let keyframe: Bool
   }
 
@@ -869,7 +844,7 @@ final class PackageWriter: CaptureWriter {
   private var originNs: UInt64?
   private var initialFormat: H264FormatSignature?
   private var lastVideoTimeNs: UInt64?
-  private var nominalDurationNs: UInt64 = defaultNominalDurationNs
+  private var nominalDurationTicks: UInt64 = defaultNominalDurationTicks
   private var pendingFrame: PendingVideoFrame?
   private var videoWidth: Int?
   private var videoHeight: Int?
@@ -910,7 +885,7 @@ final class PackageWriter: CaptureWriter {
       sensors = try SensorLog(
         url: packageURL.appendingPathComponent("sensors.mcap"),
         info: info,
-        includeImageChannel: false)
+        imageChannelMode: .movieIndex(timescale: Self.videoTimescale))
       try writeManifest(status: "recording", endTimeNs: nil, reason: nil)
     } catch {
       try? FileManager.default.removeItem(at: packageURL)
@@ -940,43 +915,59 @@ final class PackageWriter: CaptureWriter {
       }
     }
 
+    let movieTicks: UInt64
     if let pending = pendingFrame {
-      let gapNs = time - pending.timeNs
-      if gapNs > Self.maxSampleDurationNs {
-        guard validated.keyframe else {
-          throw ContinuousFault.invalidSample(
-            "Video gap of \(gapNs) ns exceeds maximum within-fragment duration and requires a keyframe."
-          )
-        }
-        try appendFrame(pending, durationNs: nominalDurationNs)
-        try finishCurrentAssetWriter()
-        guard let origin = originNs else {
-          throw ContinuousFault.writeFailed("Video origin is missing.")
-        }
-        try startSegmentWriter(format: validated.format, startRelNs: time - origin)
-      } else {
-        try appendFrame(pending, durationNs: gapNs)
-        if gapNs <= Self.maxNominalUpdateNs {
-          nominalDurationNs = gapNs
-        }
-        if framesInSegment > 0 && validated.keyframe,
-          let writer = assetWriter, let sink = videoSink
-        {
-          writer.flushSegment()
-          sink.waitForSegment()
-          if let err = sink.lastError {
-            throw ContinuousFault.writeFailed(err.localizedDescription)
-          }
-          framesInSegment = 0
-        }
+      guard let origin = originNs else {
+        throw ContinuousFault.writeFailed("Video origin is missing.")
       }
+      let nextTicks = roundedMicroseconds(time - origin)
+      guard nextTicks <= UInt64(Int64.max) else {
+        throw ContinuousFault.timelineOverflow("Movie timestamp exceeds Int64 microsecond range.")
+      }
+      guard nextTicks > pending.movieTicks else {
+        throw ContinuousFault.invalidSample("Video frame spacing is less than 1 microsecond.")
+      }
+      let durationTicks = nextTicks - pending.movieTicks
+      guard durationTicks <= Self.maxSampleDurationTicks else {
+        throw ContinuousFault.timelineOverflow(
+          "Video gap of \(durationTicks) microseconds exceeds the maximum 32-bit MP4 sample duration."
+        )
+      }
+      try appendFrame(pending, durationTicks: durationTicks)
+      if durationTicks <= Self.maxNominalUpdateTicks {
+        nominalDurationTicks = durationTicks
+      }
+      if framesInSegment > 0 && validated.keyframe,
+        let writer = assetWriter, let sink = videoSink
+      {
+        writer.flushSegment()
+        sink.waitForSegment()
+        if let err = sink.lastError {
+          throw ContinuousFault.writeFailed(err.localizedDescription)
+        }
+        framesInSegment = 0
+      }
+      movieTicks = nextTicks
     } else {
       try startVideoCapture(validated: validated, origin: time)
+      movieTicks = 0
     }
 
-    pendingFrame = PendingVideoFrame(sample: sample, timeNs: time, keyframe: validated.keyframe)
+    let sampleIndex = videoFrames
+    try sensors.writeImageIndex(
+      time: time,
+      sample: sampleIndex,
+      ptsTicks: movieTicks,
+      timescale: Self.videoTimescale,
+      keyframe: validated.keyframe,
+      bytes: validated.avcc.count)
+    pendingFrame = PendingVideoFrame(
+      sample: sample, timeNs: time, movieTicks: movieTicks, keyframe: validated.keyframe)
     lastVideoTimeNs = time
     videoFrames += 1
+    if sampleIndex == 0 {
+      try writeManifest(status: "recording", endTimeNs: nil, reason: nil)
+    }
   }
 
   func pose(_ sample: PoseSample) throws {
@@ -1020,27 +1011,35 @@ final class PackageWriter: CaptureWriter {
     var finishError: Error?
 
     if let pending = pendingFrame {
-      let rawTail = time > pending.timeNs ? time - pending.timeNs : nominalDurationNs
-      let tailDuration = min(rawTail, nominalDurationNs * 2, Self.maxSampleDurationNs)
+      let rawTailTicks =
+        time > pending.timeNs
+        ? roundedMicroseconds(time - pending.timeNs) : nominalDurationTicks
+      let clamped = min(rawTailTicks, nominalDurationTicks * 2, Self.maxSampleDurationTicks)
+      let tailTicks = max(1, clamped)
       do {
-        try appendFrame(pending, durationNs: tailDuration)
+        try appendFrame(pending, durationTicks: tailTicks)
       } catch {
         finishError = finishError ?? error
       }
       pendingFrame = nil
     }
 
-    if assetWriter != nil {
-      do {
-        try finishCurrentAssetWriter()
-      } catch {
-        finishError = finishError ?? error
-      }
-    }
-    if let sink = videoSink {
+    if let writer = assetWriter, let input = videoInput, let sink = videoSink {
+      input.markAsFinished()
+      let done = DispatchSemaphore(value: 0)
+      writer.finishWriting { done.signal() }
+      done.wait()
       sink.close()
+      assetWriter = nil
+      videoInput = nil
+      framesInSegment = 0
       if let err = sink.lastError {
         finishError = finishError ?? ContinuousFault.writeFailed(err.localizedDescription)
+      } else if writer.status != .completed {
+        finishError =
+          finishError
+          ?? ContinuousFault.writeFailed(
+            writer.error?.localizedDescription ?? "Video writer did not complete.")
       }
     }
 
@@ -1071,7 +1070,7 @@ final class PackageWriter: CaptureWriter {
     guard !closed else { return }
     closed = true
     if let pending = pendingFrame {
-      try? appendFrame(pending, durationNs: nominalDurationNs)
+      try? appendFrame(pending, durationTicks: nominalDurationTicks)
       pendingFrame = nil
     }
     if let writer = assetWriter, let sink = videoSink {
@@ -1088,10 +1087,8 @@ final class PackageWriter: CaptureWriter {
     try? writeManifest(status: "recording", endTimeNs: nil, reason: nil)
   }
 
-  private func appendFrame(_ frame: PendingVideoFrame, durationNs: UInt64) throws {
-    guard let writer = assetWriter, let input = videoInput, let sink = videoSink,
-      let origin = originNs
-    else {
+  private func appendFrame(_ frame: PendingVideoFrame, durationTicks: UInt64) throws {
+    guard let writer = assetWriter, let input = videoInput, let sink = videoSink else {
       throw ContinuousFault.writeFailed("Video writer is not initialized.")
     }
     if let err = sink.lastError {
@@ -1101,8 +1098,8 @@ final class PackageWriter: CaptureWriter {
       throw ContinuousFault.writeFailed(
         writer.error?.localizedDescription ?? "AVAssetWriter is not writing.")
     }
-    let relNs = frame.timeNs - origin
-    let retimed = try retimeSample(frame.sample, relativeNs: relNs, durationNs: durationNs)
+    let retimed = try retimeSample(
+      frame.sample, movieTicks: frame.movieTicks, durationTicks: durationTicks)
     var spins = 0
     while !input.isReadyForMoreMediaData && spins < 500 {
       Thread.sleep(forTimeInterval: 0.001)
@@ -1124,86 +1121,58 @@ final class PackageWriter: CaptureWriter {
 
   private func startVideoCapture(validated: ValidatedH264Sample, origin: UInt64) throws {
     let sink = try FragmentFileSink(url: videoURL)
-    videoSink = sink
-    do {
-      try startSegmentWriter(format: validated.format, startRelNs: 0)
-    } catch {
-      sink.close()
-      videoSink = nil
-      try? FileManager.default.removeItem(at: videoURL)
-      throw error
-    }
+    let writer = AVAssetWriter(contentType: UTType.mpeg4Movie)
+    writer.outputFileTypeProfile = .mpeg4CMAFCompliant
+    writer.preferredOutputSegmentInterval = .indefinite
+    writer.initialSegmentStartTime = .zero
+    writer.delegate = sink
+    writer.movieTimeScale = Self.videoTimescale
 
+    let input = AVAssetWriterInput(
+      mediaType: .video, outputSettings: nil, sourceFormatHint: validated.format)
+    input.expectsMediaDataInRealTime = true
+    input.mediaTimeScale = Self.videoTimescale
+    guard writer.canAdd(input) else {
+      sink.close()
+      try? FileManager.default.removeItem(at: videoURL)
+      throw ContinuousFault.create("Cannot add passthrough H.264 video input.")
+    }
+    writer.add(input)
+    guard writer.startWriting() else {
+      sink.close()
+      try? FileManager.default.removeItem(at: videoURL)
+      throw ContinuousFault.create(
+        writer.error?.localizedDescription ?? "Could not start AVAssetWriter.")
+    }
+    writer.startSession(atSourceTime: .zero)
+
+    assetWriter = writer
+    videoInput = input
+    videoSink = sink
+    framesInSegment = 0
     originNs = origin
     initialFormat = validated.signature
     videoWidth = validated.signature.width
     videoHeight = validated.signature.height
 
     try sensors.recordOrigin(
-      time: origin, width: validated.signature.width, height: validated.signature.height)
-    try writeManifest(status: "recording", endTimeNs: nil, reason: nil)
-  }
-
-  private func startSegmentWriter(format: CMFormatDescription, startRelNs: UInt64) throws {
-    guard let sink = videoSink else {
-      throw ContinuousFault.writeFailed("Video file sink is missing.")
-    }
-    guard startRelNs <= UInt64(Int64.max) else {
-      throw ContinuousFault.invalidSample("Relative video timestamp exceeds Int64 range.")
-    }
-    let startTime = CMTime(value: CMTimeValue(startRelNs), timescale: Self.videoTimescale)
-    let writer = AVAssetWriter(contentType: UTType.mpeg4Movie)
-    writer.outputFileTypeProfile = .mpeg4CMAFCompliant
-    writer.preferredOutputSegmentInterval = .indefinite
-    writer.initialSegmentStartTime = startTime
-    writer.delegate = sink
-    writer.movieTimeScale = Self.videoTimescale
-
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
-    input.expectsMediaDataInRealTime = true
-    input.mediaTimeScale = Self.videoTimescale
-    guard writer.canAdd(input) else {
-      throw ContinuousFault.create("Cannot add passthrough H.264 video input.")
-    }
-    writer.add(input)
-    guard writer.startWriting() else {
-      throw ContinuousFault.create(
-        writer.error?.localizedDescription ?? "Could not start AVAssetWriter.")
-    }
-    writer.startSession(atSourceTime: startTime)
-
-    assetWriter = writer
-    videoInput = input
-    framesInSegment = 0
-  }
-
-  private func finishCurrentAssetWriter() throws {
-    guard let writer = assetWriter, let input = videoInput, let sink = videoSink else { return }
-    input.markAsFinished()
-    let done = DispatchSemaphore(value: 0)
-    writer.finishWriting { done.signal() }
-    done.wait()
-    assetWriter = nil
-    videoInput = nil
-    framesInSegment = 0
-    if let err = sink.lastError {
-      throw ContinuousFault.writeFailed(err.localizedDescription)
-    }
-    guard writer.status == .completed else {
-      throw ContinuousFault.writeFailed(
-        writer.error?.localizedDescription ?? "Video writer did not complete.")
-    }
+      time: origin,
+      width: validated.signature.width,
+      height: validated.signature.height,
+      timescale: Self.videoTimescale)
   }
 
   private func retimeSample(
-    _ sample: CMSampleBuffer, relativeNs: UInt64, durationNs: UInt64
+    _ sample: CMSampleBuffer, movieTicks: UInt64, durationTicks: UInt64
   ) throws -> CMSampleBuffer {
-    guard relativeNs <= UInt64(Int64.max), durationNs <= Self.maxSampleDurationNs else {
-      throw ContinuousFault.invalidSample("Video timestamp or duration out of representable range.")
+    guard movieTicks <= UInt64(Int64.max), durationTicks >= 1,
+      durationTicks <= Self.maxSampleDurationTicks
+    else {
+      throw ContinuousFault.timelineOverflow("Video timestamp or duration out of range.")
     }
     var timing = CMSampleTimingInfo(
-      duration: CMTime(value: CMTimeValue(durationNs), timescale: Self.videoTimescale),
-      presentationTimeStamp: CMTime(value: CMTimeValue(relativeNs), timescale: Self.videoTimescale),
+      duration: CMTime(value: CMTimeValue(durationTicks), timescale: Self.videoTimescale),
+      presentationTimeStamp: CMTime(value: CMTimeValue(movieTicks), timescale: Self.videoTimescale),
       decodeTimeStamp: .invalid)
     var copy: CMSampleBuffer?
     let status = CMSampleBufferCreateCopyWithNewTiming(
@@ -1254,7 +1223,7 @@ final class PackageWriter: CaptureWriter {
       video: videoInfo,
       sensors: PackageManifest.SensorsInfo(
         file: "sensors.mcap",
-        streams: CaptureStream.allCases.filter { $0 != .image }.map(\.rawValue)),
+        streams: CaptureStream.allCases.map(\.rawValue)),
       counts: counts)
     do {
       let data = try manifestEncoder.encode(manifest)
@@ -1288,7 +1257,7 @@ final class SingleMcapWriter: CaptureWriter {
       throw ContinuousFault.create("Recording already exists at \(fileURL.lastPathComponent).")
     }
     url = fileURL
-    sensors = try SensorLog(url: fileURL, info: info, includeImageChannel: true)
+    sensors = try SensorLog(url: fileURL, info: info, imageChannelMode: .compressedVideo)
   }
 
   func video(_ sample: CMSampleBuffer, time: UInt64) throws {
