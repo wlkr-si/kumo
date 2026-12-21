@@ -136,6 +136,41 @@ private struct PackageManifest: Encodable {
   let video: VideoInfo?
   let sensors: SensorsInfo
   let counts: [String: Int]
+
+  enum CodingKeys: String, CodingKey {
+    case format, version, status, source, device, created, coordinates, clock
+    case originNs, endTimeNs, reason, video, sensors, counts
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(format, forKey: .format)
+    try container.encode(version, forKey: .version)
+    try container.encode(status, forKey: .status)
+    try container.encode(source, forKey: .source)
+    try container.encode(device, forKey: .device)
+    try container.encode(created, forKey: .created)
+    try container.encode(coordinates, forKey: .coordinates)
+    try container.encode(clock, forKey: .clock)
+    if let originNs {
+      try container.encode(originNs, forKey: .originNs)
+    } else {
+      try container.encodeNil(forKey: .originNs)
+    }
+    if let endTimeNs {
+      try container.encode(endTimeNs, forKey: .endTimeNs)
+    } else {
+      try container.encodeNil(forKey: .endTimeNs)
+    }
+    if let reason {
+      try container.encode(reason, forKey: .reason)
+    } else {
+      try container.encodeNil(forKey: .reason)
+    }
+    try container.encodeIfPresent(video, forKey: .video)
+    try container.encode(sensors, forKey: .sensors)
+    try container.encode(counts, forKey: .counts)
+  }
 }
 
 private struct H264FormatSignature: Equatable {
@@ -1050,6 +1085,7 @@ final class PackageWriter: CaptureWriter {
       videoInput = nil
     }
     sensors.writer.preservePartial()
+    try? writeManifest(status: "recording", endTimeNs: nil, reason: nil)
   }
 
   private func appendFrame(_ frame: PendingVideoFrame, durationNs: UInt64) throws {

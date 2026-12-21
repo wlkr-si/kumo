@@ -24,7 +24,7 @@ In `package` mode, `NAME.kumoc` is an Apple package directory so Files and AirDr
 
 ## Manifest (`manifest.json`)
 
-Present in `package` recordings (`NAME.kumoc/manifest.json`). Written atomically at start (`status: "recording"`, `originNs: null`, `video` omitted), rewritten atomically on the first valid video keyframe (filling `originNs` and `video`), and rewritten atomically on `finish` (`status: "complete"`, or `status: "complete_no_video"` with `video` omitted when no video frames were recorded).
+Present in `package` recordings (`NAME.kumoc/manifest.json`). Written atomically at start (`status: "recording"`, explicit `null` for `originNs`, `endTimeNs` and `reason`, `video` omitted), rewritten atomically on the first valid video keyframe (filling `originNs` and `video`), updated atomically on `preservePartial()` with flushed counts while keeping `status: "recording"` and explicit `null` for `endTimeNs` and `reason`, and rewritten atomically on `finish` (`status: "complete"`, or `status: "complete_no_video"` with `video` omitted when no video frames were recorded). On an abrupt `SIGKILL`, `counts` and `video.frames` reflect the last manifest write, so readers derive authoritative sample counts from `video.mp4` and `sensors.mcap` whenever `status` is `"recording"`.
 
 | Field | Meaning |
 | --- | --- |
