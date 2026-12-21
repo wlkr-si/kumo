@@ -15,6 +15,9 @@ private let gapFrameIndex = 60
 private let gapDurationNs: UInt64 = 400_000_000
 private let originNs: UInt64 = 1_000_000_000_000
 private let defaultInterruptAfterSeconds = 2.5
+private let maxStopAfterSeconds = 3600.0
+private let syntheticDeviceName = "Kumo synthetic continuous"
+private let generatorMarker = "kumo-synthetic-continuous"
 
 private struct GeneratorError: Error, CustomStringConvertible {
   let description: String
@@ -38,6 +41,7 @@ private struct StreamExpectation: Encodable {
 }
 
 private struct RecordingExpectation: Encodable {
+  let generator: String
   let package: String
   let mcap: String
   let complete: Bool
@@ -53,6 +57,7 @@ private struct RecordingExpectation: Encodable {
 }
 
 private struct ContinuousSpec: Encodable {
+  let generator: String
   let originNs: UInt64
   let gapFrameIndex: Int
   let gapDurationNs: UInt64
@@ -354,12 +359,12 @@ private func feedPair(
 ) throws -> RecordingExpectation {
   let infoPackage = CaptureInfo(
     source: "synthetic",
-    device: "Kumo synthetic continuous",
+    device: syntheticDeviceName,
     created: "2026-12-21T00:00:00Z",
     format: .package)
   let infoMcap = CaptureInfo(
     source: "synthetic",
-    device: "Kumo synthetic continuous",
+    device: syntheticDeviceName,
     created: "2026-12-21T00:00:00Z",
     format: .mcap)
 
@@ -484,6 +489,7 @@ private func feedPair(
   if stopAfterSeconds != nil {
     for writer in writers { writer.preservePartial() }
     return RecordingExpectation(
+      generator: generatorMarker,
       package: "\(baseName).kumoc",
       mcap: "\(baseName).mcap",
       complete: false,
@@ -509,6 +515,7 @@ private func feedPair(
   tracker.record(.events, time: endTime)
 
   return RecordingExpectation(
+    generator: generatorMarker,
     package: "\(baseName).kumoc",
     mcap: "\(baseName).mcap",
     complete: true,
@@ -521,6 +528,70 @@ private func feedPair(
     depthHeight: depthHeight,
     keyframes: writtenKeyframes,
     streams: tracker.snapshot())
+}
+
+private func isGeneratorOwned(_ url: URL) -> Bool {
+  let fm = FileManager.default
+  var isDir: ObjCBool = false
+  guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return true }
+  let name = url.lastPathComponent
+  if name.hasSuffix(".kumoc") {
+    guard isDir.boolValue,
+      let attrs = try? fm.attributesOfItem(atPath: url.path),
+      (attrs[.type] as? FileAttributeType) == .typeDirectory,
+      let entries = try? fm.contentsOfDirectory(atPath: url.path)
+    else { return false }
+    let allowed: Set<String> = ["manifest.json", "sensors.mcap", "video.mp4"]
+    guard entries.contains("manifest.json"), Set(entries).isSubset(of: allowed) else {
+      return false
+    }
+    guard let data = try? Data(contentsOf: url.appendingPathComponent("manifest.json")),
+      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      (obj["source"] as? String) == "synthetic",
+      (obj["device"] as? String) == syntheticDeviceName
+    else { return false }
+    return true
+  }
+  if isDir.boolValue { return false }
+  guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+    (attrs[.type] as? FileAttributeType) == .typeRegular
+  else { return false }
+  if name.hasSuffix(".json") {
+    guard let data = try? Data(contentsOf: url),
+      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      (obj["generator"] as? String) == generatorMarker
+    else { return false }
+    return true
+  }
+  if name.hasSuffix(".mcap") {
+    guard let handle = try? FileHandle(forReadingFrom: url),
+      let prefix = try? handle.read(upToCount: 4096)
+    else { return false }
+    try? handle.close()
+    guard prefix.starts(with: McapWriter.magic),
+      prefix.range(of: Data(syntheticDeviceName.utf8)) != nil
+    else { return false }
+    return true
+  }
+  return false
+}
+
+private func installGeneratedItems(_ names: [String], from staging: URL, to outputDir: URL) throws {
+  let fm = FileManager.default
+  for name in names {
+    let dest = outputDir.appendingPathComponent(name)
+    if fm.fileExists(atPath: dest.path) && !isGeneratorOwned(dest) {
+      throw GeneratorError(
+        "Refusing to overwrite existing non-generator item at \(dest.lastPathComponent).")
+    }
+  }
+  for name in names {
+    let dest = outputDir.appendingPathComponent(name)
+    if fm.fileExists(atPath: dest.path) {
+      try fm.removeItem(at: dest)
+    }
+    try fm.moveItem(at: staging.appendingPathComponent(name), to: dest)
+  }
 }
 
 @main struct ContinuousGenerator {
@@ -542,8 +613,13 @@ private func feedPair(
     var index = 1
     while index < args.count {
       if args[index] == "--stop-after", index + 1 < args.count {
-        guard let seconds = Double(args[index + 1]), seconds > 0 else {
-          throw GeneratorError("Invalid --stop-after value.")
+        guard let seconds = Double(args[index + 1]),
+          seconds.isFinite,
+          seconds > 0,
+          seconds <= maxStopAfterSeconds
+        else {
+          throw GeneratorError(
+            "Invalid --stop-after value: must be finite and in (0, \(Int(maxStopAfterSeconds))].")
         }
         customStop = seconds
         index += 2
@@ -554,6 +630,28 @@ private func feedPair(
 
     let outputDir = URL(fileURLWithPath: outputPath, isDirectory: true)
     try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+    let targetNames: [String] =
+      customStop != nil
+      ? [
+        "continuous-interrupted.kumoc",
+        "continuous-interrupted.mcap",
+        "continuous-interrupted.json",
+      ]
+      : [
+        "continuous.kumoc",
+        "continuous.mcap",
+        "continuous-interrupted.kumoc",
+        "continuous-interrupted.mcap",
+        "continuous.json",
+      ]
+    for name in targetNames {
+      let dest = outputDir.appendingPathComponent(name)
+      if FileManager.default.fileExists(atPath: dest.path) && !isGeneratorOwned(dest) {
+        throw GeneratorError(
+          "Refusing to overwrite existing non-generator item at \(dest.lastPathComponent).")
+      }
+    }
 
     let timestamps = frameTimestamps()
     let encoded = try encodeSyntheticSequence(timestamps: timestamps)
@@ -573,16 +671,7 @@ private func feedPair(
       let json = try encoder.encode(exp)
       try json.write(
         to: staging.appendingPathComponent("continuous-interrupted.json"), options: .atomic)
-      for name in [
-        "continuous-interrupted.kumoc", "continuous-interrupted.mcap",
-        "continuous-interrupted.json",
-      ] {
-        let dest = outputDir.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: dest.path) {
-          try FileManager.default.removeItem(at: dest)
-        }
-        try FileManager.default.moveItem(at: staging.appendingPathComponent(name), to: dest)
-      }
+      try installGeneratedItems(targetNames, from: staging, to: outputDir)
       print(
         "Synthetic continuous (interrupted at \(stopSeconds)s) · \(exp.streams["image"]?.count ?? 0) frames"
       )
@@ -596,6 +685,7 @@ private func feedPair(
       stopAfterSeconds: defaultInterruptAfterSeconds)
 
     let spec = ContinuousSpec(
+      generator: generatorMarker,
       originNs: originNs,
       gapFrameIndex: gapFrameIndex,
       gapDurationNs: gapDurationNs,
@@ -603,20 +693,7 @@ private func feedPair(
       interrupted: interrupted)
     let json = try encoder.encode(spec)
     try json.write(to: staging.appendingPathComponent("continuous.json"), options: .atomic)
-
-    for name in [
-      "continuous.kumoc",
-      "continuous.mcap",
-      "continuous-interrupted.kumoc",
-      "continuous-interrupted.mcap",
-      "continuous.json",
-    ] {
-      let dest = outputDir.appendingPathComponent(name)
-      if FileManager.default.fileExists(atPath: dest.path) {
-        try FileManager.default.removeItem(at: dest)
-      }
-      try FileManager.default.moveItem(at: staging.appendingPathComponent(name), to: dest)
-    }
+    try installGeneratedItems(targetNames, from: staging, to: outputDir)
 
     print(
       "Synthetic continuous · complete \(complete.streams["image"]?.count ?? 0) frames, interrupted \(interrupted.streams["image"]?.count ?? 0) frames · continuous.kumoc, continuous.mcap"
