@@ -872,21 +872,29 @@ function directoryBytes(path) {
   return { bytes, files }
 }
 
-const partialMarker = '.kumo-partial'
+const partialSuffix = '.kumo-partial'
+
+function markerPath(target) {
+  return target + partialSuffix
+}
+
+function occupied(target) {
+  return entryExists(target) || entryExists(markerPath(target))
+}
 
 function refusal(target) {
-  if (entryExists(join(target, partialMarker))) {
+  if (entryExists(markerPath(target))) {
     return new Failure(
       'refused',
-      'The destination holds an unfinished earlier pull (a ' + partialMarker + ' marker is inside it).',
-      'Delete that incomplete directory yourself or pull into a new --to directory; pull never overwrites.',
+      'An unfinished earlier pull left a ' + partialSuffix + ' marker next to the destination.',
+      'Delete the incomplete package and its ' + partialSuffix + ' marker yourself, or pull into a new --to directory; pull never overwrites.',
     )
   }
   return new Failure('refused', 'The destination already holds an item with that name.', 'Choose a new --to directory; pull never overwrites.')
 }
 
 function publishExclusive(partial, target, kind) {
-  if (entryExists(target)) throw refusal(target)
+  if (occupied(target)) throw refusal(target)
   if (kind === 'file') {
     try {
       linkSync(partial, target)
@@ -897,21 +905,25 @@ function publishExclusive(partial, target, kind) {
     unlinkSync(partial)
     return
   }
-  if (readdirSync(partial).includes(partialMarker)) {
-    throw new Failure('refused', 'The package holds an entry named like the partial marker.', 'Rename it on the phone side and pull again.')
-  }
+  const marker = markerPath(target)
   try {
-    mkdirSync(target)
+    writeFileSync(marker, 'incomplete pull\n', { flag: 'wx' })
   } catch (error) {
     if (error.code === 'EEXIST') throw refusal(target)
     throw error
   }
-  writeFileSync(join(target, partialMarker), 'incomplete pull\n', { flag: 'wx' })
+  try {
+    mkdirSync(target)
+  } catch (error) {
+    unlinkSync(marker)
+    if (error.code === 'EEXIST') throw refusal(target)
+    throw error
+  }
   for (const entry of readdirSync(partial)) {
     renameSync(join(partial, entry), join(target, entry))
   }
-  unlinkSync(join(target, partialMarker))
   rmdirSync(partial)
+  unlinkSync(marker)
 }
 
 async function commandPull(options, positional) {
@@ -951,7 +963,7 @@ async function commandPull(options, positional) {
   }
   const parentPath = physicalPath(parent)
   const target = join(parentPath, item.name)
-  if (entryExists(target)) throw refusal(target)
+  if (occupied(target)) throw refusal(target)
   const partial = join(parentPath, '.partial-' + process.pid + '-' + randomBytes(4).toString('hex') + '-' + item.name)
   const argv = [
     'device',
