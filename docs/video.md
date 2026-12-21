@@ -58,18 +58,20 @@ For container errors, `container` gives the demuxer code and byte offset. File e
 
 The offline viewer opens a clip the same way as a scan. Choose **Open file** or drop an MP4, MOV or KUMO file onto the page. It reads the file with `openRecording(source, { video: true })` and selects with the same `selectTime`. Drag the timeline, type seconds into the **Selection** field or use the arrow keys to step one frame. The viewer shows the image, the recording ID, the sample, the requested time, the time the sample is shown from and any gap. A clip frame is decoded with WebCodecs and drawn upright using `orientation.rotation`. A scan shows its stored JPEG. **Save frame** writes the same image as `./kumo frame`. Measuring a clip shows the `missing_metric_reference` reason instead of a number. Opening another file clears the previous selection, measurement points and picks.
 
-An agent can do the same without clicks through the read-only `window.kumo`:
+An agent can do the same without clicks through the read-only `window.kumo`. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, sometimes with more fields.
 
 | Field or call | Returns |
 | --- | --- |
 | `file`, `description`, `error` | The open file, `describe` output for the selected sample and the last open failure |
-| `selection`, `selectionError` | The `selection` object from `describe --time`, or the last refused request such as `out_of_range` |
-| `image` | `status` plus `format`, `width`, `height`, `rotation` and `transformApplied` as in `./kumo frame`, or a structured `error` such as `unsupported_codec` |
+| `selection`, `requestedTime`, `selectionError` | The `selection` object from `describe --time`, the time exactly as it was requested, and the last refused request such as `out_of_range` |
+| `image` | `status` plus `format`, `width`, `height`, `rotation` and `transformApplied` as in `./kumo frame`, or an `error` such as `unsupported_codec` or `image_undecodable` |
 | `measurement`, `picked` | The last measurement result or refusal, and points picked on the scene in metres |
-| `await kumo.select(seconds)` | Selects a time given as a number or decimal string and resolves after the image is ready |
-| `await kumo.measure({ a, b, known })` | `a` and `b` are `[frame, x, y]` in the depth grid. Returns the same JSON as `./kumo measure`, or the same refusal on a clip |
-| `await kumo.pixels([[x, y], …])` | RGBA of the shown image at upright pixel positions |
-| `await kumo.open(blob, name)`, `await kumo.openSample()` | Opens a file or the built-in synthetic office |
+| `await kumo.select(time)` | Selects a time given as a number or decimal string and resolves after its image is ready. A request replaced by a newer selection or file resolves to `superseded` with its own `sampleId` |
+| `await kumo.measure({ a, b, known })` | `a` and `b` are `[frame, x, y]` in the depth grid. A scan returns the same JSON as `./kumo measure`. A clip returns the same refusal as the CLI. A point without depth gives `missing_depth` and one off the grid gives `outside_depth_grid`, and either clears the previous length |
+| `await kumo.pixels([[x, y], …])` | RGBA of the shown image at upright pixel positions, `null` for a position outside it |
+| `await kumo.open(blob, name)`, `await kumo.openSample()` | Opens a file or the built-in synthetic office and returns the new state |
+
+The panel, the timeline and the stage caption number frames from zero, so `#23` is sample `…/image/23` in `./kumo describe`. The copied command repeats the time exactly as typed. For a scan, the legacy `./kumo measure` keeps its earlier failure output, `{"error":"No depth at this pixel."}` on stderr with exit 1, while the viewer adds the code.
 
 ## Same frame from both clients
 

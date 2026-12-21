@@ -69,6 +69,11 @@ let currentUrl = '',
   version = 0,
   cursor = 0
 let photoBytes: Uint8Array | undefined
+let photoBitmap: ImageBitmap | undefined
+let fileGen = 0,
+  selectGen = 0,
+  measureGen = 0
+let requestText = ''
 let selected: Selection | null = null
 let selectionError: Failure | null = null
 let image: ImageState | null = null
@@ -94,6 +99,7 @@ function snapshot() {
     description: opened ? describeRecording(opened, frame) : null,
     error: loadError,
     selection: selected,
+    requestedTime: selected ? requestText : null,
     selectionError,
     image,
     view: opened?.format === 'KUMO' ? mode : opened ? 'image' : null,
@@ -102,12 +108,38 @@ function snapshot() {
     busy: changing,
   })
 }
+const fault = (code: string, message: string, kind: Issue['kind'] = 'request'): Failure => ({
+  error: { kind, code, message },
+})
+async function guarded(run: () => Promise<unknown>) {
+  try {
+    return structuredClone(await run())
+  } catch (e) {
+    return e instanceof RecordingError
+      ? { error: e.issue }
+      : fault('internal_error', e instanceof Error ? e.message : String(e), 'invalid')
+  }
+}
 const api = {
-  select: (s: number | string) => choose(s),
-  measure: (request: { a: number[]; b: number[]; known?: number }) => measureRequest(request),
-  pixels: (at: [number, number][]) => readPixels(at),
-  open: (blob: Blob, name = 'recording') => load(blob, name).then(snapshot),
-  openSample: () => sample().then(snapshot),
+  select: (time: unknown) =>
+    guarded(async () =>
+      typeof time === 'number' || typeof time === 'string'
+        ? choose(time)
+        : fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.'),
+    ),
+  measure: (request: unknown) => guarded(() => measureRequest(request)),
+  pixels: (at: unknown) => guarded(async () => readPixels(at)),
+  open: (blob: unknown, name: unknown = 'recording') =>
+    guarded(async () => {
+      if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
+      await load(blob, String(name))
+      return snapshot()
+    }),
+  openSample: () =>
+    guarded(async () => {
+      await sample()
+      return snapshot()
+    }),
 }
 Object.defineProperty(window, 'kumo', {
   get() {
@@ -152,28 +184,46 @@ async function previewFrame(i: number) {
     n = ++photoTask
   if (!s || !f) {
     preview.removeAttribute('src')
-    return
+    return true
   }
   image = { status: 'loading' }
   try {
     const data = await photo(s, f)
-    if (n !== photoTask) return
+    if (n !== photoTask) return false
+    const jpeg = new Blob([new Uint8Array(data)], { type: 'image/jpeg' })
+    const bitmap = await createImageBitmap(jpeg).catch(() => undefined)
+    if (n !== photoTask) {
+      bitmap?.close()
+      return false
+    }
+    photoBitmap?.close()
+    photoBitmap = bitmap
     photoBytes = data
     if (currentUrl) URL.revokeObjectURL(currentUrl)
-    currentUrl = URL.createObjectURL(new Blob([new Uint8Array(data)], { type: 'image/jpeg' }))
-    preview.src = currentUrl
+    currentUrl = URL.createObjectURL(jpeg)
+    if (bitmap) preview.src = currentUrl
+    else preview.removeAttribute('src')
     set('time', `${f.time.toFixed(2)} s`)
-    image = {
-      status: 'ready',
-      format: 'jpeg',
-      width: f.imageWidth,
-      height: f.imageHeight,
-      rotation: 0,
-      transformApplied: false,
-      decoder: 'stored',
-    }
+    image = bitmap
+      ? {
+          status: 'ready',
+          format: 'jpeg',
+          width: f.imageWidth,
+          height: f.imageHeight,
+          rotation: 0,
+          transformApplied: false,
+          decoder: 'stored',
+        }
+      : {
+          status: 'error',
+          error: {
+            kind: 'invalid',
+            code: 'image_undecodable',
+            message: 'The stored JPEG for this frame cannot be decoded.',
+          },
+        }
   } catch (e) {
-    if (n !== photoTask) return
+    if (n !== photoTask) return false
     image = {
       status: 'error',
       error: {
@@ -184,9 +234,10 @@ async function previewFrame(i: number) {
     }
   }
   button('save-frame').disabled = changing || image.status !== 'ready'
+  return true
 }
 
-async function videoFrame(o: OpenedVideo, i: number) {
+async function videoFrame(o: OpenedVideo, blob: Blob, i: number) {
   const n = ++photoTask
   const figure = byId('still')
   const availability = operationAvailability(o, i).image
@@ -203,7 +254,7 @@ async function videoFrame(o: OpenedVideo, i: number) {
     figure.dataset.state = 'error'
     set('still-note', image.error.message)
     button('save-frame').disabled = true
-    return
+    return true
   }
   image = { status: 'loading' }
   button('save-frame').disabled = true
@@ -212,17 +263,17 @@ async function videoFrame(o: OpenedVideo, i: number) {
     figure.dataset.state = 'loading'
     set('still-note', 'Decoding frame…')
   }, 150)
-  const result = await decodeVideoSample(file, o.video.movie, i)
+  const result = await decodeVideoSample(blob, o.video.movie, i)
   window.clearTimeout(slow)
   if (n !== photoTask) {
     if (result.ok) result.bitmap.close()
-    return
+    return false
   }
   if (!result.ok) {
     image = { status: 'error', error: { kind: 'unsupported', code: result.code, message: result.message } }
     figure.dataset.state = 'error'
     set('still-note', result.message)
-    return
+    return true
   }
   const { bitmap, rotation } = result
   const quarter = rotation === 90 || rotation === 270
@@ -247,6 +298,7 @@ async function videoFrame(o: OpenedVideo, i: number) {
   figure.dataset.state = rotation === null ? 'warning' : 'ready'
   set('still-note', rotation === null ? 'Orientation unknown. Shown as stored.' : '')
   button('save-frame').disabled = changing
+  return true
 }
 
 function selectionHint(message: string) {
@@ -261,17 +313,14 @@ function setTimeline(requested: number) {
   player.value = String(Math.min(Number(player.max), Math.max(Number(player.min), requested)))
   progress('frame')
   const at = slider('at')
-  if (document.activeElement !== at) at.value = String(requested)
+  if (document.activeElement !== at) at.value = requestText
 }
 
 async function choose(time: number | string): Promise<ReturnType<typeof snapshot> | Failure> {
   const o = opened
-  if (!o) {
-    const failure = {
-      error: { kind: 'request' as const, code: 'no_recording', message: 'Open a recording first.' },
-    }
-    return failure
-  }
+  if (!o) return fault('no_recording', 'Open a recording first.')
+  const gen = fileGen
+  const blob = file
   let selection: Selection
   try {
     selection = selectTime(o.timeline, time)
@@ -281,17 +330,26 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
     selectionHint(e.issue.message)
     return structuredClone(selectionError)
   }
+  const request = ++selectGen
   selected = selection
+  requestText = typeof time === 'string' ? time.trim() : String(time)
   selectionError = null
   if (refusalNotice && byId('notice').textContent === refusalNotice) hint('')
   selectionHint('')
   cursor = selection.sample.index
   setTimeline(selection.requested)
   renderSelection()
+  let current: boolean
   if (o.format === 'KUMO') {
     display()
-    await previewFrame(cursor)
-  } else await videoFrame(o, cursor)
+    current = await previewFrame(cursor)
+  } else current = await videoFrame(o, blob, cursor)
+  if (!current || request !== selectGen || gen !== fileGen)
+    return {
+      ...fault('superseded', 'A newer request or file replaced this selection before its image was ready.'),
+      requested: selection.requested,
+      sampleId: selection.sampleId,
+    }
   state(changing)
   renderSelection()
   return snapshot()
@@ -324,7 +382,7 @@ function renderSelection() {
   id.title = o?.recordingId ?? ''
   set('sample-index', s ? `#${s.sample.index} of ${cnt(o?.frameTimes.length ?? 0)}` : '—')
   byId('sample-index').title = s?.sampleId ?? ''
-  set('requested', s ? seconds(s.requested) : '—')
+  set('requested', s ? `${requestText} s` : '—')
   set('actual', s ? seconds(s.actual) : '—')
   const gap = byId('gap')
   gap.textContent = s?.gap ? `${s.gap.start.toFixed(3)}–${s.gap.end.toFixed(3)} s` : 'None'
@@ -346,7 +404,7 @@ function renderSelection() {
   }
   set(
     'equivalent',
-    o && s ? `./kumo describe ${inputPath()} --time ${s.requested}` : './kumo describe dist/office.kumo',
+    o && s ? `./kumo describe ${inputPath()} --time ${requestText}` : './kumo describe dist/office.kumo',
   )
   if (o && o.format !== 'KUMO')
     set(
@@ -355,7 +413,7 @@ function renderSelection() {
         ? `#${s.sample.index} · ${seconds(s.actual)}${s.gap ? ` · held until ${s.gap.end.toFixed(3)} s` : ''}`
         : '',
     )
-  set('count', o && s ? `${cnt(cursor + 1)} / ${cnt(o.frameTimes.length)}` : '— / —')
+  set('count', o && s ? `#${cursor} of ${cnt(o.frameTimes.length)}` : '—')
   if (o?.format === 'KUMO' && mode === 'mesh') set('count', 'Final mesh')
 }
 
@@ -394,7 +452,7 @@ function display(adjusting = false) {
   progress('frame')
   count = mode === 'mesh' ? (mesh?.categories.length ?? 0) : (points?.reached[cursor] ?? 0)
   set('entity', mode === 'mesh' ? 'Triangles' : 'Points')
-  set('count', mode === 'mesh' ? 'Final mesh' : `${cnt(cursor + 1)} / ${cnt(s.frames.length)}`)
+  set('count', mode === 'mesh' ? 'Final mesh' : `#${cursor} of ${cnt(s.frames.length)}`)
   scene.show(count, limit)
   window.clearTimeout(selectionTask)
   selectedMesh = undefined
@@ -470,7 +528,8 @@ function render(refit = false) {
   const stats = points?.stats
   set('quality', stats?.valid ? `${((stats.high / stats.valid) * 100).toFixed(1)}%` : '—')
   set('export', showMesh ? 'Export mesh · GLB' : 'Export points · PLY')
-  seek(showMesh ? Math.max(s.frames.length - 1, 0) : cursor)
+  if (selected) display()
+  else seek(Math.max(s.frames.length - 1, 0))
 }
 
 function rebuild(refit = false) {
@@ -555,6 +614,10 @@ function forget() {
   image = null
   measurement = null
   photoBytes = undefined
+  photoBitmap?.close()
+  photoBitmap = undefined
+  requestText = ''
+  fileGen++
   photoTask++
   cursor = 0
   mesh = undefined
@@ -642,6 +705,7 @@ async function openScan(
   name: string,
   source: ReturnType<typeof asSource>,
 ) {
+  const gen = fileGen
   const { index } = o
   const s: Scan = { ...index, source }
   scan = s
@@ -672,10 +736,12 @@ async function openScan(
   hide('preview', s.frames.length === 0)
   if (s.frames.length) await choose(o.frameTimes[cursor])
   else renderSelection()
+  if (gen !== fileGen) return
   rebuild(true)
 }
 
 async function openVideo(o: OpenedVideo, name: string) {
+  const gen = fileGen
   view(true)
   mode = 'image'
   const stream = o.streams[0]
@@ -701,7 +767,7 @@ async function openVideo(o: OpenedVideo, name: string) {
   state(false)
   if (o.frameTimes.length) await choose(o.frameTimes[0])
   else renderSelection()
-  state(false)
+  if (gen === fileGen) state(false)
 }
 
 async function sample() {
@@ -713,67 +779,93 @@ async function sample() {
   await load(file, 'office.kumo')
 }
 let refusalNotice = ''
-function refuseMeasure() {
-  const o = opened
-  if (!o) return null
-  const refusal = unavailableFor(o, 'measure')
-  measurement = { error: refusal.issue, ...refusal.details }
-  refusalNotice = `${refusal.issue.code} · ${refusal.issue.message}`
+function clearMarks() {
+  if (pressed('measure')) setPressed('measure', false)
+  scene.toggle(false)
+}
+function refuse(issue: Issue, details: Record<string, unknown> = {}) {
+  measurement = { error: issue, ...details }
+  clearMarks()
+  refusalNotice = `${issue.code} · ${issue.message}`
   hint(refusalNotice)
   return structuredClone(measurement)
 }
+function refuseMeasure() {
+  const o = opened
+  if (!o) return fault('no_recording', 'Open a recording first.')
+  const refusal = unavailableFor(o, 'measure')
+  return refuse(refusal.issue, refusal.details)
+}
 function measure() {
   if (!opened || changing) return
+  measureGen++
   if (opened.format !== 'KUMO') {
     refuseMeasure()
     return
   }
   stop()
+  measurement = null
   setPressed('measure', !pressed('measure'))
   scene.toggle(pressed('measure'))
 }
-async function measureRequest(request: { a: number[]; b: number[]; known?: number }) {
+const triple = (v: unknown): v is number[] =>
+  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number')
+async function measureRequest(request: unknown) {
   const o = opened
   const s = scan
-  if (!o) return { error: { kind: 'request', code: 'no_recording', message: 'Open a recording first.' } }
+  const ticket = ++measureGen
+  if (!o) return fault('no_recording', 'Open a recording first.')
   if (o.format !== 'KUMO' || !s) return refuseMeasure()
+  const r = (typeof request === 'object' && request ? request : {}) as Record<string, unknown>
+  if (!triple(r.a) || !triple(r.b) || (r.known !== undefined && typeof r.known !== 'number'))
+    return refuse(fault('invalid_argument', 'Give a and b as [frame, x, y] and known in metres.').error)
+  const gen = fileGen
+  const stale = () => gen !== fileGen || ticket !== measureGen
+  const superseded = () =>
+    fault('superseded', 'A newer request or file replaced this measurement before it finished.')
   try {
-    const known = request.known ?? 0
-    const a = await pickPoint(s, request.a)
-    const b = await pickPoint(s, request.b)
-    if (request.known !== undefined && !(known > 0)) throw new Error('Known length must be positive.')
+    const a = await pickPoint(s, r.a)
+    if (stale()) return superseded()
+    const b = await pickPoint(s, r.b)
+    if (stale()) return superseded()
+    const known = r.known as number | undefined
+    if (known !== undefined && !(known > 0))
+      throw new RecordingError('invalid_argument', 'Known length must be positive.', 'request')
     measurement = lengthReport(metadata(s).source, a, b, known)
-    if (pressed('measure')) setPressed('measure', false)
-    scene.toggle(false)
+    clearMarks()
     scene.mark(a.world as XYZ, b.world as XYZ)
     return structuredClone(measurement)
   } catch (e) {
-    return {
-      error: {
-        kind: 'request',
-        code: 'invalid_argument',
-        message: e instanceof Error ? e.message : 'Could not measure.',
-      },
-    }
+    if (stale()) return superseded()
+    return refuse(
+      e instanceof RecordingError
+        ? e.issue
+        : {
+            kind: 'invalid',
+            code: 'measure_failed',
+            message: e instanceof Error ? e.message : 'Could not measure.',
+          },
+    )
   }
 }
-async function readPixels(at: [number, number][]) {
-  if (image?.status !== 'ready') return null
-  let source: CanvasImageSource = still
-  let width = still.width,
-    height = still.height
-  if (opened?.format === 'KUMO') {
-    if (!photoBytes) return null
-    const bitmap = await createImageBitmap(new Blob([new Uint8Array(photoBytes)], { type: 'image/jpeg' }))
-    source = bitmap
-    width = bitmap.width
-    height = bitmap.height
-  }
+function readPixels(at: unknown) {
+  if (
+    !Array.isArray(at) ||
+    !at.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isInteger(n)))
+  )
+    return fault('invalid_argument', 'Give pixel positions as [[x, y], …] with whole numbers.')
+  if (image?.status === 'error') return { error: image.error }
+  if (image?.status !== 'ready')
+    return fault('image_not_ready', 'The image for this selection is not ready yet.', 'unavailable')
+  const source: CanvasImageSource | undefined = opened?.format === 'KUMO' ? photoBitmap : still
+  if (!source)
+    return fault('image_not_ready', 'The image for this selection is not ready yet.', 'unavailable')
+  const width = source.width,
+    height = source.height
   const canvas = new OffscreenCanvas(width, height)
   const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D
   ctx.drawImage(source, 0, 0)
-  if (source instanceof ImageBitmap) source.close()
-  return at.map(([x, y]) =>
+  return (at as [number, number][]).map(([x, y]) =>
     Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < width && y < height
       ? Array.from(ctx.getImageData(x, y, 1, 1).data)
       : null,

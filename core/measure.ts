@@ -1,15 +1,14 @@
-import { observations, requireValue, type Scan, unproject } from './capture.ts'
+import { observations, RecordingError, type Scan, unproject } from './capture.ts'
 
 export async function pickPoint(scan: Scan, [id, x, y]: number[]) {
   const f = scan.frames[id]
-  requireValue(
-    f && [id, x, y].every(Number.isInteger) && x >= 0 && y >= 0 && x < f.width && y < f.height,
-    'Outside depth grid.',
-  )
+  if (!(f && [id, x, y].every(Number.isInteger) && x >= 0 && y >= 0 && x < f.width && y < f.height))
+    throw new RecordingError('outside_depth_grid', 'Outside depth grid.', 'request')
   const { depth, confidence } = await observations(scan, f)
   const k = x + y * f.width,
     d = depth.getFloat32(4 * k, true)
-  requireValue(d > 0 && Number.isFinite(d) && confidence[k] <= 2, 'No depth at this pixel.')
+  if (!(d > 0 && Number.isFinite(d) && confidence[k] <= 2))
+    throw new RecordingError('missing_depth', 'No depth at this pixel.', 'unavailable')
   return { frame: id, x, y, confidence: confidence[k], world: unproject(f, x, y, d) }
 }
 

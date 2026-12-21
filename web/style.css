@@ -290,6 +290,8 @@ button[aria-pressed="true"] {
   color: var(--green);
 }
 #count {
+  min-width: 9ch;
+  text-align: right;
   font: 12px var(--mono);
   color: #d7dcd8;
   white-space: nowrap;
@@ -623,6 +625,9 @@ code {
 #recording-id,
 #sample-index {
   cursor: help;
+}
+#requested {
+  overflow-wrap: anywhere;
 }
 #gap.held {
   color: var(--ember);
