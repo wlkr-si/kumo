@@ -450,23 +450,29 @@ final class Engine {
     }
     do {
       for anchor in meshes {
-        guard let payload = try autoreleasepool(invoking: { try MeshPayload(anchor) }) else {
+        let payload: MeshPayload?
+        do {
+          payload = try autoreleasepool(invoking: { try MeshPayload(anchor) })
+        } catch CaptureFault.layout {
+          ledger.drop(.mesh, "unsupported_layout", end)
           continue
         }
-        try writer.mesh(
-          MeshSection(
-            time: end, pose: anchor.transform, vertices: payload.vertices, faces: payload.faces,
-            positions: payload.positions, indices: payload.indices, classes: payload.classes))
-        ledger.count(.mesh, 1, size: writer.bytes)
-      }
-      for run in ledger.claim(before: nil) {
-        try writer.event(dropEvent(run))
-        ledger.count(.events, 1, size: writer.bytes)
+        guard let payload else { continue }
+        let section = MeshSection(
+          time: end, pose: anchor.transform, vertices: payload.vertices, faces: payload.faces,
+          positions: payload.positions, indices: payload.indices, classes: payload.classes)
+        try settle(.mesh, end) { try $0.mesh(section) }
       }
       if !detail.isEmpty {
-        try writer.event(
-          CaptureEvent(time: end, kind: "interruption", stream: nil, count: 0, detail: detail))
-        ledger.count(.events, 1, size: writer.bytes)
+        let note = CaptureEvent(
+          time: end, kind: "interruption", stream: nil, count: 0, detail: detail)
+        try settle(.events, end) { try $0.event(note) }
+      }
+      for _ in 0..<2 {
+        for run in ledger.claim(before: nil) {
+          let value = dropEvent(run)
+          try settle(.events, end) { try $0.event(value) }
+        }
       }
       try writer.finish(reason: reason.rawValue, time: end)
       ledger.count(.events, 1, size: writer.bytes)
@@ -475,6 +481,17 @@ final class Engine {
       _ = ledger.fail(error.localizedDescription)
       writer.preservePartial()
       throw error
+    }
+  }
+
+  private func settle(
+    _ stream: CaptureStream, _ time: UInt64, _ work: (CaptureWriter) throws -> Void
+  ) throws {
+    do {
+      try work(writer)
+      ledger.count(stream, 1, size: writer.bytes)
+    } catch ContinuousFault.invalidSample {
+      ledger.drop(stream, "writer_refused", time)
     }
   }
 
