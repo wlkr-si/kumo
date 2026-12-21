@@ -11,6 +11,17 @@ A recording begins with the seven ASCII bytes `KUMO/1\n`. It contains a sequence
 
 The first record is `info`. Complete recordings end with a matching `end` record. If a file ends during a record, ignore its incomplete tail and mark the capture partial. The reader validates lengths and counts. It does not search through corrupt bytes for what looks like another header. The capture writer limits a header to 64 KiB and a payload to 64 MiB.
 
+## Reading a recording
+
+Run `./kumo describe dist/office.kumo --frame 4` to inspect the synchronized samples at 0.8 seconds. Without `--frame`, `operations` covers the recording and `samples` is null. The viewer exposes the same description for its current frame through the read-only snapshot `window.kumo.description`. A failed open leaves the previous recording visible and sets `window.kumo.error` until the next successful open.
+
+In the shared core, `const { index, ...recording } = await openRecording(source)` separates the validated v1 index from the public description. Pass `{ ...index, source }` to existing scan operations. Use `describeRecording(recording, frame)` for the CLI and viewer result, or `operationAvailability(recording, frame)` for just the decisions.
+
+- `recordingId` uses SHA-256 over the UTF-8 JSON array `["KUMO/1", source, device, created, hz, coordinates]` from the info record. Renaming or truncating a file preserves the ID. Recordings with identical metadata share an ID. It cannot verify payload integrity.
+- `sampleReference(recording, streamId, index)` returns the recording ID, stream ID, zero-based index and time. The six frame streams share `frameTimes` in seconds from the start. Their intervals include the first and last actual sample times and may contain gaps. Mesh references use the section index with null time, time base and interval.
+- A matching end record gives `complete` status even if capture stopped early. For `partial` recordings, `trailingBytes` counts the ignored tail. Missing evidence and unknown external clock alignment appear in `issues`. Invalid records stop the read. The CLI writes a JSON error with `kind`, `code` and `message` to stderr and exits with status 1.
+- An unavailable operation includes a stable `reason` such as `missing_mesh`. Mesh export always refers to the recording's final sections. Metric length refers to measurements from depth pixels. Availability checks stream prerequisites. Pixel validity, image decoding and geometry filters still depend on the chosen data.
+
 ## Frame
 
 Let `N = width × height`. Images are packed by row in the camera’s native orientation, with x right and y down. A portrait viewfinder rotates and crops the image for display. Apply no display transform to the stored data.

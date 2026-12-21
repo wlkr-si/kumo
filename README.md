@@ -43,10 +43,13 @@ KUMO/1 stores up to five synchronized images per second, processed ARKit depth a
 scan=dist/office.kumo
 out=$(mktemp -d)
 ./kumo --help
+./kumo describe "$scan" --frame 4
 ./kumo quality "$scan" > "$out/quality.json"
 ./kumo extract "$scan" "$out/frames" --frame 9
 ./kumo points "$scan" "$out/cloud.ply" --voxel 0.01 --confidence 2
 ```
+
+`describe` lists streams, recovered samples and [available operations](docs/recording.md#reading-a-recording). Omit `--frame` for the whole recording. In the offline viewer, read `window.kumo.description` for the current frame and `window.kumo.error` for the last open failure.
 
 Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
 
