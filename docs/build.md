@@ -30,9 +30,39 @@ xcodebuild -project Kumo.xcodeproj -scheme Kumo -configuration Debug \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-This compiles the app without signing. To capture, open `Kumo.xcodeproj` in Xcode, select the Kumo target, choose your own team in **Signing and Capabilities** and replace the example bundle identifier with a unique one. Run on a LiDAR iPhone with iOS 18 or later. Local signing selections in the generated project are ignored by Git and reset when you regenerate it.
+This compiles the app without signing and needs nothing local. The generated project carries the example bundle identifier `org.example.Kumo` from `ios/Kumo.xcconfig`.
 
-Keep shared settings in `project.yml`. Keep personal identifiers and provisioning files local. Verify camera permission, tracking, each overlay, stop, share and recovery on a real phone. An unsigned build only checks compilation.
+### Signing that survives regeneration
+
+`ios/Kumo.xcconfig` is wired into both configurations through `configFiles` in `project.yml` and includes an optional, Git-ignored `ios/Local.xcconfig`. Create that file once with your own values:
+
+```
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+PRODUCT_BUNDLE_IDENTIFIER = com.example.yourname.kumo
+```
+
+Nothing in the generated project holds a team or bundle identifier, so `xcodegen generate` never loses them. Use a bundle identifier your team owns; reinstalling the same identifier upgrades the app in place and keeps its Documents. Keep personal identifiers and provisioning files local.
+
+### Device commands
+
+`tools/device.mjs` drives a connected LiDAR iPhone without clicks. Use `npm run --silent device -- COMMAND` so npm prints nothing before the JSON. Each command writes one JSON document to stdout and diagnostics to stderr. The bundle identifier, team, device names and device identifiers are replaced by placeholders such as `<bundle-id>` and `<device-id>` in every output, including dry-run commands, unless `--show-ids` is given. Options that take a value refuse a missing value or one that starts with `--`. `--help` lists every option and exit code (2 usage, 3 no device, 4 device unavailable, 5 signing, 6 build failed, 7 not found, 8 refused, 9 device command failed, 10 missing tooling).
+
+| Command | What it does |
+| --- | --- |
+| `status` | LiDAR iPhones, pairing, lock state, Developer Mode, installed Kumo version and whether local signing is set. |
+| `build` | Backs up a changed `Kumo.xcodeproj` to `.build/xcodeproj-backup/TIMESTAMP/`, runs `xcodegen generate`, then a signed Debug device build into `.build/ios`. It never passes `-allowProvisioningUpdates`; a signing failure prints Xcode's error and the one action to take. |
+| `install` | Installs the built app with `devicectl` and shows the installed version. It does not launch the app. |
+| `files` | Lists items in the app's Documents: name, kind (`file`, `package` or `directory`), bytes, modified. |
+| `pull NAME\|--latest [--to DIR]` | Copies a `.kumo` file, `.mcap` file or `.kumoc` package directory (nothing else, by name or with `--latest`) to a new location, verifies the byte count and creates the final name with an exclusive `mkdir` (so any existing entry, even a dangling symlink, is refused). A package pull holds a sibling `NAME.kumoc.kumo-partial` marker, created before the directory, until every entry is in place; a failed pull leaves the marker and a retry onto that name is refused with a message saying so. It refuses destinations inside any checkout of this repository, however the path is spelled or linked. The default parent is `$KUMO_DEVICE_DIR` (or `~/.kumo/device`) plus a timestamp. |
+| `summary PATH` | Redacted JSON for a recording: format, status, end reason, per-stream counts, ranges and observed rates, drops, gaps and bytes. Every status, count, range, rate and gap comes from `./kumo describe` (and `inspect` for KUMO/1), so run `npm run build` first. Until the CLI reads `.kumoc` packages and MCAP, those report `complete: null` with `reason: "cli_unsupported"` and a `raw` block of observed `mcap` and `ffprobe` counts and time ranges that makes no completeness claim. Recording text is never copied. |
+| `record --format package\|mcap\|keyframes --seconds N --shane-present` | Launches the experimental recorder with `-kumo-record FORMAT -kumo-seconds N`. |
+| `stop` | Posts the `kumo.capture.stop` Darwin notification. |
+| `interrupt --shane-present` | Kills the app process mid-recording to prove a partial recording survives. |
+| `state` | Pulls and prints `Library/Application Support/Kumo/status.json` from the app container. |
+
+`record` and `interrupt` refuse without `--shane-present` and start a camera capture or end one; use them only while a person is with the phone. Every command that changes something accepts `--dry-run` and prints the exact `devicectl` command.
+
+Verify camera permission, tracking, each overlay, stop, share and recovery on a real phone. An unsigned build only checks compilation.
 
 ## Reporting results
 

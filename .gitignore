@@ -42,4 +42,5 @@ output/
 *.cer
 *.pfx
 *.xcconfig
+!ios/Kumo.xcconfig
 ios/Internal.plist
