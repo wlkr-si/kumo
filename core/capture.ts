@@ -57,15 +57,12 @@ export function view(bytes: Uint8Array) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
 }
 
-export class RecordingError extends Error {
-  readonly issue: { kind: 'missing' | 'invalid'; code: string; message: string }
+export type IssueKind = 'missing' | 'invalid' | 'unsupported' | 'unavailable' | 'request'
 
-  constructor(
-    code: string,
-    message: string,
-    kind: 'missing' | 'invalid' = 'invalid',
-    legacyMessage = message,
-  ) {
+export class RecordingError extends Error {
+  readonly issue: { kind: IssueKind; code: string; message: string }
+
+  constructor(code: string, message: string, kind: IssueKind = 'invalid', legacyMessage = message) {
     super(legacyMessage)
     this.issue = { kind, code, message }
   }

@@ -35,7 +35,7 @@ Open `dist/index.html` in a browser to explore the same room offline. Drag to or
 2. Allow camera access. Wait for **Tracking**, tap the record button and walk a slow arc around a desk for 15–30 seconds. Keep some of the previous view in sight. Tap stop.
 3. Use **Share recording** to AirDrop the file to your Mac. Keep a private backup. Recordings contain full camera images, including objects outside a later crop.
 
-KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Ordinary video import, automatic object search and alignment across recordings are planned.
+KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Kumo also reads ordinary H.264 MP4 and MOV clips for images and timing. They cannot be measured without a scan or a known length. Automatic object search and alignment across recordings are planned.
 
 ## Work with a recording
 
@@ -44,12 +44,13 @@ scan=dist/office.kumo
 out=$(mktemp -d)
 ./kumo --help
 ./kumo describe "$scan" --frame 4
+./kumo frame dist/clip.mp4 "$out/frame.png" --time 0.9
 ./kumo quality "$scan" > "$out/quality.json"
 ./kumo extract "$scan" "$out/frames" --frame 9
 ./kumo points "$scan" "$out/cloud.ply" --voxel 0.01 --confidence 2
 ```
 
-`describe` lists streams, recovered samples and [available operations](docs/recording.md#reading-a-recording). Omit `--frame` for the whole recording. In the offline viewer, read `window.kumo.description` for the current frame and `window.kumo.error` for the last open failure.
+`describe` lists streams, recovered samples and [available operations](docs/recording.md#reading-a-recording). Omit `--frame` for the whole recording. `frame` saves the image shown at a time from a scan or [an ordinary clip](docs/video.md) and reports the selected sample and any gap. In the offline viewer, read `window.kumo.description` for the current frame and `window.kumo.error` for the last open failure.
 
 Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
 
