@@ -17,3 +17,7 @@
 - 2026-12-21 · Accepted the non-recording message change to "Choose a KUMO/1 recording or an MP4 or MOV video." since the CLI now reads both.
 - 2026-12-21 · Merged #4 as #23 (wlkr-si/kumo@1592a31). Built by Claude Opus 5.5, reviewed by GPT-6.3-Astra over four rounds, all about async viewer state: stale measurement after a file switch, overlapping seeks, overlapping opens, then a stuck busy state. Final fix made every transient state owned by the open generation that set it. #4 closed.
 - 2026-12-21 · Verified milestone 01 from a fresh clone of main: CLI and viewer agree on sample ID, actual time and gap; the clip refuses a length in both. Closed milestone 01. #1 stays open for later milestones.
+- 2026-12-21 · Plow started on [milestone 02](https://github.com/wlkr-si/kumo/milestone/2) from wlkr-si/kumo@b8057ca. Frontier is #5 (#6 blocked by #5, #7 by #6). Plan in [milestone-02](milestone-02.md).
+- 2026-12-21 · Readiness: a LiDAR iPhone is paired with the Mac and already runs Kumo; Xcode 27.3 and XcodeGen 2.49 build it with the team already in Xcode. Installed the free `mcap` CLI 0.4.0 with Homebrew for checks outside Kumo.
+- 2026-12-21 · Merged the `shared/Capture.swift` seam first so the Swift writers and the iPhone engine can be built in parallel against one protocol.
+- 2026-12-21 · Started device tooling, the MCAP reader and fragmented MP4 reading in parallel. The writers and the iPhone engine start from the seam.
