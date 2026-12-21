@@ -5,16 +5,21 @@ As of 2026-12-21. Plan and status for [milestone 02](https://github.com/wlkr-si/
 | Piece | Issue | Status |
 | --- | --- | --- |
 | Seam `shared/Capture.swift`: stream IDs, clock, sample types, `CaptureWriter` | #5 | merged 2026-12-21 |
-| Device proof tooling: signing that survives `xcodegen generate`, `npm run device` | #5 readiness | started 2026-12-21 |
-| MCAP reader `core/mcap.ts` with recovery of a killed write | prep for #5, #6 | started 2026-12-21 |
-| Fragmented MP4 reading in `core/mp4.ts` | prep for #5 | started 2026-12-21 |
-| Swift MCAP and recording writers, synthetic generator | #5, prep for #6 | next |
-| iPhone capture engine | #5 | next |
-| Continuous reader and CLI | #5 | after the reader pieces and writers |
-| Single-MCAP images and storage comparison | #6 | after the reader |
-| Phone sessions | #5, #6, #7 | need Shane present |
+| Device proof tooling: signing that survives `xcodegen generate`, `npm run device` | #5 readiness | merged 2026-12-21 in #27 |
+| MCAP reader `core/mcap.ts` with recovery of a killed write | prep for #5, #6 | merged 2026-12-21 in #28 |
+| Fragmented MP4 reading in `core/mp4.ts` | prep for #5 | merged 2026-12-21 in #26 |
+| Swift MCAP and recording writers, synthetic generator | #5, prep for #6 | merged 2026-12-21 in #29 |
+| iPhone capture engine, agent control, writer metrics | #5 | merged 2026-12-21 in #32 |
+| Continuous reader and CLI | #5 | merged 2026-12-21 in #31 |
+| Annex B frame helper | prep for #6 | merged 2026-12-21 in #30 |
+| Single-MCAP images and storage comparison | #6 | in review 2026-12-21 |
+| Phone sessions | #5, #6, #7 | requested from Shane 2026-12-21 |
 
 ## Decisions
+
+- 2026-12-21 · Superseded the segment-restart plan below: the package movie keeps one continuous timeline at a microsecond timescale, exact capture nanoseconds live in an `image` index channel in `sensors.mcap`, and the sensor chunk holding a fragment's index entries is synchronized before that fragment is written (#29). AVFoundation collapsed the gap between restarted fragments, so a valid time decoded a different image.
+- 2026-12-21 · The writer's `finish` writes the only `end` event; a refused sample is a `writer_refused` drop; a format change or timeline overflow ends the recording cleanly (#29, #32).
+- 2026-12-21 · MCAP messages need not be in log-time order; plain `mcap doctor` passes and readers sort through indexes (#29).
 
 - 2026-12-21 · Continuous capture is an experimental recorder beside KUMO/1. KUMO/1 stays the default until a real Files or AirDrop round trip (#7).
 - 2026-12-21 · Every sample time is integer nanoseconds of `ARFrame.timestamp` (host uptime). The first video sample is the origin. The wall-clock creation time is not an alignment claim.
