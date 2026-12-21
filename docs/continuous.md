@@ -9,7 +9,7 @@ Kumo uses the [`.kumoc` package](#storage-decision-for-6) for continuous recordi
 | `package` | `NAME.kumoc/` (directory package) | `manifest.json`, `video.mp4` (fragmented MP4, H.264 `avc1`, omitted when no video frames arrive), `sensors.mcap` |
 | `mcap` | `NAME.mcap` (single file) | One MCAP file carrying `image` (`foxglove.CompressedVideo`) and all sensor channels |
 
-AirDrop moved `NAME.kumoc` from an iPhone to a Mac as one item. The received package matched the original byte for byte.
+An Apple package is a directory that can travel as one item. See the [AirDrop check](#sharing-sensor-coverage-and-interruption).
 
 ## Clock and timing
 
@@ -194,7 +194,7 @@ Reconsider this choice if a target platform cannot move a package as one item or
 
 ### Phone measurements
 
-Two separate runs on an iPhone 17 Pro Max with LiDAR and iOS 27.2.1 measured each writer on its own. Times on the writer include work on its serial queue. Image latency runs from capture to write.
+Two separate runs on an iPhone 17 Pro Max with LiDAR and iOS 27.2.1 measured each writer on its own. The phone writes images, depth, confidence, pose and calibration per camera frame at about 60 Hz. It records tracking at startup and on state changes, and writes mesh sections at stop. Image latency runs from capture to write.
 
 | Observation | Package | Single MCAP |
 | --- | ---: | ---: |
@@ -218,9 +218,13 @@ Two separate runs on an iPhone 17 Pro Max with LiDAR and iOS 27.2.1 measured eac
 
 The updated seek measurements used ten pseudorandom CLI calls per recording on the Mac. Package seeks now decode only the selected H.264 range. Node uses native CRC32 where available to validate the sensor chunks containing the image index. The portable reader keeps the same checksum checks. All 23 sampled package PNGs across three phone recordings matched the earlier AVFoundation output byte for byte.
 
+### Five-minute recording
+
+**Phone status only, readback pending.** Over 300.5 s the phone reported 18,024 images and 18,024 samples each of depth, confidence, pose and calibration. It reported 4,787,691,399 bytes (about 956 MB per minute) and zero drops. Every status check showed nominal thermal state. Writer time was 29.7% of wall time, the queue peaked at 42 items and 2.7 MB, and capture-to-write latency was 54 ms median and 178 ms maximum.
+
 ### Sharing, sensor coverage and interruption
 
-The AirDropped package contained 2,427 images with zero drops or gaps. A hand marker at image 663 had depth, confidence and pose at the same capture timestamp. With the lens fully covered, tracking reported `limited` with `insufficientFeatures` from 23.193 to 26.694 s. **Depth was still present with 100% low confidence.** Check the confidence map before using a depth value.
+After capture, **Share recording** on the saved recording screen sent one package to the Mac via AirDrop. The copy in Downloads matched a private local copy on the Mac byte for byte. Its size and stream counts matched the phone’s report. It contained 2,427 images with zero drops or gaps. A hand marker at image 663 had depth, confidence and pose at the same capture timestamp. With the lens fully covered, tracking reported `limited` with `insufficientFeatures` from 23.193 to 26.694 s. **Depth was still present with 100% low confidence.** Check the confidence map before using a depth value.
 
 A separate package recording killed with SIGKILL at about 22 s reopened as partial with `missing_end` and no mesh. All 1,357 recovered images had exact capture times through 22.609 s. Other streams reached 22.626 s. The movie had no trailing bytes. The paired Mac replay below compares both layouts at controlled kill points.
 
