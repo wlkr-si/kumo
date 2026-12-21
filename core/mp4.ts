@@ -111,6 +111,7 @@ export type Movie = {
   fragmented: boolean
   trailingBytes: number
   partial: boolean
+  scanLimited: boolean
   extendedEdit: boolean
   tracks: Track[]
   videoTracks: VideoTrack[]
@@ -157,6 +158,7 @@ type StscEntry = { firstChunk: number; samplesPerChunk: number; descriptionIndex
 type StszTable = { defaultSize: number; sampleCount: number; sizes: Uint32Array | null }
 type EditSegment = { movieStart: number; mediaStart: number; mediaEnd: number }
 
+const MAX_EXTRA_TOP_BOXES = 10_000
 const MAX_CHILD_BOXES = 10_000
 const MAX_TRACKS = 128
 const MAX_SMALL_BOX = 1024 * 1024
@@ -1763,6 +1765,8 @@ export async function readMovie(source: Source): Promise<Movie> {
   let sawKnownBox = false
   const fragments: BoxHeader[] = []
   const media: BoxHeader[] = []
+  let otherBoxes = 0
+  let scanLimited = false
   let cut: number | null = null
   let tailError: Mp4Error | null = null
 
@@ -1781,11 +1785,17 @@ export async function readMovie(source: Source): Promise<Movie> {
       tailError = e
       break
     }
+    if (box.type === 'moof') fragments.push(box)
+    else if (box.type === 'mdat') media.push(box)
+    else if (++otherBoxes > MAX_EXTRA_TOP_BOXES + fragments.length) {
+      if (!moovBox || !media.length)
+        throw new Mp4Error(Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED, 'limit', 'Too many non-media boxes.', pos)
+      scanLimited = true
+      break
+    }
     if (KNOWN_TOP_BOXES.has(box.type)) sawKnownBox = true
     if (box.type === 'ftyp' && !ftypBox) ftypBox = box
     if (box.type === 'moov' && !moovBox) moovBox = box
-    if (box.type === 'moof') fragments.push(box)
-    if (box.type === 'mdat') media.push(box)
     if (fragments.length > MAX_SAMPLES || media.length > MAX_SAMPLES)
       throw new Mp4Error(Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED, 'limit', 'Too many media or fragment boxes.', pos)
     if (box.end > source.size) cut = pos
@@ -1813,6 +1823,7 @@ export async function readMovie(source: Source): Promise<Movie> {
     throw new Mp4Error(Mp4ErrorCodes.BOX_OVERRUN, 'invalid', 'Media data extends past the file.', cut)
   if (!mvex && fragments.length)
     unsupportedFragment(fragments[0], 'Movie fragments require an initialization box with mvex.')
+  if (scanLimited) cut = pos
 
   const mvhd = parseMvhd(await readBoxData(source, mvhdBox, MAX_SMALL_BOX), mvhdBox.offset)
   const trakBoxes = moovChildren.filter((b) => b.type === 'trak')
@@ -1841,6 +1852,13 @@ export async function readMovie(source: Source): Promise<Movie> {
     const { track, segments, elstOffset } = parsed
     tracks.push(track)
     if (track.handler === 'vide' && track.samples !== null) {
+      if (scanLimited && track.samples.some((s) => s.offset + s.size > pos))
+        throw new Mp4Error(
+          Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED,
+          'limit',
+          'Video data lies beyond the box scan limit.',
+          pos,
+        )
       incompleteInitial ||= parsed.incompleteInitial
       if (mvex) {
         for (const s of track.samples) initialMediaEnd = Math.max(initialMediaEnd, s.offset + s.size)
@@ -1910,6 +1928,7 @@ export async function readMovie(source: Source): Promise<Movie> {
     durationSeconds: duration === null ? null : duration / mvhd.timescale,
     fragmented: !!mvex,
     partial: cut !== null || extendedEdit,
+    scanLimited,
     extendedEdit,
     trailingBytes: source.size - (cut ?? source.size),
     tracks,

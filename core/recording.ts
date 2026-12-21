@@ -233,7 +233,13 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
       code: 'incomplete_edit_list',
       message: 'The initial edit list ends before later movie fragments. Recovered their complete samples.',
     })
-  if (movie.partial && (!movie.extendedEdit || movie.trailingBytes))
+  if (movie.scanLimited)
+    issues.push({
+      kind: 'unsupported',
+      code: 'box_scan_limit',
+      message: `Too many non-media boxes. Stopped scanning and ignored ${movie.trailingBytes} trailing bytes.`,
+    })
+  else if (movie.partial && (!movie.extendedEdit || movie.trailingBytes))
     issues.push({
       kind: 'missing',
       code: 'truncated_fragment',
