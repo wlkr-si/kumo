@@ -187,7 +187,7 @@ Keep the package as the leading continuous format until we measure both writers 
 
 ### Repeat the comparison
 
-Use a Mac with Node 22.6 or newer for TypeScript stripping, the [build tools](build.md) and `ffprobe` on PATH. Run from the repository root. The comparison needs write access beside each input for a temporary folder. It works on one copy at a time and leaves both originals intact.
+Use a Mac with Node 22.6 or newer for TypeScript stripping, the [build tools](build.md) and `ffprobe` on PATH. Run from the repository root. The comparison needs write access beside each input for a temporary folder. It leaves both originals intact and removes each replay after reading it.
 
 ```sh
 npm run build
@@ -208,17 +208,22 @@ Both complete recordings held 120 images, 115 poses, 2 calibrations, 3 tracking 
 | Observation | Package | Single MCAP |
 | --- | ---: | ---: |
 | Complete bytes | 1,753,882 | 1,739,611 |
-| Complete seek median / p95, ms | 222 / 254 | 207 / 235 |
+| Complete seek median / p95, ms | 220 / 236 | 205 / 218 |
 | Interrupted bytes | 1,132,604 | 1,124,470 |
-| Interrupted seek median / p95, ms | 222 / 258 | 208 / 234 |
-| Images at 25%, 50%, 75% of complete bytes per media member | 35, 64, 90 | 0, 30, 90 |
-| Depth maps at those cuts | 0, 30, 70 | 0, 30, 70 |
+| Interrupted seek median / p95, ms | 217 / 220 | 201 / 204 |
+| Images after SIGKILL at 25%, 50%, 75% of the complete timeline | 30, 59, 60 | 30, 30, 60 |
+| Images retaining exact capture times | 30, 59, 60 | 30, 30, 60 |
+| Depth maps at those stops | 30, 59, 60 | 30, 30, 60 |
 
-`--cuts N` keeps the manifest intact and truncates copies of each media member at N evenly spaced fractions (default 3). Counts come from `./kumo describe`. Equal byte fractions can split an image from its exact timestamp in the package. This measures damaged copies. A real kill follows the writer's flush order, and the generated interrupted pair uses an orderly partial flush. Neither experiment establishes device crash loss.
+`--cuts N` selects N evenly spaced capture times within the shared synthetic timeline (default 3). For each time, the comparison starts a fresh `.build/continuous` process per format. Each process reads the same compressed H.264 samples from the package movie without re-encoding, checks their movie ticks against the generator timeline and replays the original synthetic sensor sequence. Immediately after submitting all samples through the selected time, the process sends itself SIGKILL with the writer still open. It never calls `finish` or `preservePartial`. The comparison checks the termination signal, reads counts with `./kumo describe` and checks each recovered image timestamp against its source. The midpoint falls inside the video gap. The package had already flushed the fragment preceding the last keyframe, while the single MCAP still held that data in an open chunk.
+
+The shorter fixture itself used `preservePartial`. Replaying it with SIGKILL at the same fractions recovered 0, 30 and 30 images in each format, all with exact timestamps. These are Mac process kills at sample boundaries. They do not measure phone crash loss during an in-flight write.
+
+For separate phone captures, the comparison reads the supplied recordings directly. A partial input gets one recovery entry with counts and the number of images with exact timing available. Complete inputs have no recovery entry. No replay runs and `--cuts` has no effect.
 
 **Package risk.** A transfer that splits the folder can lose exact timing and all sensor evidence. Open a surviving `video.mp4` directly as a clip with movie timing only. Kumo reports missing depth, pose and metric reference. AVFoundation decoded the first image and ffprobe identified MP4 with H.264 in both movies.
 
-**Single MCAP risk.** One file keeps every stream together, but ordinary movie playback loses container support. AVFoundation refused both files. ffprobe failed to recognize the complete recording in this run and guessed raw H.264 with diagnostics on the interrupted one. A raw stream guess cannot establish MCAP timing. Use the MCAP tools above for external inspection.
+**Single MCAP risk.** One file keeps every stream together, but ordinary movie playback loses container support. AVFoundation refused both files. In this run ffprobe guessed raw H.264 with diagnostics on both files. A raw stream guess cannot establish MCAP timing. Use the MCAP tools above for external inspection.
 
 Switch the recommendation to single MCAP if Files or AirDrop separates the package, or if repeated phone runs show the package writer losing materially more images or depth under the same workload. The small synthetic size and seek differences alone do not settle the choice.
 

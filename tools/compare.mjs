@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, openAsBlob } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, truncate } from 'node:fs/promises'
+import { openAsBlob } from 'node:fs'
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { plainName } from '../core/continuous.ts'
@@ -61,7 +61,11 @@ async function recording(path, layout) {
           },
         }
   const opened = await openRecording(input, { video: true, continuous: true })
-  if (opened.continuous?.layout !== layout || opened.streams.find((s) => s.streamId === 'image')?.unavailable)
+  const unavailable = opened.streams.find((s) => s.streamId === 'image')?.unavailable
+  if (
+    opened.continuous?.layout !== layout ||
+    (unavailable && !(opened.status === 'partial' && unavailable === 'missing_image'))
+  )
     fail('missing_video', 'Choose a package and a standalone Kumo MCAP that both contain H.264 images.')
   return { path, opened, images: opened.continuous.streams.get('image').samples }
 }
@@ -102,6 +106,7 @@ async function nativePlayback(file, dir) {
 }
 
 function indices(length, n) {
+  if (!length) return []
   let seed = 0x4b554d4f
   const pool = Array.from({ length }, (_, i) => i)
   return Array.from({ length: n }, (_, i) => {
@@ -147,34 +152,41 @@ async function seek({ path, opened }, dir, indexes) {
   }
 }
 
-async function recovery({ path, opened }, dir, cuts) {
-  const results = []
-  const pkg = opened.format === 'KUMOC'
-  const copy = join(dir, pkg ? 'cut.kumoc' : 'cut.mcap')
-  if (pkg) await mkdir(copy)
-  for (const member of opened.files)
-    await copyFile(
-      pkg ? join(path, member.name) : path,
-      pkg ? join(copy, member.name) : copy,
-      constants.COPYFILE_FICLONE,
-    )
-  for (let i = cuts; i > 0; i--) {
-    const offsets = {}
-    for (const member of opened.files) {
-      if (member.role === 'manifest') continue
-      const bytes = Math.floor(member.size * (i / (cuts + 1)))
-      offsets[member.name] = bytes
-      await truncate(pkg ? join(copy, member.name) : copy, bytes)
-    }
-    const { ok, json } = run('./kumo', ['describe', copy])
-    results.push({
-      offsets,
-      status: json?.status ?? null,
-      counts: ok ? Object.fromEntries(json.streams.map((s) => [s.streamId, s.sampleCount])) : null,
-      issues: ok ? json.issues.map((i) => i.code) : [json?.error?.code ?? 'unreadable'],
-    })
+function recovered({ path, images }, reference) {
+  const { ok, json } = run('./kumo', ['describe', path])
+  if (!ok) fail(json?.error?.code ?? 'unreadable', 'Cannot describe the interrupted recording.')
+  return {
+    status: json.status,
+    counts: Object.fromEntries(json.streams.map((s) => [s.streamId, s.sampleCount])),
+    exactImages: images.filter(
+      (s, i) => s.movie?.exact !== false && (!reference || reference[i]?.captureNs === s.captureNs),
+    ).length,
+    issues: json.issues.map((i) => i.code),
   }
-  return results.reverse()
+}
+
+async function recovery(item, dir, replay) {
+  if (!replay) return item.opened.status === 'partial' ? [{ source: 'input', ...recovered(item) }] : []
+  const layout = item.opened.continuous.layout
+  const results = []
+  const target = join(dir, 'writer')
+  for (const offset of replay.offsets) {
+    const proc = spawnSync(
+      '.build/continuous',
+      [target, '--kill-replay', replay.movie, layout, String(offset)],
+      { timeout: 30000 },
+    )
+    if (proc.error || proc.signal !== 'SIGKILL')
+      fail(
+        'replay_failed',
+        'Run npm run build and compare the generated continuous pair. Expected SIGKILL during replay.',
+      )
+    const output = join(target, layout === 'package' ? 'replay.kumoc' : 'replay.mcap')
+    const interrupted = await recording(output, layout)
+    results.push({ source: 'SIGKILL', offsetNs: offset, ...recovered(interrupted, item.images) })
+    await rm(target, { recursive: true })
+  }
+  return results
 }
 
 function protobufTime(bytes) {
@@ -220,7 +232,7 @@ async function inventory({ opened, images }) {
   const { source, mcap } = sensors
   const members = Object.fromEntries(opened.files.map((f) => [f.name, f.size]))
   const bytes = Object.values(members).reduce((sum, n) => sum + n, 0)
-  const seconds = opened.span[1] - opened.span[0]
+  const seconds = opened.span ? opened.span[1] - opened.span[0] : 0
   const streams = {}
   for (const stream of opened.streams) {
     const { streamId, sampleCount, rate, drops } = stream
@@ -271,15 +283,16 @@ async function inventory({ opened, images }) {
   }
 }
 
-async function measure(item, indexes, cuts) {
+async function measure(item, indexes, replay) {
   const dir = await mkdtemp(join(dirname(item.path), '.kumo-compare-'))
   try {
     const report = await inventory(item)
     const video = item.opened.continuous.videoFile
+    report.recovery = await recovery(item, dir, replay)
+    if (!item.images.length) return { report: { ...report, native: null, seekMs: null }, hashes: [] }
     report.native = await nativePlayback(video ? join(item.path, video) : item.path, dir)
     const { hashes, seekMs } = await seek(item, dir, indexes)
     report.seekMs = seekMs
-    report.recovery = await recovery(item, dir, cuts)
     return { report, hashes }
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -289,13 +302,25 @@ async function measure(item, indexes, cuts) {
 async function compare({ paths, samples, cuts }) {
   const pkg = await recording(paths[0], 'package')
   const mcap = await recording(paths[1], 'mcap')
+  const common = Math.min(pkg.images.length, mcap.images.length)
   const paired =
+    common > 0 &&
     [pkg, mcap].every((item) => item.opened.capture.source === 'synthetic') &&
     pkg.opened.capture.created === mcap.opened.capture.created
-  const common = Math.min(pkg.images.length, mcap.images.length)
+  const replay = paired
+    ? {
+        movie: join(pkg.path, pkg.opened.continuous.videoFile),
+        offsets: Array.from({ length: cuts }, (_, i) =>
+          Math.floor(
+            Math.min(pkg.opened.continuous.spanNs[1], mcap.opened.continuous.spanNs[1]) *
+              ((i + 1) / (cuts + 1)),
+          ),
+        ),
+      }
+    : null
   const indexes = indices(paired ? common : pkg.images.length, samples)
-  const a = await measure(pkg, indexes, cuts)
-  const b = await measure(mcap, paired ? indexes : indices(mcap.images.length, samples), cuts)
+  const a = await measure(pkg, indexes, replay)
+  const b = await measure(mcap, paired ? indexes : indices(mcap.images.length, samples), replay)
   const report = { mode: paired ? 'synthetic' : 'independent', package: a.report, mcap: b.report }
   if (paired) {
     const indexVsLog = errorRange()
