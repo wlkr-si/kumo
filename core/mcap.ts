@@ -97,7 +97,7 @@ export type McapFile = {
   header: McapHeader
   schemas: Map<number, McapSchema>
   channels: Map<number, McapChannel>
-  messages: Map<number, McapMessageRef[]>
+  messages: Map<number, McapMessageList>
   metadata: McapMetadataIndex[]
   attachments: McapAttachmentIndex[]
   statistics: McapStatistics | null
@@ -764,7 +764,11 @@ class ChannelBuilder {
     this.sorted = true
   }
 
-  private buildRef(channelId: number, chunks: McapChunkRef[], index: number): McapMessageRef {
+  time(index: number): bigint {
+    return this.logTimes[index]
+  }
+
+  buildRef(channelId: number, chunks: McapChunkRef[], index: number): McapMessageRef {
     const logTime = this.logTimes[index]
     const metaKnown = this.metaKnown === true
     const sequence = metaKnown && this.sequences ? this.sequences[index] : null
@@ -793,150 +797,63 @@ class ChannelBuilder {
     }
   }
 
-  toList(channelId: number, chunks: McapChunkRef[]): McapMessageRef[] {
+  toList(channelId: number, chunks: McapChunkRef[]): McapMessageList {
     this.sortIfNeeded()
-    const count = this.count
-    let self: McapMessageRef[] = []
-    const build = (index: number): McapMessageRef => this.buildRef(channelId, chunks, index)
-    const target: Record<PropertyKey, unknown> = {}
-    self = new Proxy(target, {
-      get(_target, property) {
-        if (property === 'length') return count
-        if (property === Symbol.iterator) {
-          return function* () {
-            for (let i = 0; i < count; i++) yield build(i)
-          }
-        }
-        if (typeof property !== 'string') return undefined
-        if (property === 'at') {
-          return (index: number) => {
-            const i = index < 0 ? count + index : index
-            return i >= 0 && i < count ? build(i) : undefined
-          }
-        }
-        if (property === 'map') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
-            const out = new Array<unknown>(count)
-            for (let i = 0; i < count; i++) out[i] = callback(build(i), i, self)
-            return out
-          }
-        }
-        if (property === 'forEach') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => void) => {
-            for (let i = 0; i < count; i++) callback(build(i), i, self)
-          }
-        }
-        if (property === 'filter') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
-            const out: McapMessageRef[] = []
-            for (let i = 0; i < count; i++) {
-              const ref = build(i)
-              if (callback(ref, i, self)) out.push(ref)
-            }
-            return out
-          }
-        }
-        if (property === 'slice') {
-          return (start = 0, end = count) => {
-            const from = Math.max(start < 0 ? count + start : start, 0)
-            const to = Math.min(end < 0 ? count + end : end, count)
-            const out: McapMessageRef[] = []
-            for (let i = from; i < to; i++) out.push(build(i))
-            return out
-          }
-        }
-        if (property === 'indexOf') {
-          return (ref: McapMessageRef) => {
-            for (let i = 0; i < count; i++) if (build(i) === ref) return i
-            return -1
-          }
-        }
-        if (property === 'some') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
-            for (let i = 0; i < count; i++) if (callback(build(i), i, self)) return true
-            return false
-          }
-        }
-        if (property === 'every') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
-            for (let i = 0; i < count; i++) if (!callback(build(i), i, self)) return false
-            return true
-          }
-        }
-        if (property === 'find') {
-          return (callback: (ref: McapMessageRef, index: number, array: McapMessageRef[]) => unknown) => {
-            for (let i = 0; i < count; i++) {
-              const ref = build(i)
-              if (callback(ref, i, self)) return ref
-            }
-            return undefined
-          }
-        }
-        if (property === 'toArray' || property === 'values') {
-          return () => {
-            const out: McapMessageRef[] = []
-            for (let i = 0; i < count; i++) out.push(build(i))
-            return out
-          }
-        }
-        if (property === 'keys') {
-          return function* () {
-            for (let i = 0; i < count; i++) yield i
-          }
-        }
-        if (property === 'entries') {
-          return function* () {
-            for (let i = 0; i < count; i++) yield [i, build(i)]
-          }
-        }
-        if (property === 'join') {
-          return (separator = ',') => {
-            const parts: string[] = []
-            for (let i = 0; i < count; i++) parts.push(String(build(i)))
-            return parts.join(separator)
-          }
-        }
-        if (property === 'reduce') {
-          return (
-            callback: (
-              accumulator: unknown,
-              ref: McapMessageRef,
-              index: number,
-              array: McapMessageRef[],
-            ) => unknown,
-            ...rest: unknown[]
-          ) => {
-            let index = 0
-            let accumulator: unknown
-            if (rest.length === 0) {
-              if (count === 0) return undefined
-              accumulator = build(0)
-              index = 1
-            } else {
-              accumulator = rest[0]
-            }
-            for (; index < count; index++) accumulator = callback(accumulator, build(index), index, self)
-            return accumulator
-          }
-        }
-        if (property !== '') {
-          const index = Number(property)
-          if (Number.isInteger(index) && String(index) === property && index >= 0 && index < count) {
-            return build(index)
-          }
-        }
-        return undefined
-      },
-      has(_target, property) {
-        if (property === 'length' || property === Symbol.iterator) return true
-        if (typeof property === 'string') {
-          const index = Number(property)
-          if (Number.isInteger(index) && String(index) === property) return index >= 0 && index < count
-        }
-        return false
-      },
-    }) as unknown as McapMessageRef[]
-    return self
+    return new McapMessageList(channelId, this, chunks)
+  }
+}
+
+export class McapMessageList implements Iterable<McapMessageRef> {
+  readonly #channelId: number
+  readonly #builder: ChannelBuilder
+  readonly #chunks: McapChunkRef[]
+
+  constructor(channelId: number, builder: ChannelBuilder, chunks: McapChunkRef[]) {
+    this.#channelId = channelId
+    this.#builder = builder
+    this.#chunks = chunks
+  }
+
+  get length(): number {
+    return this.#builder.count
+  }
+
+  private requireIndex(index: number, label: string): number {
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) {
+      throw new RangeError(`${label} index ${index} is outside 0..${this.length - 1}.`)
+    }
+    return index
+  }
+
+  at(index: number): McapMessageRef | undefined {
+    const n = Number.isNaN(index) ? 0 : !Number.isFinite(index) ? index : Math.trunc(index)
+    const i = n < 0 ? this.length + n : n
+    if (i < 0 || i >= this.length) return undefined
+    return this.#builder.buildRef(this.#channelId, this.#chunks, i)
+  }
+
+  logTime(index: number): bigint {
+    return this.#builder.time(this.requireIndex(index, 'logTime'))
+  }
+
+  *[Symbol.iterator](): Iterator<McapMessageRef> {
+    for (let i = 0; i < this.length; i++) {
+      yield this.#builder.buildRef(this.#channelId, this.#chunks, i)
+    }
+  }
+
+  toArray(start = 0, end = this.length): McapMessageRef[] {
+    const bound = (value: number): number => {
+      if (Number.isNaN(value)) return 0
+      const n = Number.isFinite(value) ? Math.trunc(value) : value
+      const i = n < 0 ? this.length + n : n
+      return Math.min(Math.max(i, 0), this.length)
+    }
+    const from = bound(start)
+    const to = bound(end)
+    const out: McapMessageRef[] = []
+    for (let i = from; i < to; i++) out.push(this.#builder.buildRef(this.#channelId, this.#chunks, i))
+    return out
   }
 }
 
@@ -1073,9 +990,11 @@ function addAttachmentIndex(state: IndexState, entry: McapAttachmentIndex, offse
   state.attachments.push(entry)
 }
 
-function finalizeMessages(state: IndexState, strict: boolean): Map<number, McapMessageRef[]> {
-  const messages = new Map<number, McapMessageRef[]>()
-  for (const channel of state.channels.values()) messages.set(channel.id, [])
+function finalizeMessages(state: IndexState, strict: boolean): Map<number, McapMessageList> {
+  const messages = new Map<number, McapMessageList>()
+  for (const channel of state.channels.values()) {
+    messages.set(channel.id, new McapMessageList(channel.id, new ChannelBuilder(), state.chunks))
+  }
   for (const [channelId, builder] of state.messages) {
     if (!state.channels.has(channelId)) {
       throw new McapError(
@@ -2473,7 +2392,7 @@ async function loadChunkRecords(
   }
   const length = bigintToLimit(
     view(head).getBigUint64(1, true),
-    McapLimits.maxChunkBytes,
+    McapLimits.maxChunkRecordBytes,
     'chunk length',
     chunk.offset + 1,
   )
