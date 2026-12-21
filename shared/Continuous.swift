@@ -940,6 +940,11 @@ final class PackageWriter: CaptureWriter {
       if framesInSegment > 0 && validated.keyframe,
         let writer = assetWriter, let sink = videoSink
       {
+        do {
+          try sensors.writer.flushChunk()
+        } catch {
+          throw ContinuousFault.writeFailed(error.localizedDescription)
+        }
         writer.flushSegment()
         sink.waitForSegment()
         if let err = sink.lastError {
@@ -1025,6 +1030,11 @@ final class PackageWriter: CaptureWriter {
     }
 
     if let writer = assetWriter, let input = videoInput, let sink = videoSink {
+      do {
+        try sensors.writer.flushChunk()
+      } catch {
+        finishError = finishError ?? ContinuousFault.writeFailed(error.localizedDescription)
+      }
       input.markAsFinished()
       let done = DispatchSemaphore(value: 0)
       writer.finishWriting { done.signal() }
@@ -1075,6 +1085,7 @@ final class PackageWriter: CaptureWriter {
     }
     if let writer = assetWriter, let sink = videoSink {
       if framesInSegment > 0 && writer.status == .writing {
+        try? sensors.writer.flushChunk()
         writer.flushSegment()
         sink.waitForSegment(timeoutSeconds: 2.0)
       }
