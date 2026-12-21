@@ -14,6 +14,7 @@ enum CaptureEnd: String {
   case complete, stopped, duration, interrupted
   case sessionError = "session error"
   case lowSpace = "low space"
+  case timelineOverflow = "timeline overflow"
   var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
 }
 
@@ -295,7 +296,7 @@ final class Engine {
   let ledger = Ledger()
   let fps: Int
   let begin: UInt64
-  var onEnd: ((CaptureEnd) -> Void)?
+  var onEnd: ((CaptureEnd, String?) -> Void)?
   var onFail: ((String) -> Void)?
   private let frames: DispatchQueue
   private let output = DispatchQueue(label: "kumo.capture.output", qos: .userInitiated)
@@ -312,6 +313,7 @@ final class Engine {
   private var checked: UInt64 = 0
   private var spaceLow = false
   private var videoBlocked = true
+  private var videoEnded = false
 
   init(mode: CaptureMode, writer: CaptureWriter, frames: DispatchQueue, fps: Int, begin: UInt64) {
     self.mode = mode
@@ -579,7 +581,7 @@ final class Engine {
     guard let free = values?.volumeAvailableCapacityForImportantUsage, free < CaptureLimits.space
     else { return }
     spaceLow = true
-    DispatchQueue.main.async { [weak self] in self?.onEnd?(.lowSpace) }
+    DispatchQueue.main.async { [weak self] in self?.onEnd?(.lowSpace, nil) }
   }
 
   private func fail(_ error: Error) {
@@ -672,6 +674,10 @@ final class Engine {
         ledger.lose(.image, bytes: size)
         return
       }
+      if videoEnded {
+        ledger.discard(.image, bytes: size, time: time, reason: "timeline_overflow")
+        return
+      }
       if videoBlocked && !key {
         ledger.discard(.image, bytes: size, time: time, reason: "awaiting_keyframe")
         return
@@ -684,6 +690,11 @@ final class Engine {
       } catch ContinuousFault.invalidSample {
         videoBlocked = true
         ledger.discard(.image, bytes: size, time: time, reason: "writer_refused")
+      } catch ContinuousFault.timelineOverflow(let detail) {
+        videoEnded = true
+        ledger.discard(.image, bytes: size, time: time, reason: "timeline_overflow")
+        let message = ContinuousFault.timelineOverflow(detail).localizedDescription
+        DispatchQueue.main.async { [weak self] in self?.onEnd?(.timelineOverflow, message) }
       } catch {
         ledger.lose(.image, bytes: size)
         fail(error)

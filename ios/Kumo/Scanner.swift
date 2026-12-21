@@ -163,7 +163,10 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
           mode: selected, writer: output, frames: frames,
           fps: session.configuration?.videoFormat.framesPerSecond ?? 60,
           begin: CaptureClock.nanoseconds(frame.timestamp))
-        capture.onEnd = { [weak self] reason in self?.finish(reason) }
+        capture.onEnd = { [weak self] reason, message in
+          if let message { self?.lastError = message }
+          self?.finish(reason)
+        }
         capture.onFail = { [weak self] message in self?.fail(message) }
         engine = capture
       } else {
