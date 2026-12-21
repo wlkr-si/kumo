@@ -446,6 +446,7 @@ async function readImageIndex(source: Source, mcap: McapFile, issues: RecordingE
   const list = channel ? mcap.messages.get(channel.id) : undefined
   if (!list) return null
   let invalid = 0
+  const repeated = new Set<number>()
   for (const ref of list) {
     const value = await messageJson(source, mcap, ref, 'image index')
     const sample = value.sample
@@ -458,10 +459,14 @@ async function readImageIndex(source: Source, mcap: McapFile, issues: RecordingE
       !Number.isSafeInteger(ptsTicks) ||
       !Number.isSafeInteger(timescale) ||
       (timescale as number) <= 0 ||
-      entries.has(sample as number) ||
       (typeof timeNs === 'number' && Number.isSafeInteger(timeNs) && BigInt(timeNs) !== ref.logTime)
     ) {
       invalid++
+      continue
+    }
+    if (repeated.has(sample as number) || entries.has(sample as number)) {
+      invalid += entries.delete(sample as number) ? 2 : 1
+      repeated.add(sample as number)
       continue
     }
     entries.set(sample as number, {
@@ -496,8 +501,8 @@ function videoIndex(
   const presented = track ? presentationOrder(track) : []
   const scale = track?.timescale ?? NS
   const fromMovie = (ticks: number) => origin + movieNs(ticks, scale)
+  const movieExact = !entries && scale === NS
   let mismatched = 0
-  let unindexed = 0
   const samples: Sample[] = presented.map((s) => {
     const entry = entries?.get(s.index)
     if (entry && entry.ptsTicks === s.presentationTime && entry.timescale === scale)
@@ -507,19 +512,21 @@ function videoIndex(
         movie: { value: s.presentationTime, scale, exact: true },
       }
     if (entry) mismatched++
-    else unindexed++
     return {
       captureNs: fromMovie(s.presentationTime),
       ref: null,
-      movie: { value: s.presentationTime, scale, exact: scale === NS },
+      movie: { value: s.presentationTime, scale, exact: movieExact },
     }
   })
   if (samples.some((s, i) => i > 0 && s.captureNs < samples[i - 1].captureNs)) {
+    issues.push({
+      kind: 'invalid',
+      code: 'index_mismatch',
+      message: 'The image index puts video samples out of order. Every sample uses the movie time.',
+    })
     for (const [i, s] of samples.entries()) {
-      const movieTime = fromMovie(presented[i].presentationTime)
-      if (s.captureNs !== movieTime) mismatched++
-      s.captureNs = movieTime
-      if (s.movie) s.movie.exact = scale === NS
+      s.captureNs = fromMovie(presented[i].presentationTime)
+      if (s.movie) s.movie.exact = movieExact
     }
   }
   const starts = samples.map((s) => Number(s.captureNs - origin))
@@ -529,11 +536,12 @@ function videoIndex(
       code: 'index_mismatch',
       message: `${mismatched} video samples disagree with their image index entry. Their capture times come from the movie.`,
     })
-  if (unindexed && scale !== NS)
+  const inexact = samples.filter((s) => !s.movie?.exact).length
+  if (inexact)
     issues.push({
       kind: 'missing',
       code: 'inexact_video_time',
-      message: `${unindexed} video samples have no image index entry. Their capture times come from the movie at 1/${scale} s, so they cannot share a capture timestamp with depth or pose.`,
+      message: `${inexact} video samples have no usable image index entry${entries ? '' : ' because the package has no image index'}. Their capture times come from the movie at 1/${scale} s, within ${Math.ceil(NS / scale / 2)} ns, so they never share a capture timestamp with depth or pose.`,
     })
   if (entries) {
     const extra = [...entries.keys()].filter((key) => key >= presented.length).length
@@ -547,7 +555,10 @@ function videoIndex(
   const ends = presented.map((s, i) =>
     i + 1 < presented.length ? starts[i + 1] : starts[i] + Number(movieNs(s.duration, scale)),
   )
-  const nominal = median(ends.map((e, i) => e - starts[i]))
+  const nominal =
+    starts.length > 1
+      ? median(starts.slice(1).map((t, i) => t - starts[i]))
+      : median(ends.map((e, i) => e - starts[i]))
   return {
     streamId: 'image',
     samples,
@@ -639,7 +650,14 @@ type Parts = {
   manifest: Manifest | null
 }
 
-const consistencyCodes = new Set(['count_mismatch', 'end_mismatch', 'index_mismatch', 'inconsistent_status'])
+const consistencyCodes = new Set([
+  'count_mismatch',
+  'end_mismatch',
+  'index_mismatch',
+  'inconsistent_status',
+  'inexact_video_time',
+  'index_without_video',
+])
 
 function sensorSpan(streams: Map<CaptureStreamId, StreamIndex>): [number, number] | null {
   let first = Number.POSITIVE_INFINITY
@@ -869,7 +887,7 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     streamId: 'image',
     starts: image.starts,
     ends: image.ends,
-    nominal: median(image.ends.map((e, i) => e - image.starts[i])),
+    nominal: image.nominal,
     scale: NS,
   }
   const spanNs: [number, number] | null = image.starts.length
@@ -1267,6 +1285,7 @@ export type CompanionSample = {
   time: number | null
   captureNs: string | null
   offsetNs: number | null
+  offsetBoundNs: number | null
   sameCapture: boolean
   interval: [number, number] | null
   gap: Selection['gap']
@@ -1277,57 +1296,53 @@ export type CompanionSample = {
 type Located =
   { index: number; interval: [number, number] | null; gap: Selection['gap'] } | { reason: string }
 
-function sharedIndex(index: StreamIndex, offset: number) {
-  const { starts } = index
-  let lo = 0
-  let hi = starts.length - 1
-  let found: number | null = null
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if (starts[mid] < offset) lo = mid + 1
-    else if (starts[mid] > offset) hi = mid - 1
-    else {
-      found = mid
-      lo = mid + 1
-    }
+export type ImageRef = { captureNs: bigint; exact: boolean; boundNs: number; held: boolean }
+
+export function imageAt(opened: OpenedContinuous, index: number, t: number): ImageRef {
+  const image = opened.continuous.streams.get('image') as StreamIndex
+  const movie = image.samples[index].movie
+  const exact = movie ? movie.exact : true
+  let held = false
+  try {
+    held = selectTime(opened.timeline, exactSeconds(t)).gap !== null
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e
   }
-  return found
+  return {
+    captureNs: image.samples[index].captureNs,
+    exact,
+    boundNs: exact || !movie ? 0 : Math.ceil(NS / movie.scale / 2),
+    held,
+  }
 }
 
-function locate(opened: OpenedContinuous, index: StreamIndex, t: number, imageNs: bigint | null): Located {
+function locate(index: StreamIndex, recordingId: string, t: number, image: ImageRef | null): Located {
   const { starts } = index
   if (!starts.length) return { reason: 'no_samples' }
-  const continuous = streamFacts[index.streamId].sampling === 'continuous'
-  if (continuous && imageNs !== null) {
-    const shared = sharedIndex(index, Number(imageNs - (opened.continuous.origin ?? 0n)))
-    if (shared !== null)
-      return {
-        index: shared,
-        interval: [seconds(starts[shared]), seconds(index.ends[shared])],
-        gap: null,
-      }
-  }
   if (t < starts[0]) return { reason: 'before_first_sample' }
-  if (!continuous) {
+  if (streamFacts[index.streamId].sampling !== 'continuous') {
     let i = starts.length - 1
     while (starts[i] > t) i--
     return { index: i, interval: null, gap: null }
   }
   const timeline: Timeline = {
-    recordingId: opened.recordingId,
+    recordingId,
     streamId: index.streamId,
     starts,
     ends: index.ends,
     nominal: index.nominal,
     scale: NS,
   }
+  let selection: Selection
   try {
-    const selection = selectTime(timeline, exactSeconds(t))
-    return { index: selection.sample.index, interval: selection.interval, gap: selection.gap }
+    selection = selectTime(timeline, exactSeconds(t))
   } catch (e) {
     if (e instanceof Refusal && e.issue.code === 'out_of_range') return { reason: 'after_last_sample' }
     throw e
   }
+  const i = selection.sample.index
+  const shared = !!image?.exact && !image.held && index.samples[i].captureNs === image.captureNs
+  return { index: i, interval: selection.interval, gap: shared ? null : selection.gap }
 }
 
 async function sampleValue(opened: OpenedContinuous, streamId: CaptureStreamId, sample: Sample) {
@@ -1350,7 +1365,7 @@ export async function companionAt(
   opened: OpenedContinuous,
   streamId: CaptureStreamId,
   t: number,
-  imageNs: bigint | null,
+  image: ImageRef | null,
   withValue = true,
 ): Promise<CompanionSample> {
   const index = opened.continuous.streams.get(streamId) as StreamIndex
@@ -1361,13 +1376,14 @@ export async function companionAt(
     time: null,
     captureNs: null,
     offsetNs: null,
+    offsetBoundNs: null,
     sameCapture: false,
     interval: null,
     gap: null,
     reason,
   })
   if (streamId === 'mesh') return empty('final_sections_at_stop')
-  const found = locate(opened, index, t, imageNs)
+  const found = locate(index, opened.recordingId, t, image)
   if ('reason' in found) return empty(found.reason)
   const i = found.index
   const sample = index.samples[i]
@@ -1377,8 +1393,9 @@ export async function companionAt(
     index: i,
     time: seconds(index.starts[i]),
     captureNs: String(sample.captureNs),
-    offsetNs: imageNs === null ? null : Number(sample.captureNs - imageNs),
-    sameCapture: imageNs !== null && sample.captureNs === imageNs,
+    offsetNs: image === null ? null : Number(sample.captureNs - image.captureNs),
+    offsetBoundNs: image === null ? null : image.boundNs,
+    sameCapture: !!image?.exact && sample.captureNs === image.captureNs,
     interval: found.interval,
     gap: found.gap,
     reason: found.gap ? 'in_gap' : null,
@@ -1469,11 +1486,11 @@ export async function companionPayload(opened: OpenedContinuous, streamId: Compa
 }
 
 export async function continuousSamples(opened: OpenedContinuous, imageIndex: number | null, t: number) {
-  const imageNs = imageIndex === null ? null : imageCaptureNs(opened, imageIndex)
+  const image = imageIndex === null ? null : imageAt(opened, imageIndex, t)
   const samples: CompanionSample[] = []
   for (const id of captureStreams) {
     if (id === 'image') continue
-    samples.push(await companionAt(opened, id, t, imageNs))
+    samples.push(await companionAt(opened, id, t, image))
   }
   return samples
 }
@@ -1525,6 +1542,8 @@ export async function describeContinuous(
           index: at.index,
           time: opened.frameTimes[at.index],
           captureNs: String(imageCaptureNs(opened, at.index)),
+          captureExact: imageAt(opened, at.index, at.timeNs).exact,
+          captureBoundNs: imageAt(opened, at.index, at.timeNs).boundNs,
           offsetNs: 0,
           sameCapture: true,
           reason: null,

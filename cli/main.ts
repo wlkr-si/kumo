@@ -15,6 +15,7 @@ import {
   continuousUnavailable,
   describeContinuous,
   type Directory,
+  imageAt,
   imageCaptureNs,
   imageMovieTime,
   type OpenedContinuous,
@@ -718,6 +719,7 @@ async function saveContinuousFrame(
     captureNs: String(imageCaptureNs(opened, selection.sample.index)),
     movieTime: movie && { value: movie.value, scale: movie.scale },
     captureExact: movie?.exact ?? false,
+    captureBoundNs: imageAt(opened, selection.sample.index, t).boundNs,
     image: saved,
     operations: continuousOperations(opened, samples),
   })
@@ -732,8 +734,9 @@ async function saveCompanion(
   argument(time !== undefined, 'Give --time S in seconds.')
   const streamId = stream as CompanionStreamId
   const { selection, index, timeNs } = continuousSelection(opened, time)
-  const imageNs = index === null ? null : imageCaptureNs(opened, index)
-  const found = await companionAt(opened, streamId, timeNs, imageNs, false)
+  const image = index === null ? null : imageAt(opened, index, timeNs)
+  const imageNs = image?.captureNs ?? null
+  const found = await companionAt(opened, streamId, timeNs, image, false)
   if (found.index === null || found.gap) {
     const detail = found.gap
       ? `The ${streamId} stream has a gap from ${found.gap.start} s to ${found.gap.end} s. The last sample before it is at ${found.time} s.`
