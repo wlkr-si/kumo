@@ -84,6 +84,7 @@ struct LedgerState {
   var first: UInt64?
   var last: UInt64?
   var failure: String?
+  var endReason: String?
 
   var elapsed: Double {
     guard let first, let last, last >= first else { return 0 }
@@ -112,7 +113,7 @@ struct WriterMetrics {
   var encodedFirst: UInt64?
   var encodedLast: UInt64?
 
-  var latencyMedianMs: Int? {
+  var latencyMedianBucket: Int? {
     guard latencyCount > 0 else { return nil }
     let target = (latencyCount + 1) / 2
     var seen = 0
@@ -121,6 +122,28 @@ struct WriterMetrics {
       if seen >= target { return bucket }
     }
     return Self.buckets - 1
+  }
+
+  var latencyReport: [String: Any] {
+    let overflowBucket = Self.buckets - 1
+    let overflow = latency[overflowBucket]
+    var body: [String: Any] = [
+      "samples": latencyCount, "maxMs": Double(latencyMaxNs) / 1_000_000,
+      "resolutionMs": 1, "histogramLimitMs": overflowBucket, "overflowSamples": overflow,
+    ]
+    switch latencyMedianBucket {
+    case .none:
+      body["medianMs"] = NSNull()
+      body["medianOverflow"] = false
+    case .some(let bucket) where bucket == overflowBucket:
+      body["medianMs"] = NSNull()
+      body["medianOverflow"] = true
+      body["medianAtLeastMs"] = overflowBucket
+    case .some(let bucket):
+      body["medianMs"] = bucket
+      body["medianOverflow"] = false
+    }
+    return body
   }
 
   var encodedBitrate: Int? {
@@ -147,10 +170,7 @@ struct WriterMetrics {
     return [
       "writer": streams,
       "queue": ["highItems": highItems, "highBytes": highBytes],
-      "imageLatency": [
-        "samples": latencyCount, "medianMs": latencyMedianMs ?? NSNull(),
-        "maxMs": Double(latencyMaxNs) / 1_000_000, "resolutionMs": 1,
-      ] as [String: Any],
+      "imageLatency": latencyReport,
       "encoder": [
         "targetBitrate": targetBitrate, "averageBitrate": encodedBitrate ?? NSNull(),
         "encodedFrames": encodedFrames, "encodedBytes": encodedBytes,
@@ -169,6 +189,7 @@ final class Ledger {
   private var awaitingKey = true
   private var forceKey = false
   private var measures = WriterMetrics()
+  private var terminal: (reason: CaptureEnd, message: String)?
 
   private func locked<T>(_ body: () -> T) -> T {
     lock.lock()
@@ -213,6 +234,10 @@ final class Ledger {
     locked {
       guard state.failure == nil else {
         state.lost[.image, default: 0] += 1
+        return false
+      }
+      if terminal != nil {
+        record(.image, "timeline_overflow", time)
         return false
       }
       if awaitingKey && !key {
@@ -309,12 +334,23 @@ final class Ledger {
     locked {
       unreserve(stream, bytes)
       record(stream, reason, time)
-      if stream == .image { awaitingKey = true }
+      if stream == .image && terminal == nil { awaitingKey = true }
     }
   }
 
+  func endVideo(_ reason: CaptureEnd, _ message: String) {
+    locked {
+      if terminal == nil { terminal = (reason, message) }
+      forceKey = false
+    }
+  }
+
+  var videoTerminal: CaptureEnd? { locked { terminal?.reason } }
+
+  func ended(_ reason: CaptureEnd) { locked { state.endReason = reason.rawValue } }
+
   private func record(_ stream: CaptureStream, _ reason: String, _ time: UInt64) {
-    if stream == .image { forceKey = true }
+    if stream == .image && terminal == nil { forceKey = true }
     let key = DropKey(stream: stream, reason: reason)
     state.dropped[key, default: 0] += 1
     if var run = open[key], time <= run.last + CaptureLimits.run {
@@ -419,7 +455,6 @@ final class Engine {
   private var checked: UInt64 = 0
   private var spaceLow = false
   private var videoBlocked = true
-  private var videoEnded = false
 
   init(mode: CaptureMode, writer: CaptureWriter, frames: DispatchQueue, fps: Int, begin: UInt64) {
     self.mode = mode
@@ -586,8 +621,10 @@ final class Engine {
           try settle(.events, end) { try $0.event(value) }
         }
       }
-      try writer.finish(reason: reason.rawValue, time: end)
+      let final = ledger.videoTerminal ?? reason
+      try writer.finish(reason: final.rawValue, time: end)
       ledger.count(.events, 1, size: writer.bytes)
+      ledger.ended(final)
       return summary
     } catch {
       _ = ledger.fail(error.localizedDescription)
@@ -755,6 +792,10 @@ final class Engine {
   }
 
   private func encode(_ image: CVPixelBuffer, time: UInt64) {
+    if ledger.videoTerminal != nil {
+      ledger.drop(.image, "timeline_overflow", time)
+      return
+    }
     if encoder == nil {
       encoder = makeEncoder(
         width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
@@ -804,7 +845,7 @@ final class Engine {
         ledger.lose(.image, bytes: size)
         return
       }
-      if videoEnded {
+      if ledger.videoTerminal != nil {
         ledger.discard(.image, bytes: size, time: time, reason: "timeline_overflow")
         return
       }
@@ -823,9 +864,9 @@ final class Engine {
         videoBlocked = true
         ledger.discard(.image, bytes: size, time: time, reason: "writer_refused")
       } catch ContinuousFault.timelineOverflow(let detail) {
-        videoEnded = true
-        ledger.discard(.image, bytes: size, time: time, reason: "timeline_overflow")
         let message = ContinuousFault.timelineOverflow(detail).localizedDescription
+        ledger.endVideo(.timelineOverflow, message)
+        ledger.discard(.image, bytes: size, time: time, reason: "timeline_overflow")
         DispatchQueue.main.async { [weak self] in self?.onEnd?(.timelineOverflow, message) }
       } catch {
         ledger.lose(.image, bytes: size)

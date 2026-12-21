@@ -200,7 +200,7 @@ final class Control {
       "drops": drops, "lost": lost, "lostTotal": state.lost.values.reduce(0, +),
       "unwritten": state.items, "bytes": state.size, "evidenceSeconds": state.elapsed,
       "pending": ["items": state.items, "bytes": state.bytes, "encoding": state.encoding],
-      "failure": orNull(state.failure),
+      "failure": orNull(state.failure), "endReason": orNull(state.endReason),
     ] as [String: Any]
   }
 
