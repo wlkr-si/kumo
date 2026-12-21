@@ -80,6 +80,8 @@ struct Instrument: View {
                 Text(url.deletingPathExtension().lastPathComponent).font(
                   .system(.callout, design: .monospaced))
                 Spacer()
+                Text(url.pathExtension).font(.system(.caption, design: .monospaced))
+                  .foregroundStyle(.secondary)
                 Image(systemName: "square.and.arrow.up")
               }.padding(.vertical, 8)
             }
@@ -136,6 +138,7 @@ struct Instrument: View {
         }
       }.padding(4).background(.black.opacity(0.68), in: Capsule())
       let recording = scanner.phase == .recording
+      modes(recording)
       Button {
         if recording { scanner.finish() } else { scanner.start() }
       } label: {
@@ -153,13 +156,44 @@ struct Instrument: View {
     }
   }
 
+  private func modes(_ recording: Bool) -> some View {
+    HStack(spacing: 28) {
+      ForEach([CaptureMode.keyframes, .package]) { option in
+        let chosen = (scanner.mode == .keyframes) == (option == .keyframes)
+        Button {
+          scanner.mode = option
+        } label: {
+          Text(option == .keyframes ? "Keyframes" : "Continuous")
+            .font(.system(.footnote, design: .monospaced).weight(chosen ? .semibold : .regular))
+            .foregroundStyle(chosen ? mint : .white.opacity(0.62))
+            .frame(minWidth: 44, minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(recording && !chosen ? 0 : 1)
+        .disabled(recording)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityHint(
+          option == .keyframes
+            ? "Records depth keyframes five times a second"
+            : "Records continuous video with every available sensor sample")
+      }
+    }
+    .shadow(radius: 3)
+    .animation(.easeOut(duration: 0.16), value: scanner.mode)
+    .animation(.easeOut(duration: 0.16), value: recording)
+  }
+
   private var status: some View {
     VStack(alignment: .leading, spacing: 18) {
       Spacer()
       switch scanner.phase {
       case .saved:
         Text(scanner.detail).font(.system(.footnote, design: .monospaced)).foregroundStyle(mint)
-        Text(scanner.samples > 0 ? "Scan saved" : "No depth frames").font(.largeTitle.bold())
+        Text(
+          scanner.samples > 0
+            ? "Scan saved" : scanner.mode == .keyframes ? "No depth frames" : "No video frames"
+        ).font(.largeTitle.bold())
         if let url = scanner.last {
           Text(url.lastPathComponent).foregroundStyle(.secondary).font(
             .system(.footnote, design: .monospaced))

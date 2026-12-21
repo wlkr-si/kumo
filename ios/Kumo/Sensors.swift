@@ -3,25 +3,64 @@ import CoreImage
 import Foundation
 import UIKit
 
-extension Recording {
-  private func packedBuffer(
-    _ buffer: CVPixelBuffer, width: Int, height: Int, bytes: Int, format: OSType
-  ) throws -> Data {
-    guard CVPixelBufferGetPixelFormatType(buffer) == format, CVPixelBufferGetWidth(buffer) == width,
-      CVPixelBufferGetHeight(buffer) == height,
-      CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
-    else { throw CaptureFault.layout }
-    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-    guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw CaptureFault.layout }
-    let stride = CVPixelBufferGetBytesPerRow(buffer)
-    var result = Data(capacity: width * height * bytes)
-    for y in 0..<height {
-      result.append(
-        base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self), count: width * bytes)
-    }
-    return result
+func packedPixels(
+  _ buffer: CVPixelBuffer, width: Int, height: Int, bytes: Int, format: OSType
+) throws -> Data {
+  guard CVPixelBufferGetPixelFormatType(buffer) == format, CVPixelBufferGetWidth(buffer) == width,
+    CVPixelBufferGetHeight(buffer) == height,
+    CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
+  else { throw CaptureFault.layout }
+  defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+  guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw CaptureFault.layout }
+  let stride = CVPixelBufferGetBytesPerRow(buffer)
+  var result = Data(capacity: width * height * bytes)
+  for y in 0..<height {
+    result.append(
+      base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self), count: width * bytes)
   }
+  return result
+}
 
+struct MeshPayload {
+  let vertices: Int
+  let faces: Int
+  let positions: Data
+  let indices: Data
+  let classes: Data
+
+  init?(_ anchor: ARMeshAnchor) throws {
+    let geo = anchor.geometry
+    let v = geo.vertices
+    let f = geo.faces
+    guard v.count > 0, f.count > 0 else { return nil }
+    guard v.format == .float3, f.indexCountPerPrimitive == 3, [2, 4].contains(f.bytesPerIndex)
+    else { throw CaptureFault.layout }
+    var points = Data(capacity: v.count * 12)
+    let base = v.buffer.contents().advanced(by: v.offset)
+    for i in 0..<v.count {
+      points.append(
+        base.advanced(by: i * v.stride).assumingMemoryBound(to: UInt8.self), count: 12)
+    }
+    let ptr = f.buffer.contents()
+    if f.bytesPerIndex == 4 {
+      indices = Data(bytes: ptr, count: f.count * 12)
+    } else {
+      let p = ptr.assumingMemoryBound(to: UInt16.self)
+      indices = (0..<(f.count * 3)).map { UInt32(p[$0]) }.withUnsafeBytes { Data($0) }
+    }
+    var labels = Data(count: f.count)
+    if let c = geo.classification, c.count == f.count {
+      let data = c.buffer.contents().advanced(by: c.offset).assumingMemoryBound(to: UInt8.self)
+      for i in 0..<f.count { labels[i] = data[i * c.stride] }
+    }
+    vertices = v.count
+    faces = f.count
+    positions = points
+    classes = labels
+  }
+}
+
+extension Recording {
   func save(_ sample: ARFrame, at time: Double, context: CIContext) throws {
     guard let map = sample.sceneDepth, let confidence = map.confidenceMap else {
       throw CaptureFault.layout
@@ -34,9 +73,9 @@ extension Recording {
     }
     let w = CVPixelBufferGetWidth(map.depthMap)
     let h = CVPixelBufferGetHeight(map.depthMap)
-    let depth = try packedBuffer(
+    let depth = try packedPixels(
       map.depthMap, width: w, height: h, bytes: 4, format: kCVPixelFormatType_DepthFloat32)
-    let conf = try packedBuffer(
+    let conf = try packedPixels(
       confidence, width: w, height: h, bytes: 1, format: kCVPixelFormatType_OneComponent8)
     let image = CIImage(cvPixelBuffer: sample.capturedImage)
     let color = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -68,33 +107,9 @@ extension Recording {
   }
 
   func save(_ anchor: ARMeshAnchor) throws {
-    let geo = anchor.geometry
-    let v = geo.vertices
-    let f = geo.faces
-    guard v.count > 0, f.count > 0 else { return }
-    guard v.format == .float3, f.indexCountPerPrimitive == 3, [2, 4].contains(f.bytesPerIndex)
-    else { throw CaptureFault.layout }
-    var vertices = Data(capacity: v.count * 12)
-    let base = v.buffer.contents().advanced(by: v.offset)
-    for i in 0..<v.count {
-      vertices.append(
-        base.advanced(by: i * v.stride).assumingMemoryBound(to: UInt8.self), count: 12)
-    }
-    let ptr = f.buffer.contents()
-    let indices: Data
-    if f.bytesPerIndex == 4 {
-      indices = Data(bytes: ptr, count: f.count * 12)
-    } else {
-      let p = ptr.assumingMemoryBound(to: UInt16.self)
-      indices = (0..<(f.count * 3)).map { UInt32(p[$0]) }.withUnsafeBytes { Data($0) }
-    }
-    var labels = Data(count: f.count)
-    if let c = geo.classification, c.count == f.count {
-      let data = c.buffer.contents().advanced(by: c.offset).assumingMemoryBound(to: UInt8.self)
-      for i in 0..<f.count { labels[i] = data[i * c.stride] }
-    }
+    guard let payload = try MeshPayload(anchor) else { return }
     try mesh(
-      Surface(vertices: v.count, faces: f.count, pose: anchor.transform.packed),
-      positions: vertices, triangles: indices, categories: labels)
+      Surface(vertices: payload.vertices, faces: payload.faces, pose: anchor.transform.packed),
+      positions: payload.positions, triangles: payload.indices, categories: payload.classes)
   }
 }
