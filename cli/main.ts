@@ -16,6 +16,7 @@ import {
   describeContinuous,
   type Directory,
   imageCaptureNs,
+  imageMovieTime,
   type OpenedContinuous,
   plainName,
   selectSensorTime,
@@ -32,7 +33,7 @@ import {
   type OpenedVideo,
   unavailableFor,
 } from '../core/recording.ts'
-import { heldFactor, requestTime, type Selection, selectTime } from '../core/select.ts'
+import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 
 const usage = [
@@ -76,7 +77,7 @@ const usage = [
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
   '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
-  '          missing_STREAM and missing_image, 4 unsupported_format, mcap_image_unsupported,',
+  '          missing_STREAM, missing_image and missing_video, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
 ].join('\n')
 
@@ -254,9 +255,13 @@ function runDecoder(args: string[]) {
     })
   })
 }
-async function decodeFrame(file: string, out: string, selection: Selection, type: 'mp4' | 'mov') {
-  const ticks = selection.ticks
-  if (!ticks) throw new Refusal('decode_failed', 'This sample has no tick time.', 'invalid')
+async function decodeFrame(
+  file: string,
+  out: string,
+  target: { value: number; scale: number } | null,
+  type: 'mp4' | 'mov',
+) {
+  if (!target) throw new Refusal('decode_failed', 'This sample has no tick time.', 'invalid')
   try {
     await access(decoder())
   } catch {
@@ -270,9 +275,9 @@ async function decodeFrame(file: string, out: string, selection: Selection, type
     '--input',
     resolve(file),
     '--time-value',
-    String(ticks.actual),
+    String(target.value),
     '--time-scale',
-    String(ticks.scale),
+    String(target.scale),
     '--out',
     resolve(out),
     '--type',
@@ -310,7 +315,10 @@ async function decodeFrame(file: string, out: string, selection: Selection, type
     )
   }
   const actual = reply.actual
-  if (!actual || actual.value * ticks.scale !== ticks.actual * actual.scale) {
+  if (
+    !actual ||
+    BigInt(actual.value) * BigInt(target.scale) !== BigInt(target.value) * BigInt(actual.scale)
+  ) {
     await unlink(out).catch(() => undefined)
     throw new Refusal(
       'exact_frame_unavailable',
@@ -671,6 +679,12 @@ async function saveContinuousFrame(
       'This recording has no video images. Read its sensor samples with describe --time and companion.',
       'unavailable',
     )
+  if (image?.unavailable === 'missing_video')
+    throw new Refusal(
+      'missing_video',
+      'This is the sensor log of a .kumoc package. Its image channel indexes video.mp4, which is not in this file. Open the whole NAME.kumoc folder.',
+      'unavailable',
+    )
   if (image?.unavailable === 'mcap_image_unsupported')
     throw new Refusal(
       'mcap_image_unsupported',
@@ -692,7 +706,8 @@ async function saveContinuousFrame(
   const videoFile = opened.continuous.videoFile
   if (!videoFile)
     throw new Refusal('mcap_image_unsupported', 'This recording has no video file.', 'unsupported')
-  const saved = await decodeFrame(join(input, videoFile), out, selection, 'mp4')
+  const movie = imageMovieTime(opened, selection.sample.index)
+  const saved = await decodeFrame(join(input, videoFile), out, movie, 'mp4')
   const t = selection.ticks ? selection.ticks.requested : 0
   const samples = await continuousSamples(opened, selection.sample.index, t)
   print({
@@ -701,6 +716,8 @@ async function saveContinuousFrame(
     format: opened.format,
     ...selection,
     captureNs: String(imageCaptureNs(opened, selection.sample.index)),
+    movieTime: movie && { value: movie.value, scale: movie.scale },
+    captureExact: movie?.exact ?? false,
     image: saved,
     operations: continuousOperations(opened, samples),
   })
@@ -805,7 +822,13 @@ async function saveFrame(
       rotation: 0,
       transformApplied: false,
     }
-  } else saved = await decodeFrame(input, out, selection, opened.format === 'MOV' ? 'mov' : 'mp4')
+  } else
+    saved = await decodeFrame(
+      input,
+      out,
+      selection.ticks && { value: selection.ticks.actual, scale: selection.ticks.scale },
+      opened.format === 'MOV' ? 'mov' : 'mp4',
+    )
   print({
     path: resolve(out),
     recordingId: opened.recordingId,
