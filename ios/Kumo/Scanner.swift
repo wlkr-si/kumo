@@ -133,9 +133,19 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     UIApplication.shared.isIdleTimerDisabled = false
   }
 
-  func start(_ chosen: CaptureMode? = nil, for duration: Int? = nil) {
-    guard phase == .ready, let frame = session.currentFrame, Self.startable(frame)
-    else { return }
+  enum StartResult { case notReady, started, failed }
+
+  @discardableResult
+  func startIfReady(_ chosen: CaptureMode? = nil, for duration: Int? = nil) -> StartResult {
+    guard phase == .ready, let frame = session.currentFrame, Self.startable(frame) else {
+      return .notReady
+    }
+    return start(chosen, for: duration, on: frame) ? .started : .failed
+  }
+
+  @discardableResult
+  func start(_ chosen: CaptureMode?, for duration: Int?, on frame: ARFrame) -> Bool {
+    guard phase == .ready, Self.startable(frame) else { return false }
     let selected = chosen ?? mode
     do {
       let now = ISO8601DateFormatter().string(from: Date())
@@ -189,7 +199,11 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       } else {
         consume(frame)
       }
-    } catch { fail(error.localizedDescription) }
+      return true
+    } catch {
+      fail(error.localizedDescription)
+      return false
+    }
   }
 
   func record() {
@@ -197,9 +211,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     if armed {
       armed = false
       guidance = tracking ? "Tracking" : "Move slowly to start tracking"
-    } else if canStart {
-      start()
-    } else {
+    } else if startIfReady() == .notReady {
       armed = true
       guidance = Self.waiting
     }
@@ -234,8 +246,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       if guidance != message { guidance = message }
     }
     if armed, phase == .ready, Self.startable(frame) {
-      armed = false
-      start()
+      start(nil, for: nil, on: frame)
       return
     }
     guard phase == .recording, let recording, now >= next else { return }

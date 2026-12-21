@@ -152,8 +152,8 @@ struct Instrument: View {
         }.frame(width: 90, height: 90)
           .animation(.easeOut(duration: 0.16), value: scanner.armed)
       }
-      .disabled(!recording && !scanner.tracking)
-      .opacity(recording || scanner.tracking ? 1 : 0.45)
+      .disabled(!recording && !scanner.armed && !scanner.tracking)
+      .opacity(recording || scanner.armed || scanner.tracking ? 1 : 0.45)
       .accessibilityLabel(
         recording ? "Stop and save" : scanner.armed ? "Cancel waiting to record" : "Record"
       )

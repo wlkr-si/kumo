@@ -198,11 +198,11 @@ final class Ledger {
     locked { record(stream, reason, time) }
   }
 
-  func refuse(bytes: Int, time: UInt64, reason: String) {
+  func discard(_ stream: CaptureStream, bytes: Int, time: UInt64, reason: String) {
     locked {
-      unreserve(.image, bytes)
-      record(.image, reason, time)
-      awaitingKey = true
+      unreserve(stream, bytes)
+      record(stream, reason, time)
+      if stream == .image { awaitingKey = true }
     }
   }
 
@@ -311,6 +311,7 @@ final class Engine {
   private var missing: [CaptureStream: Absence] = [:]
   private var checked: UInt64 = 0
   private var spaceLow = false
+  private var videoBlocked = true
 
   init(mode: CaptureMode, writer: CaptureWriter, frames: DispatchQueue, fps: Int, begin: UInt64) {
     self.mode = mode
@@ -542,6 +543,8 @@ final class Engine {
         try work(writer)
         ledger.done(stream, bytes: bytes, size: writer.bytes)
         watchSpace(time)
+      } catch ContinuousFault.invalidSample {
+        ledger.discard(stream, bytes: bytes, time: time, reason: "writer_refused")
       } catch {
         ledger.lose(stream, bytes: bytes)
         fail(error)
@@ -645,18 +648,25 @@ final class Engine {
       return
     }
     let size = CMSampleBufferGetTotalSampleSize(sample)
-    guard ledger.admitVideo(bytes: size, key: Self.isKeyframe(sample), time: time) else { return }
+    let key = Self.isKeyframe(sample)
+    guard ledger.admitVideo(bytes: size, key: key, time: time) else { return }
     output.async { [self] in
       guard !ledger.failed else {
         ledger.lose(.image, bytes: size)
         return
       }
+      if videoBlocked && !key {
+        ledger.discard(.image, bytes: size, time: time, reason: "awaiting_keyframe")
+        return
+      }
       do {
         try writer.video(sample, time: time)
+        videoBlocked = false
         ledger.done(.image, bytes: size, size: writer.bytes)
         watchSpace(time)
       } catch ContinuousFault.invalidSample {
-        ledger.refuse(bytes: size, time: time, reason: "writer_refused")
+        videoBlocked = true
+        ledger.discard(.image, bytes: size, time: time, reason: "writer_refused")
       } catch {
         ledger.lose(.image, bytes: size)
         fail(error)

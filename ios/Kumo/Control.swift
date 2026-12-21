@@ -146,11 +146,12 @@ final class Control {
       return
     }
     switch scanner.phase {
-    case .ready where scanner.canStart:
+    case .ready:
       requestState = .started
-      scanner.start(request.mode, for: request.seconds)
-      if scanner.phase != .recording {
-        reject(scanner.lastError ?? "Could not start the capture.", scanner)
+      switch scanner.startIfReady(request.mode, for: request.seconds) {
+      case .notReady: requestState = .pending
+      case .started: break
+      case .failed: reject(scanner.lastError ?? "Could not start the capture.", scanner)
       }
     case .denied, .restricted, .unavailable, .error:
       reject("Cannot record while the camera phase is \(scanner.phase.rawValue).", scanner)
