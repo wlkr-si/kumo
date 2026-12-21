@@ -5,7 +5,6 @@ import {
   copyFileSync,
   linkSync,
   lstatSync,
-  rmdirSync,
   unlinkSync,
   createWriteStream,
   existsSync,
@@ -262,6 +261,16 @@ function hide(value, placeholder) {
   if (typeof value === 'string' && value.length >= 4 && value !== defaultBundleId) secrets.set(value, placeholder)
 }
 
+function redactValue(value) {
+  if (showIds) return value
+  if (typeof value === 'string') return redact(value)
+  if (Array.isArray(value)) return value.map(redactValue)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, redactValue(inner)]))
+  }
+  return value
+}
+
 function redact(text) {
   if (showIds) return text
   let out = text
@@ -272,7 +281,7 @@ function redact(text) {
 }
 
 function emit(value) {
-  process.stdout.write(redact(JSON.stringify(value, null, 2)) + '\n')
+  process.stdout.write(JSON.stringify(redactValue(value), null, 2) + '\n')
 }
 
 function note(message) {
@@ -864,6 +873,7 @@ function directoryBytes(path) {
 function publishExclusive(partial, target, kind) {
   const refuse = () =>
     new Failure('refused', 'The destination already holds an item with that name.', 'Choose a new --to directory; pull never overwrites.')
+  if (entryExists(target)) throw refuse()
   if (kind === 'file') {
     try {
       linkSync(partial, target)
@@ -875,13 +885,11 @@ function publishExclusive(partial, target, kind) {
     return
   }
   try {
-    mkdirSync(target, { mode: 0o700 })
+    renameSync(partial, target)
   } catch (error) {
-    if (error.code === 'EEXIST') throw refuse()
+    if (['EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) throw refuse()
     throw error
   }
-  for (const entry of readdirSync(partial)) renameSync(join(partial, entry), join(target, entry))
-  rmdirSync(partial)
 }
 
 async function commandPull(options, positional) {
@@ -958,7 +966,12 @@ async function commandPull(options, positional) {
         'partial copy kept at ' + partial,
       )
     }
-    publishExclusive(partial, target, item.kind === 'file' ? 'file' : 'directory')
+    try {
+      publishExclusive(partial, target, item.kind === 'file' ? 'file' : 'directory')
+    } catch (error) {
+      if (!(error instanceof Failure && error.code === 'refused')) keep = true
+      throw error
+    }
     return { ok: true, ...description, verifiedBytes: got.bytes, verifiedFiles: got.files, seconds: formatDuration(Date.now() - started) }
   } finally {
     if (!keep) rmSync(partial, { recursive: true, force: true })
@@ -982,17 +995,20 @@ function frameGaps(times) {
   return { count: gaps.length, largestSeconds: gaps.length ? Math.round(Math.max(...gaps) * 1e6) / 1e6 : 0 }
 }
 
-const pathLike =
-  /(?<![\w.:-])(?:[A-Za-z]:\\[^\s"'`]+|~?(?:\/[^\s/"'`]+)+\/?)|[^\s"'`/\\]+\.(?:kumoc?|mcap|mp4|mov|json)\b/g
+const endReasons = new Set(['complete', 'stopped', 'duration', 'interrupted', 'session_error', 'low_space'])
+const eventKinds = new Set(['start', 'drop', 'gap', 'reset', 'interruption', 'thermal', 'end'])
+const streamIds = new Set(['image', 'pose', 'calibration', 'tracking', 'depth', 'confidence', 'mesh', 'events'])
+const manifestStatuses = new Set(['recording', 'complete'])
+const manifestFormats = new Set(['kumo.continuous.package'])
 
-function safeText(value, limit = 80) {
-  if (value === null || value === undefined) return null
-  const text = String(value).replace(pathLike, '<path>').replace(/\s+/g, ' ').trim()
-  return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+function code(value, known) {
+  if (typeof value !== 'string') return null
+  const normal = value.trim().toLowerCase().replace(/\s+/g, '_')
+  return known.has(normal) ? normal : 'other'
 }
 
-function safeKey(value) {
-  return safeText(value ?? 'unknown', 40) || 'unknown'
+function token(value) {
+  return typeof value === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(value) ? value : 'other'
 }
 
 function readHead(path, length) {
@@ -1101,7 +1117,7 @@ function secondsBetween(from, to) {
 async function mcapFacts(path) {
   const info = await run('mcap', ['--color', 'never', 'info', '--time-format', 'ns', path], { timeout: 300000 })
   if (info.missing) return { available: false, reason: 'mcap_cli_missing' }
-  if (info.code !== 0) return { available: true, indexed: false, reason: safeText(lastLines(info.stderr, 2)) }
+  if (info.code !== 0) return { available: true, indexed: false, reason: 'unreadable' }
   const text = info.stdout
   const field = (name) => new RegExp('^' + name + ':\\s*(.*)$', 'm').exec(text)?.[1]?.trim()
   const scanned = await scanMcap(path)
@@ -1115,7 +1131,7 @@ async function mcapFacts(path) {
     const count = Number(match[3])
     const seen = scanned?.get(topic)
     streams.push({
-      id: safeKey(topic),
+      id: code(topic, streamIds) ?? 'other',
       count,
       startSeconds: seen && origin !== null ? secondsBetween(origin, seen.first) : null,
       endSeconds: seen && origin !== null ? secondsBetween(origin, seen.last) : null,
@@ -1148,12 +1164,12 @@ async function mcapFacts(path) {
     const dropped = new Map()
     let droppedTotal = 0
     for (const event of events) {
-      const kind = safeKey(event.kind)
+      const kind = code(event.kind, eventKinds) ?? 'other'
       byKind.set(kind, (byKind.get(kind) ?? 0) + 1)
       if (event.kind === 'drop') {
         const count = Number.isFinite(Number(event.count)) ? Number(event.count) : 0
         droppedTotal += count
-        const stream = safeKey(event.stream)
+        const stream = code(event.stream, streamIds) ?? 'unknown'
         dropped.set(stream, (dropped.get(stream) ?? 0) + count)
       }
     }
@@ -1165,7 +1181,8 @@ async function mcapFacts(path) {
       droppedByStream: Object.fromEntries(dropped),
       gaps: byKind.get('gap') ?? 0,
       interruptions: byKind.get('interruption') ?? 0,
-      endReason: ended ? (safeText(ended.detail?.reason ?? ended.reason) ?? 'end') : null,
+      endEvent: ended !== undefined,
+      endReason: ended ? (code(ended.detail?.reason ?? ended.reason, endReasons) ?? 'unspecified') : null,
     }
   }
   return result
@@ -1180,21 +1197,20 @@ async function mcapSummary(path) {
     const recover = await run('mcap', ['--color', 'never', 'recover', path, '-o', target], { timeout: 600000 })
     if (![0, 3].includes(recover.code) || !existsSync(target)) return direct
     const facts = await mcapFacts(target)
-    return { ...facts, indexed: false, recovered: true, recoveryNote: safeText(lastLines(recover.stderr, 1)) }
+    return { ...facts, indexed: false, recovered: true }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-}
-
-function mcapStatus(mcap) {
-  if (mcap.indexed) return 'indexed'
-  return mcap.recovered ? 'truncated_recovered' : 'unreadable'
 }
 
 function mcapEndReason(mcap) {
   if (mcap.events?.endReason) return mcap.events.endReason
   if (mcap.recovered || mcap.indexed) return 'no_end_event'
   return 'no_summary'
+}
+
+function sensorsFinalized(mcap) {
+  return mcap?.indexed === true && mcap.events?.endEvent === true
 }
 
 async function videoSummary(path) {
@@ -1223,21 +1239,26 @@ async function videoSummary(path) {
 async function commandSummary(positional) {
   const path = positional[0]
   if (!path) throw new Failure('usage', 'Give the recording path.', 'Usage: ' + commands.summary.usage)
-  if (!entryExists(path)) {
-    throw new Failure('not_found', 'No recording at the given path.', 'Check the path with pull output or files, then rerun summary.')
-  }
+  const missing = new Failure('not_found', 'No recording at the given path.', 'Check the path with pull output or files, then rerun summary.')
   const full = resolve(path)
-  const stat = statSync(full)
+  let stat
+  try {
+    stat = statSync(full, { throwIfNoEntry: false })
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG'].includes(error.code)) throw missing
+    throw error
+  }
+  if (!stat) throw missing
   const sniffed = sniffFormat(full, stat)
   const bytes = stat.isDirectory() ? directoryBytes(full).bytes : stat.size
   const read = await kumoDescribe(full)
   const out = { ok: true, container: stat.isDirectory() ? 'directory' : 'file', bytes }
   if (read.ok) {
     const d = read.json
-    const times = d.frameTimes ?? []
-    const gaps = frameGaps(times)
+    const gaps = frameGaps(d.frameTimes ?? [])
     out.format = d.format === 'KUMO' ? 'KUMO/1' : d.format
     out.reader = { cli: 'read' }
+    out.complete = d.status === 'complete'
     out.status = d.status
     out.endReason = d.status === 'complete' ? 'complete' : d.status
     out.trailingBytes = d.trailingBytes
@@ -1262,15 +1283,24 @@ async function commandSummary(positional) {
     return out
   }
   out.format = sniffed ?? 'unknown'
-  out.reader = { cli: read.exit === 4 ? 'unsupported' : 'cannot_read', code: safeKey(read.code), exit: read.exit, note: 'The repository CLI cannot read this format yet; facts below come from mcap and ffprobe.' }
-  if (sniffed === 'MCAP') {
-    const mcap = await mcapSummary(full)
+  out.reader = { cli: read.exit === 4 ? 'unsupported' : 'cannot_read', code: token(read.code), exit: read.exit }
+  out.issues = []
+  const sensors = (mcap) => {
     out.mcap = mcap
-    out.status = mcapStatus(mcap)
-    out.endReason = mcapEndReason(mcap)
     out.streams = mcap.streams ?? []
     out.drops = mcap.events ? { droppedSamples: mcap.events.droppedSamples, byStream: mcap.events.droppedByStream } : null
     out.gaps = mcap.events ? { count: mcap.events.gaps } : null
+    if (!mcap.indexed) out.issues.push('sensors_not_finalized')
+    if (!mcap.events?.endEvent) out.issues.push('no_end_event')
+  }
+  if (sniffed === 'MCAP') {
+    const mcap = await mcapSummary(full)
+    sensors(mcap)
+    const images = mcap.streams?.find((s) => s.id === 'image')
+    if (!images || images.count === 0) out.issues.push('no_video_samples')
+    out.complete = sensorsFinalized(mcap) && images !== undefined && images.count > 0
+    out.status = out.complete ? 'complete' : 'partial'
+    out.endReason = mcapEndReason(mcap)
   } else if (sniffed === 'KUMOC') {
     const manifest = readManifest(full)
     const parts = {}
@@ -1278,7 +1308,6 @@ async function commandSummary(positional) {
       parts[name] = existsSync(join(full, name)) ? statSync(join(full, name)).size : null
     }
     out.parts = parts
-    out.issues = []
     if (!manifest.present) {
       out.issues.push('missing_manifest')
       out.manifest = { present: false }
@@ -1290,28 +1319,31 @@ async function commandSummary(positional) {
       out.manifest = {
         present: true,
         readable: true,
-        status: safeText(value.status),
-        endReason: safeText(value.endReason ?? value.reason),
-        format: safeText(value.format),
-        version: safeText(value.version),
+        status: code(value.status, manifestStatuses),
+        endReason: code(value.endReason ?? value.reason, endReasons),
+        format: code(value.format, manifestFormats),
+        version: Number.isInteger(value.version) ? value.version : null,
       }
     }
-    out.complete = manifest.present && manifest.readable
-    if (existsSync(join(full, 'video.mp4'))) out.video = await videoSummary(join(full, 'video.mp4'))
-    if (existsSync(join(full, 'sensors.mcap'))) {
+    let videoUsable = false
+    if (parts['video.mp4'] === null) out.issues.push('missing_video')
+    else {
+      out.video = await videoSummary(join(full, 'video.mp4'))
+      videoUsable = out.video.readable === true && out.video.packets > 0
+      if (!out.video.readable) out.issues.push('video_unreadable')
+      else if (!(out.video.packets > 0)) out.issues.push('no_video_samples')
+    }
+    let sensorsDone = false
+    if (parts['sensors.mcap'] === null) out.issues.push('missing_sensors')
+    else {
       const mcap = await mcapSummary(join(full, 'sensors.mcap'))
-      out.mcap = mcap
-      out.streams = mcap.streams ?? []
-      out.drops = mcap.events ? { droppedSamples: mcap.events.droppedSamples, byStream: mcap.events.droppedByStream } : null
-      out.gaps = mcap.events ? { count: mcap.events.gaps } : null
+      sensors(mcap)
+      sensorsDone = sensorsFinalized(mcap)
     }
-    if (!out.complete) {
-      out.status = 'incomplete_package'
-      out.endReason = out.mcap ? mcapEndReason(out.mcap) : 'no_manifest'
-    } else {
-      out.status = out.manifest.status ?? (out.mcap ? mcapStatus(out.mcap) : 'no_sensors')
-      out.endReason = out.mcap ? mcapEndReason(out.mcap) : (out.manifest.endReason ?? 'no_sensors')
-    }
+    out.complete = videoUsable && sensorsDone
+    out.status = out.complete ? 'complete' : 'partial'
+    out.endReason = out.mcap ? mcapEndReason(out.mcap) : 'no_sensors'
+    if (out.manifest.status === 'complete' && !out.complete) out.issues.push('manifest_status_unproven')
   }
   return out
 }
@@ -1463,12 +1495,13 @@ async function main() {
     const failure = error instanceof Failure ? error : null
     const code = failure ? failure.code : 'unexpected'
     const exit = failure ? exits[code] : 1
-    const message = failure ? failure.message : String(error?.message ?? error)
-    const body = { ok: false, error: { code, exit, message, action: failure?.action ?? null } }
+    const message = failure ? failure.message : 'Unexpected failure (' + (error?.code ?? error?.name ?? 'error') + ').'
+    const body = { ok: false, error: { code, exit, message, action: failure ? (failure.action ?? null) : 'Rerun the command; if it repeats, report the command and this code.' } }
+    if (!failure && process.env.KUMO_DEVICE_DEBUG) process.stderr.write(String(error?.stack ?? error) + '\n')
     if (failure?.detail) body.error.detail = failure.detail
     emit(body)
     note('error (' + code + '): ' + message)
-    if (failure?.action) note('fix: ' + failure.action)
+    note('fix: ' + body.error.action)
     process.exitCode = exit
   }
 }
