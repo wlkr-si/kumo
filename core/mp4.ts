@@ -16,13 +16,14 @@ export const Mp4ErrorCodes = {
   SAMPLE_OUT_OF_RANGE: 'SAMPLE_OUT_OF_RANGE',
   VALUE_OVERFLOW: 'VALUE_OVERFLOW',
   SIZE_LIMIT_EXCEEDED: 'SIZE_LIMIT_EXCEEDED',
+  UNSUPPORTED_EDIT_LIST: 'UNSUPPORTED_EDIT_LIST',
   NO_VIDEO_TRACK: 'NO_VIDEO_TRACK',
   NO_SYNC_SAMPLE: 'NO_SYNC_SAMPLE',
   SAMPLE_NOT_FOUND: 'SAMPLE_NOT_FOUND',
 } as const
 
 export type Mp4ErrorCode = (typeof Mp4ErrorCodes)[keyof typeof Mp4ErrorCodes]
-export type Mp4ErrorCategory = 'missing' | 'invalid' | 'limit'
+export type Mp4ErrorCategory = 'missing' | 'invalid' | 'limit' | 'unsupported'
 export type MovieFormat = 'mp4' | 'mov'
 export type RotationDegrees = 0 | 90 | 180 | 270
 
@@ -38,17 +39,37 @@ export type EditEntry = {
   mediaRate: number
 }
 
+export type SampleDescription = {
+  index: number
+  codec: string
+  width: number | null
+  height: number | null
+  avcC: Uint8Array | null
+  hvcC: Uint8Array | null
+}
+
 export type VideoSample = {
   index: number
+  descriptionIndex: number
+  presented: boolean
   decodeTime: number
-  presentationTime: number
+  presentationTime: number | null
   decodeSeconds: number
-  presentationSeconds: number
+  presentationSeconds: number | null
   duration: number
   durationSeconds: number
+  mediaDecodeTime: number
+  mediaPresentationTime: number
+  mediaDuration: number
   sync: boolean
   offset: number
   size: number
+}
+
+export type PresentedVideoSample = VideoSample & {
+  presented: true
+  presentationTime: number
+  presentationSeconds: number
 }
 
 export type Track = {
@@ -59,13 +80,15 @@ export type Track = {
   height: number
   avcC: Uint8Array | null
   hvcC: Uint8Array | null
+  descriptions: SampleDescription[]
+  mixedDescriptions: boolean
   timescale: number
   mediaDuration: number | null
   mediaDurationSeconds: number | null
   movieDuration: number | null
   movieDurationSeconds: number | null
-  editOffset: number
-  editOffsetSeconds: number
+  editOffset: number | null
+  editOffsetSeconds: number | null
   edits: EditEntry[]
   rotation: RotationDegrees | null
   hasSyncTable: boolean
@@ -94,6 +117,9 @@ export type DecodeRange = {
   targetIndex: number
   presentationIndex: number
   target: VideoSample
+  descriptionIndex: number
+  description: SampleDescription
+  mixedDescriptions: boolean
   samples: VideoSample[]
 }
 
@@ -124,6 +150,7 @@ type SttsEntry = { count: number; delta: number }
 type CttsEntry = { count: number; offset: number }
 type StscEntry = { firstChunk: number; samplesPerChunk: number; descriptionIndex: number }
 type StszTable = { defaultSize: number; sampleCount: number; sizes: Uint32Array | null }
+type EditSegment = { movieStart: number; mediaStart: number; mediaEnd: number }
 
 const MAX_TOP_BOXES = 10_000
 const MAX_CHILD_BOXES = 10_000
@@ -133,6 +160,7 @@ const MAX_TABLE_BOX = 32 * 1024 * 1024
 const MAX_SAMPLES = 2_000_000
 const MAX_TABLE_ENTRIES = 2_000_000
 const MAX_EDITS = 10_000
+const MAX_SAMPLE_DESCRIPTIONS = 1024
 const FIXED_16_16 = 65536
 const FIXED_2_30 = 1073741824
 const MATRIX_EPSILON = 1e-4
@@ -218,6 +246,18 @@ function toSafeInt(value: bigint, label: string, offset?: number): number {
     )
   }
   return Number(value)
+}
+
+function scaleMovieTicks(
+  movieTicks: bigint,
+  movieTimescale: number,
+  mediaTimescale: number,
+  label: string,
+  offset: number,
+): number {
+  const den = BigInt(movieTimescale)
+  const num = movieTicks * BigInt(mediaTimescale)
+  return toSafeInt((num + den / 2n) / den, label, offset)
 }
 
 async function readExact(
@@ -525,26 +565,76 @@ function parseElst(bytes: Uint8Array, offset: number): EditEntry[] {
   return entries
 }
 
-function computeEditOffset(
+function buildEditSegments(
   edits: EditEntry[],
   movieTimescale: number,
   mediaTimescale: number,
   offset: number,
-): number {
-  let emptyMovieTicks = 0n
+  strict: boolean,
+): { segments: EditSegment[]; editOffset: number | null } {
+  if (edits.length === 0) {
+    return { segments: [], editOffset: 0 }
+  }
+  const segments: EditSegment[] = []
+  let moviePosTicks = 0n
+  let sawOpenEnded = false
   for (const edit of edits) {
+    if (sawOpenEnded) {
+      if (strict) {
+        throw new Mp4Error(
+          Mp4ErrorCodes.UNSUPPORTED_EDIT_LIST,
+          'unsupported',
+          'Edit list has entries after an open-ended segment.',
+          offset,
+        )
+      }
+      return { segments: [], editOffset: null }
+    }
     if (edit.mediaTime === -1) {
-      emptyMovieTicks += BigInt(edit.segmentDuration)
+      moviePosTicks += BigInt(edit.segmentDuration)
       continue
     }
-    if (edit.mediaRate > 0) {
-      const den = BigInt(movieTimescale)
-      const num = emptyMovieTicks * BigInt(mediaTimescale)
-      const emptyMediaTicks = toSafeInt((num + den / 2n) / den, 'edit list delay', offset)
-      return emptyMediaTicks - edit.mediaTime
+    if (edit.mediaRate !== 1) {
+      if (strict) {
+        throw new Mp4Error(
+          Mp4ErrorCodes.UNSUPPORTED_EDIT_LIST,
+          'unsupported',
+          `Edit list uses unsupported playback rate ${edit.mediaRate}.`,
+          offset,
+        )
+      }
+      return { segments: [], editOffset: null }
     }
+    const movieStart = scaleMovieTicks(
+      moviePosTicks,
+      movieTimescale,
+      mediaTimescale,
+      'edit list movie start',
+      offset,
+    )
+    if (edit.segmentDuration === 0) {
+      segments.push({ movieStart, mediaStart: edit.mediaTime, mediaEnd: Number.POSITIVE_INFINITY })
+      sawOpenEnded = true
+      continue
+    }
+    const nextMovieTicks = moviePosTicks + BigInt(edit.segmentDuration)
+    const movieEnd = scaleMovieTicks(
+      nextMovieTicks,
+      movieTimescale,
+      mediaTimescale,
+      'edit list movie end',
+      offset,
+    )
+    const segDuration = movieEnd - movieStart
+    segments.push({ movieStart, mediaStart: edit.mediaTime, mediaEnd: edit.mediaTime + segDuration })
+    moviePosTicks = nextMovieTicks
   }
-  return 0
+  if (segments.length === 0) {
+    return { segments: [], editOffset: null }
+  }
+  const firstOffset = segments[0].movieStart - segments[0].mediaStart
+  const uniform = segments.every((s) => s.movieStart - s.mediaStart === firstOffset)
+  return { segments, editOffset: uniform ? firstOffset : null }
 }
 
 function parseMdhd(bytes: Uint8Array, offset: number): { timescale: number; duration: number | null } {
@@ -588,104 +678,138 @@ function parseHdlr(bytes: Uint8Array, offset: number): string {
   return readFourcc(bytes, 8)
 }
 
-function parseStsd(bytes: Uint8Array, handler: string, offset: number) {
+function parseStsd(bytes: Uint8Array, handler: string, offset: number): SampleDescription[] {
   if (bytes.length < 8) {
     throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', 'Truncated stsd box.', offset)
   }
   const dv = view(bytes)
   const entryCount = dv.getUint32(4, false)
-  if (entryCount === 0) {
-    return { codec: null, width: null, height: null, avcC: null, hvcC: null }
+  if (entryCount > MAX_SAMPLE_DESCRIPTIONS) {
+    throw new Mp4Error(
+      Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED,
+      'limit',
+      'Too many stsd sample descriptions.',
+      offset,
+    )
   }
-  if (bytes.length < 16) {
-    throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', 'Truncated stsd sample entry.', offset)
-  }
-  const entrySize = dv.getUint32(8, false)
-  if (entrySize < 8 || 8 + entrySize > bytes.length) {
-    throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', 'Invalid stsd sample entry size.', offset)
-  }
-  const codec = readFourcc(bytes, 12)
-  let width: number | null = null
-  let height: number | null = null
-  let avcC: Uint8Array | null = null
-  let hvcC: Uint8Array | null = null
-  if (handler === 'vide' && entrySize >= 86) {
-    const entryStart = 16
-    const entryEnd = 8 + entrySize
-    width = dv.getUint16(entryStart + 24, false)
-    height = dv.getUint16(entryStart + 26, false)
-    let pos = entryStart + 78
-    let childCount = 0
-    while (pos < entryEnd) {
-      if (entryEnd - pos === 4 && dv.getUint32(pos, false) === 0) break
-      if (pos + 8 > entryEnd) {
-        throw new Mp4Error(
-          Mp4ErrorCodes.INVALID_BOX,
-          'invalid',
-          'Truncated box inside visual sample entry.',
-          offset,
-        )
+  const descriptions: SampleDescription[] = []
+  let pos = 8
+  for (let i = 0; i < entryCount; i++) {
+    if (pos + 8 > bytes.length) {
+      throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', 'Truncated stsd sample entry.', offset)
+    }
+    const entrySize32 = dv.getUint32(pos, false)
+    const codec = readFourcc(bytes, pos + 4)
+    let entryHeader = 8
+    let entrySize: number
+    if (entrySize32 === 1) {
+      if (pos + 16 > bytes.length) {
+        throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', 'Truncated 64-bit stsd entry.', offset)
       }
-      if (++childCount > MAX_CHILD_BOXES) {
-        throw new Mp4Error(
-          Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED,
-          'limit',
-          'Too many sample entry child boxes.',
-          offset,
-        )
+      entrySize = toSafeUint(dv.getBigUint64(pos + 8, false), 'stsd entry size', offset)
+      if (entrySize < 16) {
+        throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX_SIZE, 'invalid', 'Invalid stsd entry size.', offset)
       }
-      const childSize32 = dv.getUint32(pos, false)
-      const childType = readFourcc(bytes, pos + 4)
-      let childHeader = 8
-      let childSize: number
-      if (childSize32 === 1) {
-        if (pos + 16 > entryEnd) {
+      entryHeader = 16
+    } else if (entrySize32 === 0) {
+      entrySize = bytes.length - pos
+    } else if (entrySize32 < 8) {
+      throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX_SIZE, 'invalid', 'Invalid stsd sample entry size.', offset)
+    } else {
+      entrySize = entrySize32
+    }
+    const entryEnd = pos + entrySize
+    if (entryEnd > bytes.length) {
+      throw new Mp4Error(
+        Mp4ErrorCodes.INVALID_BOX,
+        'invalid',
+        'stsd sample entry overruns box length.',
+        offset,
+      )
+    }
+    let width: number | null = null
+    let height: number | null = null
+    let avcC: Uint8Array | null = null
+    let hvcC: Uint8Array | null = null
+    const entryStart = pos + entryHeader
+    if (handler === 'vide' && entryEnd - entryStart >= 78) {
+      width = dv.getUint16(entryStart + 24, false)
+      height = dv.getUint16(entryStart + 26, false)
+      let childPos = entryStart + 78
+      let childCount = 0
+      while (childPos < entryEnd) {
+        if (entryEnd - childPos === 4 && dv.getUint32(childPos, false) === 0) break
+        if (childPos + 8 > entryEnd) {
           throw new Mp4Error(
             Mp4ErrorCodes.INVALID_BOX,
             'invalid',
-            'Truncated 64-bit box in sample entry.',
+            'Truncated box inside visual sample entry.',
             offset,
           )
         }
-        childSize = toSafeUint(dv.getBigUint64(pos + 8, false), 'sample entry child size', offset)
-        if (childSize < 16) {
+        if (++childCount > MAX_CHILD_BOXES) {
+          throw new Mp4Error(
+            Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED,
+            'limit',
+            'Too many sample entry child boxes.',
+            offset,
+          )
+        }
+        const childSize32 = dv.getUint32(childPos, false)
+        const childType = readFourcc(bytes, childPos + 4)
+        let childHeader = 8
+        let childSize: number
+        if (childSize32 === 1) {
+          if (childPos + 16 > entryEnd) {
+            throw new Mp4Error(
+              Mp4ErrorCodes.INVALID_BOX,
+              'invalid',
+              'Truncated 64-bit box in sample entry.',
+              offset,
+            )
+          }
+          childSize = toSafeUint(dv.getBigUint64(childPos + 8, false), 'sample entry child size', offset)
+          if (childSize < 16) {
+            throw new Mp4Error(
+              Mp4ErrorCodes.INVALID_BOX_SIZE,
+              'invalid',
+              'Invalid sample entry child size.',
+              offset,
+            )
+          }
+          childHeader = 16
+        } else if (childSize32 === 0) {
+          childSize = entryEnd - childPos
+        } else if (childSize32 < 8) {
           throw new Mp4Error(
             Mp4ErrorCodes.INVALID_BOX_SIZE,
             'invalid',
             'Invalid sample entry child size.',
             offset,
           )
+        } else {
+          childSize = childSize32
         }
-        childHeader = 16
-      } else if (childSize32 === 0) {
-        childSize = entryEnd - pos
-      } else if (childSize32 < 8) {
-        throw new Mp4Error(
-          Mp4ErrorCodes.INVALID_BOX_SIZE,
-          'invalid',
-          'Invalid sample entry child size.',
-          offset,
-        )
-      } else {
-        childSize = childSize32
+        if (childPos + childSize > entryEnd) {
+          throw new Mp4Error(
+            Mp4ErrorCodes.BOX_OVERRUN,
+            'invalid',
+            `Box "${childType}" overruns sample entry.`,
+            offset,
+          )
+        }
+        if (childType === 'avcC' && !avcC) {
+          avcC = bytes.slice(childPos + childHeader, childPos + childSize)
+        } else if (childType === 'hvcC' && !hvcC) {
+          hvcC = bytes.slice(childPos + childHeader, childPos + childSize)
+        }
+        childPos += childSize
       }
-      if (pos + childSize > entryEnd) {
-        throw new Mp4Error(
-          Mp4ErrorCodes.BOX_OVERRUN,
-          'invalid',
-          `Box "${childType}" overruns sample entry.`,
-          offset,
-        )
-      }
-      if (childType === 'avcC' && !avcC) {
-        avcC = bytes.slice(pos + childHeader, pos + childSize)
-      } else if (childType === 'hvcC' && !hvcC) {
-        hvcC = bytes.slice(pos + childHeader, pos + childSize)
-      }
-      pos += childSize
     }
+    descriptions.push({ index: i + 1, codec, width, height, avcC, hvcC })
+    pos = entryEnd
   }
-  return { codec, width, height, avcC, hvcC }
+  return descriptions
 }
 
 function parseStts(bytes: Uint8Array, offset: number): { entries: SttsEntry[]; totalSamples: number } {
@@ -903,7 +1027,9 @@ function parseStss(bytes: Uint8Array, sampleCount: number, offset: number): Uint
 function buildVideoSamples(
   sourceSize: number,
   timescale: number,
-  editOffset: number,
+  hasEditList: boolean,
+  editSegments: EditSegment[],
+  descriptionCount: number,
   stts: { entries: SttsEntry[]; totalSamples: number },
   ctts: { entries: CttsEntry[]; totalSamples: number } | null,
   stsc: StscEntry[],
@@ -911,7 +1037,7 @@ function buildVideoSamples(
   chunkOffsets: number[],
   syncMask: Uint8Array | null,
   stblOffset: number,
-): VideoSample[] {
+): { samples: VideoSample[]; usedDescriptionIndices: number[] } {
   const sampleCount = stsz.sampleCount
   if (stts.totalSamples !== sampleCount) {
     throw new Mp4Error(
@@ -929,7 +1055,7 @@ function buildVideoSamples(
       stblOffset,
     )
   }
-  if (sampleCount === 0) return []
+  if (sampleCount === 0) return { samples: [], usedDescriptionIndices: [] }
   if (chunkOffsets.length === 0 || stsc.length === 0) {
     throw new Mp4Error(
       Mp4ErrorCodes.INCONSISTENT_TABLE_COUNTS,
@@ -967,6 +1093,8 @@ function buildVideoSamples(
 
   const sampleOffsets = new Array<number>(sampleCount)
   const sampleSizes = new Array<number>(sampleCount)
+  const sampleDescriptions = new Uint32Array(sampleCount)
+  const usedDescriptionSet = new Set<number>()
   let sampleIndex = 0
   let stscIdx = 0
   for (let chunkIndex = 0; chunkIndex < chunkOffsets.length; chunkIndex++) {
@@ -975,6 +1103,7 @@ function buildVideoSamples(
       stscIdx++
     }
     const perChunk = stsc[stscIdx].samplesPerChunk
+    const descIndex = stsc[stscIdx].descriptionIndex
     if (perChunk === 0) {
       throw new Mp4Error(
         Mp4ErrorCodes.INVALID_BOX,
@@ -983,6 +1112,15 @@ function buildVideoSamples(
         stblOffset,
       )
     }
+    if (descIndex < 1 || descIndex > descriptionCount) {
+      throw new Mp4Error(
+        Mp4ErrorCodes.INVALID_BOX,
+        'invalid',
+        `stsc references sample description ${descIndex}, but stsd defines ${descriptionCount}.`,
+        stblOffset,
+      )
+    }
+    usedDescriptionSet.add(descIndex)
     let cursor = chunkOffsets[chunkIndex]
     for (let k = 0; k < perChunk; k++) {
       if (sampleIndex >= sampleCount) {
@@ -1004,6 +1142,7 @@ function buildVideoSamples(
       }
       sampleOffsets[sampleIndex] = cursor
       sampleSizes[sampleIndex] = size
+      sampleDescriptions[sampleIndex] = descIndex
       cursor += size
       sampleIndex++
     }
@@ -1026,7 +1165,9 @@ function buildVideoSamples(
     dtsShift = minCtts
   }
 
-  const samples: VideoSample[] = new Array(sampleCount)
+  const rawDtsArr = new Array<number>(sampleCount)
+  const mediaPtsArr = new Array<number>(sampleCount)
+  const mediaDurArr = new Array<number>(sampleCount)
   let sttsIdx = 0
   let sttsRem = stts.entries[0]?.count ?? 0
   let cttsIdx = 0
@@ -1037,7 +1178,7 @@ function buildVideoSamples(
       sttsIdx++
       sttsRem = stts.entries[sttsIdx].count
     }
-    const duration = stts.entries[sttsIdx].delta
+    const delta = stts.entries[sttsIdx].delta
     sttsRem--
 
     let cttsOffset = 0
@@ -1050,23 +1191,93 @@ function buildVideoSamples(
       cttsRem--
     }
 
-    const decodeTime = rawDts + editOffset + dtsShift
-    const presentationTime = rawDts + cttsOffset + editOffset
+    rawDtsArr[i] = rawDts
+    mediaPtsArr[i] = rawDts + cttsOffset
+    mediaDurArr[i] = delta
+    rawDts += delta
+  }
+
+  const mediaVisEnd = new Array<number>(sampleCount)
+  const order = Array.from({ length: sampleCount }, (_, i) => i).sort(
+    (a, b) => mediaPtsArr[a] - mediaPtsArr[b] || a - b,
+  )
+  for (let p = 0; p < sampleCount; p++) {
+    const idx = order[p]
+    if (p + 1 < sampleCount) {
+      const nextPts = mediaPtsArr[order[p + 1]]
+      mediaVisEnd[idx] = nextPts > mediaPtsArr[idx] ? nextPts : mediaPtsArr[idx] + mediaDurArr[idx]
+    } else {
+      mediaVisEnd[idx] = mediaPtsArr[idx] + mediaDurArr[idx]
+    }
+  }
+
+  const samples: VideoSample[] = new Array(sampleCount)
+  for (let i = 0; i < sampleCount; i++) {
+    const mediaDecodeTime = rawDtsArr[i] + dtsShift
+    const mediaPresentationTime = mediaPtsArr[i]
+    const mediaDuration = mediaDurArr[i]
+    const visEnd = mediaVisEnd[i]
+
+    let presented = false
+    let decodeTime = mediaDecodeTime
+    let presentationTime: number | null = null
+    let duration = mediaDuration
+
+    if (!hasEditList) {
+      presented = true
+      presentationTime = mediaPresentationTime
+    } else if (editSegments.length > 0) {
+      let matched: EditSegment | null = null
+      for (const seg of editSegments) {
+        if (mediaPresentationTime < seg.mediaEnd && visEnd > seg.mediaStart) {
+          if (matched !== null) {
+            throw new Mp4Error(
+              Mp4ErrorCodes.UNSUPPORTED_EDIT_LIST,
+              'unsupported',
+              `Edit list maps sample ${i} to multiple movie timeline intervals.`,
+              stblOffset,
+            )
+          }
+          matched = seg
+        }
+      }
+      if (matched !== null) {
+        presented = true
+        const segOffset = matched.movieStart - matched.mediaStart
+        const clippedStart = Math.max(mediaPresentationTime, matched.mediaStart)
+        const clippedEnd = Math.min(visEnd, matched.mediaEnd)
+        const clipped = clippedStart > mediaPresentationTime || clippedEnd < visEnd
+        presentationTime = clippedStart + segOffset
+        duration = clipped ? clippedEnd - clippedStart : mediaDuration
+        decodeTime = mediaDecodeTime + segOffset
+      } else {
+        const refSeg =
+          editSegments.find((s) => s.mediaStart >= visEnd) ?? editSegments[editSegments.length - 1]
+        const segOffset = refSeg.movieStart - refSeg.mediaStart
+        decodeTime = mediaDecodeTime + segOffset
+      }
+    }
+
     samples[i] = {
       index: i,
+      descriptionIndex: sampleDescriptions[i],
+      presented,
       decodeTime,
       presentationTime,
       decodeSeconds: decodeTime / timescale,
-      presentationSeconds: presentationTime / timescale,
+      presentationSeconds: presentationTime === null ? null : presentationTime / timescale,
       duration,
       durationSeconds: duration / timescale,
+      mediaDecodeTime,
+      mediaPresentationTime,
+      mediaDuration,
       sync: syncMask ? syncMask[i] === 1 : true,
       offset: sampleOffsets[i],
       size: sampleSizes[i],
     }
-    rawDts += duration
   }
-  return samples
+
+  return { samples, usedDescriptionIndices: Array.from(usedDescriptionSet) }
 }
 
 async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: number): Promise<Track> {
@@ -1086,10 +1297,12 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
   const tkhd = parseTkhd(await readBoxData(source, tkhdBox, MAX_SMALL_BOX), tkhdBox.offset)
 
   let edits: EditEntry[] = []
+  let elstOffset = trakBox.offset
   if (edtsBox) {
     const edtsChildren = await listChildBoxes(source, edtsBox.dataOffset, edtsBox.end)
     const elstBox = edtsChildren.find((b) => b.type === 'elst')
     if (elstBox) {
+      elstOffset = elstBox.offset
       edits = parseElst(await readBoxData(source, elstBox, MAX_SMALL_BOX), elstBox.offset)
     }
   }
@@ -1109,7 +1322,13 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
 
   const mdhd = parseMdhd(await readBoxData(source, mdhdBox, MAX_SMALL_BOX), mdhdBox.offset)
   const handler = parseHdlr(await readBoxData(source, hdlrBox, MAX_SMALL_BOX), hdlrBox.offset)
-  const editOffset = computeEditOffset(edits, movieTimescale, mdhd.timescale, trakBox.offset)
+  const { segments: editSegments, editOffset } = buildEditSegments(
+    edits,
+    movieTimescale,
+    mdhd.timescale,
+    elstOffset,
+    handler === 'vide',
+  )
 
   const minfChildren = await listChildBoxes(source, minfBox.dataOffset, minfBox.end)
   const stblBox = minfChildren.find((b) => b.type === 'stbl')
@@ -1124,16 +1343,15 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
 
   const stblChildren = await listChildBoxes(source, stblBox.dataOffset, stblBox.end)
   const stsdBox = stblChildren.find((b) => b.type === 'stsd')
-  const stsd = stsdBox
+  const descriptions = stsdBox
     ? parseStsd(await readBoxData(source, stsdBox, MAX_SMALL_BOX), handler, stsdBox.offset)
-    : { codec: null, width: null, height: null, avcC: null, hvcC: null }
-
-  const width = stsd.width ?? Math.round(tkhd.width)
-  const height = stsd.height ?? Math.round(tkhd.height)
+    : []
 
   let samples: VideoSample[] | null = null
   let hasSyncTable = false
   let hasCompositionOffsets = false
+  let mixedDescriptions = false
+  let primaryDescription: SampleDescription | null = descriptions[0] ?? null
 
   if (handler === 'vide') {
     const sttsBox = stblChildren.find((b) => b.type === 'stts')
@@ -1191,10 +1409,12 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
 
     hasSyncTable = stssBox !== undefined
     hasCompositionOffsets = cttsBox !== undefined
-    samples = buildVideoSamples(
+    const built = buildVideoSamples(
       source.size,
       mdhd.timescale,
-      editOffset,
+      edits.length > 0,
+      editSegments,
+      descriptions.length,
       stts,
       ctts,
       stsc,
@@ -1203,23 +1423,33 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
       syncMask,
       stblBox.offset,
     )
+    samples = built.samples
+    mixedDescriptions = built.usedDescriptionIndices.length > 1
+    if (built.usedDescriptionIndices.length >= 1) {
+      primaryDescription = descriptions[built.usedDescriptionIndices[0] - 1] ?? primaryDescription
+    }
   }
+
+  const width = primaryDescription?.width || Math.round(tkhd.width)
+  const height = primaryDescription?.height || Math.round(tkhd.height)
 
   return {
     id: tkhd.id,
     handler,
-    codec: stsd.codec,
+    codec: primaryDescription?.codec ?? null,
     width,
     height,
-    avcC: stsd.avcC,
-    hvcC: stsd.hvcC,
+    avcC: primaryDescription?.avcC ?? null,
+    hvcC: primaryDescription?.hvcC ?? null,
+    descriptions,
+    mixedDescriptions,
     timescale: mdhd.timescale,
     mediaDuration: mdhd.duration,
     mediaDurationSeconds: mdhd.duration === null ? null : mdhd.duration / mdhd.timescale,
     movieDuration: tkhd.duration,
     movieDurationSeconds: tkhd.duration === null ? null : tkhd.duration / movieTimescale,
     editOffset,
-    editOffsetSeconds: editOffset / mdhd.timescale,
+    editOffsetSeconds: editOffset === null ? null : editOffset / mdhd.timescale,
     edits,
     rotation: tkhd.rotation,
     hasSyncTable,
@@ -1318,8 +1548,23 @@ export function requireVideoTrack(movie: Movie, index = 0): VideoTrack {
   return track
 }
 
-export function presentationOrder(track: VideoTrack): VideoSample[] {
-  return [...track.samples].sort((a, b) => a.presentationTime - b.presentationTime || a.index - b.index)
+export function sampleDescription(track: Track, sampleOrIndex: VideoSample | number): SampleDescription {
+  const descIndex = typeof sampleOrIndex === 'number' ? sampleOrIndex : sampleOrIndex.descriptionIndex
+  const desc = track.descriptions[descIndex - 1]
+  if (!Number.isInteger(descIndex) || !desc) {
+    throw new Mp4Error(
+      Mp4ErrorCodes.INVALID_BOX,
+      'invalid',
+      `Sample description ${descIndex} does not exist in track ${track.id}.`,
+    )
+  }
+  return desc
+}
+
+export function presentationOrder(track: VideoTrack): PresentedVideoSample[] {
+  return track.samples
+    .filter((s): s is PresentedVideoSample => s.presented && s.presentationTime !== null)
+    .sort((a, b) => a.presentationTime - b.presentationTime || a.index - b.index)
 }
 
 export function decodeRange(
@@ -1340,7 +1585,12 @@ export function decodeRange(
   }
   const target = presentationSamples[presentationIndex]
   const targetIndex = target.index
-  if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= track.samples.length) {
+  if (
+    !Number.isInteger(targetIndex) ||
+    targetIndex < 0 ||
+    targetIndex >= track.samples.length ||
+    track.samples[targetIndex].index !== targetIndex
+  ) {
     throw new Mp4Error(
       Mp4ErrorCodes.SAMPLE_NOT_FOUND,
       'invalid',
@@ -1349,7 +1599,8 @@ export function decodeRange(
   }
   let syncIndex = -1
   for (let i = targetIndex; i >= 0; i--) {
-    if (track.samples[i].sync) {
+    const candidate = track.samples[i]
+    if (candidate.sync && candidate.mediaPresentationTime <= target.mediaPresentationTime) {
       syncIndex = i
       break
     }
@@ -1358,14 +1609,20 @@ export function decodeRange(
     throw new Mp4Error(
       Mp4ErrorCodes.NO_SYNC_SAMPLE,
       'missing',
-      `No sync sample found at or before decode index ${targetIndex}.`,
+      `No decodable sync sample found at or before decode index ${targetIndex}.`,
     )
   }
+  const samples = track.samples.slice(syncIndex, targetIndex + 1)
+  const description = sampleDescription(track, target)
+  const mixedDescriptions = samples.some((s) => s.descriptionIndex !== target.descriptionIndex)
   return {
     syncIndex,
     targetIndex,
     presentationIndex,
     target,
-    samples: track.samples.slice(syncIndex, targetIndex + 1),
+    descriptionIndex: target.descriptionIndex,
+    description,
+    mixedDescriptions,
+    samples,
   }
 }
