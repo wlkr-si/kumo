@@ -91,6 +91,75 @@ struct LedgerState {
   }
 }
 
+struct StreamTiming {
+  var calls = 0
+  var totalNs: UInt64 = 0
+  var maxNs: UInt64 = 0
+}
+
+struct WriterMetrics {
+  static let buckets = 10_001
+  var timing: [CaptureStream: StreamTiming] = [:]
+  var highItems = 0
+  var highBytes = 0
+  var latency = [Int](repeating: 0, count: WriterMetrics.buckets)
+  var latencyCount = 0
+  var latencyMaxNs: UInt64 = 0
+  var forcedKeyframes = 0
+  var targetBitrate = 0
+  var encodedFrames = 0
+  var encodedBytes = 0
+  var encodedFirst: UInt64?
+  var encodedLast: UInt64?
+
+  var latencyMedianMs: Int? {
+    guard latencyCount > 0 else { return nil }
+    let target = (latencyCount + 1) / 2
+    var seen = 0
+    for (bucket, count) in latency.enumerated() {
+      seen += count
+      if seen >= target { return bucket }
+    }
+    return Self.buckets - 1
+  }
+
+  var encodedBitrate: Int? {
+    guard encodedFrames > 1, let first = encodedFirst, let last = encodedLast, last > first
+    else { return nil }
+    let seconds =
+      Double(last - first) / 1_000_000_000 * Double(encodedFrames)
+      / Double(encodedFrames - 1)
+    return Int(Double(encodedBytes * 8) / seconds)
+  }
+
+  var report: [String: Any] {
+    let streams = Dictionary(
+      uniqueKeysWithValues: CaptureStream.allCases.map { stream -> (String, Any) in
+        let value = timing[stream] ?? StreamTiming()
+        return (
+          stream.rawValue,
+          [
+            "calls": value.calls, "totalMs": Double(value.totalNs) / 1_000_000,
+            "maxMs": Double(value.maxNs) / 1_000_000,
+          ] as [String: Any]
+        )
+      })
+    return [
+      "writer": streams,
+      "queue": ["highItems": highItems, "highBytes": highBytes],
+      "imageLatency": [
+        "samples": latencyCount, "medianMs": latencyMedianMs ?? NSNull(),
+        "maxMs": Double(latencyMaxNs) / 1_000_000, "resolutionMs": 1,
+      ] as [String: Any],
+      "encoder": [
+        "targetBitrate": targetBitrate, "averageBitrate": encodedBitrate ?? NSNull(),
+        "encodedFrames": encodedFrames, "encodedBytes": encodedBytes,
+        "forcedKeyframes": forcedKeyframes,
+      ] as [String: Any],
+    ]
+  }
+}
+
 final class Ledger {
   enum Lane { case sensor, video, event }
   private let lock = NSLock()
@@ -99,6 +168,7 @@ final class Ledger {
   private var held: [DropKey: DropRun] = [:]
   private var awaitingKey = true
   private var forceKey = false
+  private var measures = WriterMetrics()
 
   private func locked<T>(_ body: () -> T) -> T {
     lock.lock()
@@ -165,7 +235,43 @@ final class Ledger {
     state.items += 1
     state.bytes += bytes
     if stream == .events { state.events += 1 }
+    measures.highItems = max(measures.highItems, state.items)
+    measures.highBytes = max(measures.highBytes, state.bytes)
   }
+
+  var metrics: WriterMetrics { locked { measures } }
+
+  func timed(_ stream: CaptureStream, _ nanoseconds: UInt64) {
+    locked {
+      var value = measures.timing[stream] ?? StreamTiming()
+      value.calls += 1
+      value.totalNs += nanoseconds
+      value.maxNs = max(value.maxNs, nanoseconds)
+      measures.timing[stream] = value
+    }
+  }
+
+  func latency(_ nanoseconds: UInt64) {
+    locked {
+      let bucket = min(Int(nanoseconds / 1_000_000), WriterMetrics.buckets - 1)
+      measures.latency[bucket] += 1
+      measures.latencyCount += 1
+      measures.latencyMaxNs = max(measures.latencyMaxNs, nanoseconds)
+    }
+  }
+
+  func encoded(bytes: Int, time: UInt64) {
+    locked {
+      measures.encodedFrames += 1
+      measures.encodedBytes += bytes
+      if measures.encodedFirst == nil { measures.encodedFirst = time }
+      measures.encodedLast = time
+    }
+  }
+
+  func forced() { locked { measures.forcedKeyframes += 1 } }
+
+  func target(_ bitrate: Int) { locked { measures.targetBitrate = bitrate } }
 
   private func unreserve(_ stream: CaptureStream, _ bytes: Int) {
     state.items -= 1
@@ -334,6 +440,7 @@ final class Engine {
     if origin == nil {
       origin = time
       bitrate = Self.bitrate(width: Int(size.width), height: Int(size.height), fps: fps)
+      ledger.target(bitrate)
       event(
         time, "start", nil, 0,
         [
@@ -470,6 +577,9 @@ final class Engine {
           time: end, kind: "interruption", stream: nil, count: 0, detail: detail)
         try settle(.events, end) { try $0.event(note) }
       }
+      if let metrics = metricsEvent(end) {
+        try settle(.events, end) { try $0.event(metrics) }
+      }
       for _ in 0..<2 {
         for run in ledger.claim(before: nil) {
           let value = dropEvent(run)
@@ -490,11 +600,28 @@ final class Engine {
     _ stream: CaptureStream, _ time: UInt64, _ work: (CaptureWriter) throws -> Void
   ) throws {
     do {
-      try work(writer)
+      try call(stream) { try work(writer) }
       ledger.count(stream, 1, size: writer.bytes)
     } catch ContinuousFault.invalidSample {
       ledger.drop(stream, "writer_refused", time)
     }
+  }
+
+  private func call(_ stream: CaptureStream, _ work: () throws -> Void) rethrows {
+    let start = DispatchTime.now().uptimeNanoseconds
+    defer { ledger.timed(stream, DispatchTime.now().uptimeNanoseconds &- start) }
+    try work()
+  }
+
+  private func metricsEvent(_ end: UInt64) -> CaptureEvent? {
+    guard
+      let data = try? JSONSerialization.data(
+        withJSONObject: ledger.metrics.report, options: [.sortedKeys]),
+      let json = String(data: data, encoding: .utf8)
+    else { return nil }
+    return CaptureEvent(
+      time: end, kind: "metrics", stream: nil, count: 0,
+      detail: ["schema": "kumo.metrics/1", "metrics": json])
   }
 
   private func absent(_ stream: CaptureStream, _ time: UInt64) {
@@ -559,7 +686,7 @@ final class Engine {
         return
       }
       do {
-        try work(writer)
+        try call(stream) { try work(writer) }
         ledger.done(stream, bytes: bytes, size: writer.bytes)
         watchSpace(time)
       } catch ContinuousFault.invalidSample {
@@ -655,6 +782,8 @@ final class Engine {
     if status != noErr {
       ledger.endEncode()
       ledger.drop(.image, "encoder_error", time)
+    } else if force {
+      ledger.forced()
     }
   }
 
@@ -667,6 +796,7 @@ final class Engine {
       return
     }
     let size = CMSampleBufferGetTotalSampleSize(sample)
+    ledger.encoded(bytes: size, time: time)
     let key = Self.isKeyframe(sample)
     guard ledger.admitVideo(bytes: size, key: key, time: time) else { return }
     output.async { [self] in
@@ -683,7 +813,9 @@ final class Engine {
         return
       }
       do {
-        try writer.video(sample, time: time)
+        try call(.image) { try writer.video(sample, time: time) }
+        let now = CaptureClock.nanoseconds(CACurrentMediaTime())
+        ledger.latency(now > time ? now - time : 0)
         videoBlocked = false
         ledger.done(.image, bytes: size, size: writer.bytes)
         watchSpace(time)
@@ -710,7 +842,10 @@ final class Engine {
       compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
       compressionSessionOut: &made)
     guard status == noErr, let made else { return nil }
-    if bitrate == 0 { bitrate = Self.bitrate(width: width, height: height, fps: fps) }
+    if bitrate == 0 {
+      bitrate = Self.bitrate(width: width, height: height, fps: fps)
+      ledger.target(bitrate)
+    }
     let properties: [CFString: Any] = [
       kVTCompressionPropertyKey_RealTime: kCFBooleanTrue as Any,
       kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_High_AutoLevel,

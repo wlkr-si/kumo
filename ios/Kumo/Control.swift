@@ -204,6 +204,12 @@ final class Control {
     ] as [String: Any]
   }
 
+  private func metrics(_ scanner: Scanner) -> Any {
+    if let engine = scanner.engine { return engine.ledger.metrics.report }
+    if let summary = scanner.summary { return summary.ledger.metrics.report }
+    return NSNull()
+  }
+
   func publish() {
     guard let scanner else { return }
     written = Date()
@@ -234,6 +240,7 @@ final class Control {
       "thermal": Engine.thermal(ProcessInfo.processInfo.thermalState),
       "freeBytes": freeSpace(scanner.directory),
       "capture": capture(scanner),
+      "metrics": metrics(scanner),
       "request": requestBody,
       "lastError": orNull(scanner.lastError),
       "lastRecording": orNull(scanner.last?.lastPathComponent),
