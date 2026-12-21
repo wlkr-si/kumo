@@ -1,13 +1,23 @@
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join, resolve, extname } from 'node:path'
 import { parseArgs } from 'node:util'
-import { classes, metadata, observations, photo, readScan, requireValue, unproject } from '../core/capture.ts'
+import {
+  classes,
+  metadata,
+  observations,
+  photo,
+  requireValue,
+  unproject,
+  type Source,
+} from '../core/capture.ts'
 import { cloud, dimensions, glb, grouped, obj, ply, surface, type Box } from '../core/index.ts'
 
+import { describeRecording, openRecording, operationAvailability, RecordingError } from '../core/recording.ts'
 import { quality } from '../core/quality.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
+  '  ./kumo describe FILE [--frame N]  Streams, issues and available operations (zero-based frame)',
   '  ./kumo inspect SCAN [filters]',
   '  ./kumo quality SCAN [--stride 4] [--confidence 1] [--near 0.12] [--far 5]',
   '  ./kumo points SCAN OUT.ply [filters]',
@@ -60,6 +70,7 @@ async function run() {
   }
   const filters = ['near', 'far', 'confidence', 'voxel', 'frame', 'crop', 'stride', 'limit']
   const allowed: Record<string, string[]> = {
+    describe: ['frame'],
     inspect: filters,
     quality: ['near', 'far', 'confidence', 'stride'],
     points: filters,
@@ -85,7 +96,7 @@ async function run() {
   const file = await open(input, 'r')
   try {
     const { size } = await file.stat()
-    const scan = await readScan({
+    const source: Source = {
       size,
       bytes: async (offset, n) => {
         const buf = Buffer.alloc(n)
@@ -97,9 +108,14 @@ async function run() {
         }
         return buf
       },
-    })
-    if (frame !== undefined)
-      requireValue(Number.isInteger(frame) && scan.frames[frame], 'Frame out of range.')
+    }
+    const { index, ...recording } = await openRecording(source)
+    if (action === 'describe') {
+      print(describeRecording(recording, frame))
+      return
+    }
+    const scan = { ...index, source }
+    const operations = operationAvailability(recording, frame)
     const meta = metadata(scan)
     if (action === 'quality') {
       print({
@@ -214,7 +230,7 @@ async function run() {
       Number.isInteger(opts.limit) && opts.limit > 0 && opts.limit <= 10000000,
       'Use a limit between 1 and 10000000.',
     )
-    const points = scan.frames.length ? await cloud(scan, opts) : null
+    const points = operations.pointCloud.available ? await cloud(scan, opts) : null
     if (action === 'points') {
       requireValue(extname(out).toLowerCase() === '.ply', 'Choose a .ply file.')
       requireValue(points && points.hits.length > 0, 'No visible points.')
@@ -238,7 +254,7 @@ async function run() {
           }
         : null,
     }
-    if (action === 'inspect' && scan.meshes.length) {
+    if (action === 'inspect' && operations.meshExport.available) {
       const { categories } = await surface(scan, undefined, crop)
       const labels: Record<string, number> = {}
       for (const c of categories) {
@@ -247,11 +263,15 @@ async function run() {
       }
       print({ ...report, trianglesByClass: labels })
     } else print({ ...report, ...(out ? { path: resolve(out) } : {}) })
+  } catch (e) {
+    if (action !== 'describe' || !(e instanceof RecordingError)) throw e
+    fail(e.issue)
   } finally {
     await file.close()
   }
 }
-run().catch((e) => {
-  process.stderr.write(`${JSON.stringify({ error: e.message })}\n`)
+function fail(error: unknown) {
+  process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
-})
+}
+run().catch((e) => fail(e.message))

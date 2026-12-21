@@ -1,5 +1,12 @@
-import { asSource, classes, metadata, photo, readScan, type Scan } from '../core/capture.ts'
+import { asSource, classes, metadata, photo, type Scan } from '../core/capture.ts'
 import { type Cloud, type Surface, type Box, dimensions, glb, ply } from '../core/index.ts'
+import {
+  describeRecording,
+  openRecording,
+  operationAvailability,
+  type Recording,
+  RecordingError,
+} from '../core/recording.ts'
 import { cutCloud, cutMesh, pointSelection } from './cut.ts'
 import { Scene } from './scene.ts'
 import type { Job } from './worker.ts'
@@ -30,6 +37,8 @@ let scene: Scene
 let file: Blob
 let filename = 'office.kumo'
 let scan: Scan
+let recording: Recording
+let loadError: RecordingError['issue'] | null = null
 let points: Cloud | undefined
 let mesh: Surface | undefined
 let mode = 'points'
@@ -51,6 +60,16 @@ let selectionTask = 0
 let step = 1
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
+Object.defineProperty(window, 'kumo', {
+  get() {
+    const frame = recording?.frameTimes.length ? cursor : undefined
+    return structuredClone({
+      description: recording ? describeRecording(recording, frame) : null,
+      error: loadError,
+    })
+  },
+})
+
 function progress(id: string) {
   const el = slider(id)
   el.style.setProperty(
@@ -64,7 +83,8 @@ function state(busy: boolean) {
   button('save').disabled = busy
   button('copy').disabled = busy
   button('measure').disabled = busy
-  button('play').disabled = busy || !scan?.frames.length || mode === 'mesh'
+  button('play').disabled =
+    busy || mode === 'mesh' || !operationAvailability(recording, cursor).image.available
   player.disabled = button('play').disabled
   slider('cut').disabled = busy
 }
@@ -182,8 +202,10 @@ function render(refit = false) {
   state(false)
   hint('')
   const warnings = []
-  if (!scan.end) warnings.push('Partial recording. Recovered complete records.')
-  else if (scan.end.reason !== 'Complete') warnings.push('Recording ended early.')
+  const partial = recording.issues.find((issue) => issue.kind === 'invalid' || issue.code === 'missing_end')
+  if (partial)
+    warnings.push(partial.kind === 'invalid' ? `Partial recording. ${partial.message}` : partial.message)
+  else if (scan.end?.reason !== 'Complete') warnings.push('Recording ended early.')
   if (!showMesh && step > 1)
     warnings.push(`Preview sampled every ${step} pixels. Use the CLI for full detail.`)
   if (!showMesh && points?.stats.limited) warnings.push('Point budget reached. Increase voxel size.')
@@ -207,9 +229,11 @@ function rebuild(refit = false) {
     scene.toggle(false)
   }
   const showMesh = mode === 'mesh'
+  const operations = operationAvailability(recording)
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
     b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
-    b.disabled = b.dataset.mode === 'mesh' ? !scan.meshes.length : !scan.frames.length
+    b.disabled =
+      b.dataset.mode === 'mesh' ? !operations.meshExport.available : !operations.pointCloud.available
   }
   hide('point-settings', showMesh)
   hide('mesh-settings', !showMesh)
@@ -274,16 +298,19 @@ async function load(blob: Blob, name: string) {
   state(true)
   hint('Reading recording…')
   try {
-    const incoming = await readScan(asSource(blob))
+    const source = asSource(blob)
+    const { index, ...incoming } = await openRecording(source)
     if (ticket !== version) return
-    scan = incoming
+    recording = incoming
+    loadError = null
+    scan = { ...index, source }
     file = blob
     filename = name
     mesh = undefined
     points = undefined
     mounted = false
     className = ''
-    mode = scan.frames.length ? 'points' : 'mesh'
+    mode = operationAvailability(recording).pointCloud.available ? 'points' : 'mesh'
     const meta = metadata(scan)
     preview.classList.toggle('portrait', meta.source === 'arkit')
     const sample = meta.source === 'synthetic'
@@ -315,7 +342,15 @@ async function load(blob: Blob, name: string) {
   } catch (e) {
     if (ticket !== version) return
     if (scan && mounted) render()
-    hint(e instanceof Error ? e.message : 'Could not read recording.')
+    loadError =
+      e instanceof RecordingError
+        ? e.issue
+        : {
+            kind: 'invalid',
+            code: 'read_failed',
+            message: e instanceof Error ? e.message : 'Could not read recording.',
+          }
+    hint(loadError.message)
   }
 }
 async function sample() {
