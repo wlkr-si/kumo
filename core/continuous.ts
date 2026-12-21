@@ -7,7 +7,14 @@ import {
   readMessage,
   readMessageRecord,
 } from './mcap.ts'
-import { Mp4Error, type Movie, presentationOrder, readMovie, type VideoTrack } from './mp4.ts'
+import {
+  Mp4Error,
+  type Movie,
+  presentationOrder,
+  readMovie,
+  sampleDescription,
+  type VideoTrack,
+} from './mp4.ts'
 import {
   decodeBytesField,
   decodeFields,
@@ -79,7 +86,6 @@ type StreamIndex = {
   ends: number[]
   nominal: number
   observed: number
-  fromVideo: boolean
   file: string
   message: { encoding: string; schema: string; schemaEncoding: string } | null
 }
@@ -127,6 +133,7 @@ export type ContinuousIndex = {
   layout: 'package' | 'mcap'
   origin: bigint | null
   videoFile: string | null
+  video: { source: Source; track: VideoTrack } | null
   spanNs: [number, number] | null
   sensors: { source: Source; mcap: McapFile }
   streams: Map<CaptureStreamId, StreamIndex>
@@ -404,19 +411,9 @@ async function readManifest(source: Source): Promise<Manifest> {
   }
 }
 
-function settle(index: StreamIndex, step: number, end: number | null, continuous: boolean) {
-  const { starts } = index
-  const n = starts.length
-  if (!continuous) index.nominal = 0
-  else if (!index.nominal) index.nominal = step
-  const last = (t: number) => t + Math.max(index.nominal, 1)
-  if (index.fromVideo) {
-    if (!n) return
-    if (end !== null && end > starts[n - 1]) index.ends[n - 1] = end
-    else if (index.ends[n - 1] <= starts[n - 1]) index.ends[n - 1] = last(starts[n - 1])
-    return
-  }
-  index.ends = starts.map((t, i) => (i + 1 < n ? starts[i + 1] : end !== null && end > t ? end : last(t)))
+function settle(index: StreamIndex, step: number) {
+  index.nominal = streamFacts[index.streamId].sampling === 'continuous' ? index.observed || step : 0
+  index.ends = index.starts.map((t, i) => index.starts[i + 1] ?? t + Math.max(index.nominal, 1))
 }
 
 function sensorIndex(streamId: CaptureStreamId, mcap: McapFile, origin: bigint, file: string): StreamIndex {
@@ -433,7 +430,6 @@ function sensorIndex(streamId: CaptureStreamId, mcap: McapFile, origin: bigint, 
     ends: [],
     nominal: observed,
     observed,
-    fromVideo: false,
     file,
     message: channel
       ? {
@@ -559,21 +555,17 @@ function videoIndex(
         message: `The image index lists ${extra} samples that the movie does not contain. They cannot be shown.`,
       })
   }
-  const ends = presented.map((s, i) =>
-    i + 1 < presented.length ? starts[i + 1] : starts[i] + Number(movieNs(s.duration, scale)),
-  )
   const nominal =
-    starts.length > 1
-      ? median(starts.slice(1).map((t, i) => t - starts[i]))
-      : median(ends.map((e, i) => e - starts[i]))
+    starts.length === 1
+      ? Number(movieNs(presented[0].duration, scale))
+      : median(starts.slice(1).map((t, i) => t - starts[i]))
   return {
     streamId: 'image',
     samples,
     starts,
-    ends,
+    ends: [],
     nominal,
     observed: nominal,
-    fromVideo: true,
     file,
     message: null,
   }
@@ -651,6 +643,7 @@ type Parts = {
   files: FileState[]
   sensors: { source: Source; mcap: McapFile; file: string }
   image: StreamIndex | null
+  video?: ContinuousIndex['video']
   imageInfo: { width?: number; height?: number; decodable: boolean; codec: string; indexOnly?: boolean }
   finished: boolean
   issues: RecordingError['issue'][]
@@ -704,11 +697,7 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     (['image', 'depth', 'pose', 'confidence'] as const)
       .map((id) => (streams.get(id) as StreamIndex).observed)
       .find((n) => n > 0) ?? 0
-  const endOffset = endEvent ? Number(endEvent.captureNs - base) : null
-  for (const [id, index] of streams) {
-    const continuous = streamFacts[id].sampling === 'continuous'
-    settle(index, continuous ? step : 0, id === 'image' ? endOffset : null, continuous)
-  }
+  for (const index of streams.values()) settle(index, step)
   const identity = await sha256(JSON.stringify(parts.identity))
   const recordingId = `${layout === 'package' ? 'kumoc' : 'mcap'}-${identity}`
   const sampleId = (streamId: string, i: number) => `${recordingId}/${streamId}/${i}`
@@ -739,13 +728,23 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
       })
   }
   const imageCount = image.starts.length
-  if (imageCount && image.nominal > 0) {
-    const held = image.ends[imageCount - 1] - image.starts[imageCount - 1]
-    if (held > heldFactor * image.nominal)
+  if (imageCount) {
+    const lastImage = image.starts[imageCount - 1]
+    let lastSample = lastImage
+    for (const id of ['pose', 'depth', 'confidence', 'calibration'] as const)
+      lastSample = Math.max(lastSample, streams.get(id)?.starts.at(-1) ?? lastImage)
+    const end = lastSample + Math.max(image.nominal, 1)
+    image.ends[imageCount - 1] = end
+    const overflow = [endEvent?.detail.reason, parts.manifest?.reason].some((reason) =>
+      /^timeline[ _]?overflow$/i.test(reason ?? ''),
+    )
+    if (overflow || (image.nominal > 0 && lastSample - lastImage > heldFactor * image.nominal))
       issues.push({
         kind: 'missing',
         code: 'video_ended_early',
-        message: `The video stops at ${seconds(image.starts[imageCount - 1])} s but the recording continues to ${seconds(image.ends[imageCount - 1])} s. Later times select the last image with a gap.`,
+        message: overflow
+          ? `The video stopped at ${seconds(lastImage)} s due to timeline overflow.`
+          : `The video stops at ${seconds(lastImage)} s but sensor samples continue to ${seconds(lastSample)} s. Later times select the last image with a gap.`,
       })
   }
   const manifest = parts.manifest
@@ -937,6 +936,7 @@ async function assemble(parts: Parts): Promise<OpenedContinuous> {
     continuous: {
       layout,
       origin,
+      video: parts.video ?? null,
       videoFile: layout === 'package' && image.starts.length ? image.file : null,
       spanNs,
       sensors: { source: sensors.source, mcap: sensors.mcap },
@@ -1137,6 +1137,7 @@ export async function openPackage(directory: Directory): Promise<OpenedContinuou
     files,
     sensors: { source: sensorSource, mcap: sensors, file: manifest.sensors.file },
     image,
+    video: track && videoSource ? { source: videoSource, track } : null,
     imageInfo: {
       width: track?.width ?? manifest.video?.width ?? undefined,
       height: track?.height ?? manifest.video?.height ?? undefined,
@@ -1261,10 +1262,81 @@ function isIdr(unit: Uint8Array) {
   throw new RecordingError('invalid_sample', 'The image has no Annex B H.264 picture.')
 }
 
+function avcReader(bytes: Uint8Array, lengthBytes: number, offset = 0) {
+  const invalid = () =>
+    new Refusal('decode_failed', 'Invalid H.264 NAL unit in the package movie.', 'invalid')
+  function byte() {
+    if (offset >= bytes.length) throw invalid()
+    return bytes[offset++]
+  }
+  function nal() {
+    let size = 0
+    for (let i = 0; i < lengthBytes; i++) size = size * 256 + byte()
+    if (!size || size > bytes.length - offset) throw invalid()
+    const start = offset
+    offset += size
+    return bytes.subarray(start, offset)
+  }
+  return { byte, nal, more: () => offset < bytes.length }
+}
+
+function parameterSets(config: Uint8Array) {
+  const reader = avcReader(config, 2, 5)
+  const sets: Uint8Array[] = []
+  for (const type of [7, 8]) {
+    const count = reader.byte() & (type === 7 ? 31 : 255)
+    if (!count) throw new Refusal('decode_failed', 'Missing H.264 parameter sets.', 'invalid')
+    for (let i = 0; i < count; i++) {
+      const set = reader.nal()
+      if ((set[0] & 31) !== type)
+        throw new Refusal('decode_failed', 'Invalid H.264 parameter set.', 'invalid')
+      sets.push(set)
+    }
+  }
+  return sets
+}
+
+function annexBUnit(nals: Uint8Array[]) {
+  const unit = new Uint8Array(nals.reduce((n, nal) => n + 4 + nal.length, 0))
+  let offset = 0
+  for (const nal of nals) {
+    unit[offset + 3] = 1
+    unit.set(nal, offset + 4)
+    offset += 4 + nal.length
+  }
+  return unit
+}
+
+async function movieFrames({ source, track }: NonNullable<ContinuousIndex['video']>, index: number) {
+  const target = presentationOrder(track)[index]
+  const { avcC } = sampleDescription(track, target)
+  if (!avcC || avcC.length < 7 || avcC[0] !== 1 || (avcC[4] & 3) === 2)
+    throw new Refusal('decode_failed', 'Invalid H.264 configuration in the package movie.', 'invalid')
+  const lengthBytes = (avcC[4] & 3) + 1
+  const units: Uint8Array[] = []
+  for (let i = target.index; i >= 0; i--) {
+    const sample = track.samples[i]
+    if (sample.descriptionIndex !== target.descriptionIndex) break
+    const bytes = await source.bytes(sample.offset, sample.size)
+    const reader = avcReader(bytes, lengthBytes)
+    const nals: Uint8Array[] = []
+    while (reader.more()) nals.push(reader.nal())
+    const picture = nals.find((nal) => [1, 5].includes(nal[0] & 31))
+    if (!picture || bytes.length !== sample.size)
+      throw new Refusal('decode_failed', 'Incomplete H.264 picture in the package movie.', 'invalid')
+    const idr = (picture[0] & 31) === 5
+    if (idr) nals.unshift(...parameterSets(avcC))
+    units.push(annexBUnit(nals))
+    if (idr) return units.reverse()
+  }
+  throw new Refusal('missing_reference', 'No preceding H.264 keyframe was found for this image.', 'invalid')
+}
+
 export async function annexBFrames(opened: OpenedContinuous, index: number) {
   const { source, mcap } = opened.continuous.sensors
   const images = opened.continuous.streams.get('image')?.samples
   if (!images?.[index]) throw new RecordingError('frame_out_of_range', 'Frame out of range.')
+  if (opened.continuous.video) return movieFrames(opened.continuous.video, index)
   const units: Uint8Array[] = []
   let nextSequence: number | null = null
   try {

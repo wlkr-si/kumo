@@ -137,7 +137,9 @@ function crcTable(): Uint32Array {
 
 const CRC_TABLE = crcTable()
 
-function crc32(bytes: Uint8Array, seed = 0): number {
+const crc32 = globalThis.process?.getBuiltinModule?.('node:zlib')?.crc32 ?? portableCrc32
+
+function portableCrc32(bytes: Uint8Array, seed = 0): number {
   let c = ~seed >>> 0
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
   return ~c >>> 0

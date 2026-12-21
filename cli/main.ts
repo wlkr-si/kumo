@@ -277,14 +277,17 @@ async function decodeFrame(
   ])
 }
 
-async function decodeMcap(opened: OpenedContinuous, index: number, out: string) {
+async function decodeContinuous(opened: OpenedContinuous, index: number, out: string) {
   const units = await annexBFrames(opened, index)
   return withTemporaryDirectory('kumo-frame-', async (dir) => {
     const path = join(dir, 'input.h264')
     const png = join(dir, 'frame.png')
     await writeFile(path, units, { flag: 'wx', mode: 0o600 })
     const frame = units.length - 1
-    const result = await decodeImage(png, { frame }, ['--annexb', path, '--frame', String(frame)])
+    const args = ['--annexb', path, '--frame', String(frame)]
+    const video = opened.continuous.video
+    if (video) args.push('--rotation', String(video.track.rotation ?? 0))
+    const result = await decodeImage(png, { frame }, args)
     try {
       copyFileSync(png, out, constants.COPYFILE_EXCL)
     } catch (e) {
@@ -342,11 +345,7 @@ async function decodeImage(
     )
   }
   if ('frame' in target && reply.frames !== target.frame + 1)
-    throw new Refusal(
-      'missing_reference',
-      'The decoded pictures do not match the MCAP image sequence.',
-      'invalid',
-    )
+    throw new Refusal('missing_reference', 'The decoded pictures do not match the image sequence.', 'invalid')
   const actual = reply.actual
   if (
     !actual ||
@@ -483,7 +482,7 @@ async function run() {
       continuous: true,
     })
     if ('continuous' in opened) {
-      await runContinuous(opened, action, input, out, positionals[2], frame, time)
+      await runContinuous(opened, action, out, positionals[2], frame, time)
       return
     }
     if (!source)
@@ -657,7 +656,6 @@ async function run() {
 async function runContinuous(
   opened: OpenedContinuous,
   action: string,
-  input: string,
   out: string,
   stream: string,
   frame: number | undefined,
@@ -676,7 +674,7 @@ async function runContinuous(
     return
   }
   if (action === 'frame') {
-    await saveContinuousFrame(opened, input, out, time)
+    await saveContinuousFrame(opened, out, time)
     return
   }
   if (action === 'companion') {
@@ -700,12 +698,7 @@ function continuousSelection(opened: OpenedContinuous, time: string) {
   return { selection, index: null, timeNs: selection.ticks.requested }
 }
 
-async function saveContinuousFrame(
-  opened: OpenedContinuous,
-  input: string,
-  out: string,
-  time: string | undefined,
-) {
+async function saveContinuousFrame(opened: OpenedContinuous, out: string, time: string | undefined) {
   argument(time !== undefined, 'Give --time S in seconds. Use describe --frame N to inspect by index.')
   argument(extname(out).toLowerCase() === '.png', 'Choose a new .png path for a video frame.')
   const image = opened.streams.find((s) => s.streamId === 'image')
@@ -739,11 +732,9 @@ async function saveContinuousFrame(
   if (await exists(out))
     throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(out)
-  const videoFile = opened.continuous.videoFile
   const movie = imageMovieTime(opened, selection.sample.index)
-  const saved = videoFile
-    ? await decodeFrame(join(input, videoFile), out, movie, 'mp4')
-    : await decodeMcap(opened, selection.sample.index, out)
+  const movieTime = movie && { value: movie.value, scale: movie.scale }
+  const saved = await decodeContinuous(opened, selection.sample.index, out)
   const t = selection.ticks ? selection.ticks.requested : 0
   const selected = imageAt(opened, selection.sample.index, t)
   const samples = await continuousSamples(opened, selection.sample.index, t)
@@ -753,10 +744,10 @@ async function saveContinuousFrame(
     format: opened.format,
     ...selection,
     captureNs: String(selected.captureNs),
-    movieTime: movie && { value: movie.value, scale: movie.scale },
+    movieTime,
     captureExact: selected.exact,
     captureBoundNs: selected.boundNs,
-    image: saved,
+    image: movieTime ? { ...saved, decoderTime: movieTime } : saved,
     operations: continuousOperations(opened, samples),
   })
 }
