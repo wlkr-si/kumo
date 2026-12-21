@@ -97,6 +97,63 @@ Inspecting outside Kumo uses standard tools:
 
 Run `.build/continuous <output-dir> --stop-after <seconds>` to generate an interrupted pair at any finite cutoff in `(0, 3600]`. Non-finite or out-of-range cutoffs exit with status 2. The generator checks direct children's file types and refuses with status 2 to overwrite any existing file or directory that does not carry its synthetic generator markers.
 
+## Reading in Kumo
+
+The shared core and the CLI read both layouts. Kumo detects them from content: a package by its `manifest.json` and a single file by the MCAP magic and its `kumo.capture` metadata. Names and extensions do not matter.
+
+```sh
+./kumo describe dist/continuous.kumoc
+./kumo describe dist/continuous.mcap --time 3.0
+out=$(mktemp -d)
+./kumo frame dist/continuous.kumoc "$out/frame.png" --time 1.0
+./kumo companion dist/continuous.kumoc depth "$out/depth.f32" --time 1.0
+./kumo companion dist/continuous.mcap pose "$out/pose.json" --time 1.0
+```
+
+### Description
+
+- `format` is `KUMOC` or `MCAP` and `version` is `1`.
+- `recordingId` is `kumoc-` or `mcap-` followed by SHA-256 over content. For a package it covers the manifest format, version, source, device, created, coordinates, clock, origin, video codec, timescale and sensor stream list. For a single file it covers the MCAP header, the `kumo.capture` and `kumo.origin` metadata and each channel's ID, topic, encodings, schema and metadata. Renaming, moving or cutting a recording short keeps its ID. Counts and the end are not hashed, so an interrupted copy shares the ID of the recording it came from. The two layouts have different IDs.
+- Times are seconds from the origin, the first video sample. `capture.originNs` and every `captureNs` are exact host-uptime nanoseconds as decimal strings. `intervalNs`, `offsetNs` and `stepNs` are whole nanoseconds.
+- `streams` lists all eight streams with `file`, `encoding` (`avc1` or `h264 Annex B`, `Float32LE`, `UInt8` or JSON), `message` (MCAP message encoding and schema), `units`, `sampling` (`continuous`, `on_change`, `at_stop` or `event`), `timeBase` `1/1000000000`, `clock`, `sampleCount`, `interval`, `intervalNs`, `rate` (median step and rate of a continuous stream), `drops` (the `drop` event counts by reason), `gaps`, `interruptions` and `status`. A stream gap follows the image selection rule: a sample held longer than 1.5 times the median step leaves a gap from one step after it to the next sample.
+- `status` is `complete` only when the writers finished and the `end` event is present. Otherwise it is `partial` with `missing_end`, and `end` is null. `files` gives each file's status, valid bytes and trailing bytes, and `trailingBytes` sums them. A video stopped cleanly between fragments reads complete by itself, so the package status also uses the manifest and the sensor file.
+- `changes` lists tracking states, thermal changes, resets, interruptions and writer-reported gaps with their sample IDs and times.
+- Issues include `missing_end`, `missing_STREAM` for an empty stream, `truncated_chunk`, `truncated_fragment`, `count_mismatch` (a complete manifest's counts differ from the samples read), `origin_mismatch`, `inconsistent_status`, `unknown_stream`, `missing_wall_clock` and `unknown_clock_alignment`.
+
+### Companion samples at a time
+
+`--time` selects the image with `selectTime` at nanosecond ticks, as for [video](video.md#selecting-by-time). `describe --time S` or `--frame N` adds `samples`: the image, then every other stream at the requested tick. Pose, depth and confidence use the image rule: the latest sample at or before the time, with `gap` and `reason: "in_gap"` when the time falls in that stream's gap. Calibration and tracking give their latest change, and `events` the latest event. The mesh has no time sample, so its entry is null with `final_sections_at_stop`. A time before a stream's first sample gives `before_first_sample` and one after its end `after_last_sample`.
+
+Each entry has its own `sampleId`, `index`, `time`, `captureNs`, `offsetNs` from the image and `sameCapture`. `sameCapture` is true only when the capture timestamp equals the image's. Kumo never pairs samples that do not share a timestamp.
+
+In the synthetic recordings, `--time 3.0` selects image 78 and depth 69 from 2.6668 s with a gap to 3.5335 s. `--time 0.7` selects image 20 in the tracking lapse: tracking is `limited` and pose 19 is in a gap. `--time 2.1` selects image 59 in the 0.4 s video gap. Counts and first and last times match `dist/continuous.json`.
+
+### Saving a frame or a companion sample
+
+`./kumo frame RECORDING NEW.png --time S` decodes the package `video.mp4` with `dist/kumo-frame` at the exact nanosecond tick. A single MCAP refuses with `mcap_image_unsupported` until Kumo decodes its Annex B images.
+
+`./kumo companion RECORDING STREAM NEW_FILE --time S` writes the `pose`, `calibration`, `tracking`, `depth` or `confidence` sample in effect at that time to a new file. Depth is Float32LE metres and confidence UInt8 levels, row by row on the native grid. Pose, calibration and tracking are the original JSON message bytes. The result repeats the sample reference and adds `file` (format, width, height, step, units and bytes), the parsed `value` for JSON streams and the selected `image`. Kumo refuses with `missing_STREAM` instead of writing a stale sample when the time is in that stream's gap, before its first sample or after its end. The refusal reports the stale sample and gap.
+
+Interrupted copies report `partial`, `missing_end` and `missing_mesh`. `frame` and `companion` still return every complete sample up to the cut.
+
+### Operations
+
+Image and companion reading are available. `metricLength`, `pointCloud` and `meshExport` give `unsupported_format` when the evidence is present, because Kumo does not yet measure continuous recordings. Otherwise they give the missing evidence: `missing_depth`, `missing_intrinsics`, `missing_pose` or `missing_mesh`. For a selected sample, `depthSample` and `pose` are available only when a sample shares the image capture timestamp. `inspect`, `quality`, `points`, `mesh`, `extract` and `measure` refuse continuous recordings with the same reasons.
+
+### Errors
+
+Errors print `{"error":{"kind","code","message"}}` on stdout. Exit codes 2, 3 and 8 are as for [video](video.md#errors). A folder is read as a package.
+
+| Exit | Codes |
+| --- | --- |
+| 1 | `missing_STREAM` from `companion`, missing evidence such as `missing_mesh` from scan commands |
+| 4 | `unsupported_format`, `mcap_image_unsupported`, `unsupported_recording` (an MCAP without `kumo.capture`), `unsupported_version`, `unsupported_timescale`, `unsupported_container` |
+| 6 | `missing_manifest` (a folder without `manifest.json`), `invalid_manifest`, `missing_package_file`, `missing_origin`, `invalid_container` with `container` and `file`, `invalid_sample` |
+
+### In code
+
+`openRecording(input, { video: true, continuous: true })` returns an `OpenedContinuous` for a package or single MCAP and the earlier results for KUMO/1 and video. A single MCAP is an ordinary `Source`. A package is a `Directory`, `{ kind: 'directory', entry(name) }`, which resolves a file in the package by name or null. The CLI builds it from a folder and `asDirectory(files)` in `core/continuous.ts` builds it from dropped files keyed by name. `describeContinuous(opened, { index, time })`, `companionAt`, `companionPayload`, `continuousOperations` and `continuousUnavailable` give the same results as the CLI. Without `continuous: true`, `openRecording` reads as before, so the viewer is unchanged.
+
 ## Inspecting outside Kumo
 
 ```sh

@@ -1,10 +1,23 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, type FileHandle, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
+import {
+  companionAt,
+  companionPayload,
+  type CompanionStreamId,
+  companionStreams,
+  continuousOperations,
+  continuousSamples,
+  continuousUnavailable,
+  describeContinuous,
+  type Directory,
+  imageCaptureNs,
+  type OpenedContinuous,
+} from '../core/continuous.ts'
 import { cloud, dimensions, glb, grouped, obj, ply, surface, type Box } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
 import {
@@ -24,6 +37,10 @@ const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
+  '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
+  '          confidence sample in effect at S seconds: depth Float32LE metres, confidence UInt8 levels,',
+  '          the others the original JSON message. The JSON result gives the sample ID, capture time,',
+  '          offset from the image and whether it shares the image capture timestamp.',
   '  ./kumo inspect SCAN [filters]',
   '  ./kumo quality SCAN [--stride 4] [--confidence 1] [--near 0.12] [--far 5]',
   '  ./kumo points SCAN OUT.ply [filters]',
@@ -38,6 +55,10 @@ const usage = [
   `  Classes   ${classes.join(' ')}`,
   '  Pixel coordinates are zero-based in the native depth grid. Output paths must be new.',
   '  FILE is a KUMO/1 scan or an H.264 MP4/MOV clip, detected from its content. SCAN commands need depth.',
+  '  RECORDING is a continuous NAME.kumoc package folder or NAME.mcap file. describe, frame and companion',
+  '          also accept it as FILE. Its times count from the first video sample in nanosecond ticks.',
+  '          describe --time reports every companion stream in effect at that time with its own sample',
+  '          ID and whether it shares the image capture timestamp. frame needs a .kumoc package.',
   '  Frames  --frame N is zero-based in presentation order. --time S is seconds from the start of the',
   '          recording, read as an exact decimal. Video times round to the nearest tick of the track',
   '          time base, halves rounding up, and the rounded time is checked against the span and',
@@ -52,7 +73,9 @@ const usage = [
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
   '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
-  '          or output_unwritable. File errors never repeat the path.',
+  '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
+  '          missing_depth and other missing_STREAM, 4 unsupported_format, mcap_image_unsupported,',
+  '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
 ].join('\n')
 
 const flags = [
@@ -95,7 +118,7 @@ function refuse(issue: RecordingError['issue'], extra: Record<string, unknown> =
 function argument(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Refusal('invalid_argument', message, 'request')
 }
-const structuredActions = ['describe', 'frame']
+const structuredActions = ['describe', 'frame', 'companion']
 const valueOptions = ['--time', '--frame']
 function normalise(argv: string[]) {
   if (!structuredActions.includes(argv[0])) return argv
@@ -141,12 +164,58 @@ async function requireInput(path: string) {
   } catch (e) {
     throw fileRefusal(e, 'input')
   }
+  if (info.isDirectory()) return true
   if (!info.isFile())
     throw new Refusal(
       'input_unreadable',
       'The input is not a regular file. Choose a recording or clip.',
       'request',
     )
+  return false
+}
+async function isFolder(path: string) {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
+}
+function fileSource(file: FileHandle, size: number): Source {
+  return {
+    size,
+    bytes: async (offset, n) => {
+      const buf = Buffer.alloc(n)
+      let pos = 0
+      while (pos < n) {
+        const { bytesRead } = await file.read(buf, pos, n - pos, offset + pos)
+        requireValue(bytesRead, 'Recording changed during read.')
+        pos += bytesRead
+      }
+      return buf
+    },
+  }
+}
+function folderInput(path: string, handles: FileHandle[]): Directory {
+  return {
+    kind: 'directory',
+    entry: async (name) => {
+      const target = join(path, name)
+      try {
+        if (!(await stat(target)).isFile()) return null
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+        throw fileRefusal(e, 'input')
+      }
+      let file: FileHandle
+      try {
+        file = await open(target, 'r')
+      } catch (e) {
+        throw fileRefusal(e, 'input')
+      }
+      handles.push(file)
+      return fileSource(file, (await file.stat()).size)
+    },
+  }
 }
 async function requireOutputFolder(path: string) {
   try {
@@ -278,7 +347,8 @@ async function run() {
     )
   }
   const { values, positionals } = parsed
-  const [action, input, out] = positionals
+  const [action, input] = positionals
+  const out = positionals[action === 'companion' ? 3 : 2]
   if (!action || action === 'help') {
     console.log(usage)
     return
@@ -287,6 +357,7 @@ async function run() {
   const allowed: Record<string, string[]> = {
     describe: ['frame', 'time'],
     frame: ['time'],
+    companion: ['time'],
     inspect: filters,
     quality: ['near', 'far', 'confidence', 'stride'],
     points: filters,
@@ -298,11 +369,14 @@ async function run() {
   check(
     Object.hasOwn(allowed, action) &&
       input &&
-      positionals.length === (['points', 'mesh', 'extract', 'frame'].includes(action) ? 3 : 2),
+      positionals.length ===
+        (action === 'companion' ? 4 : ['points', 'mesh', 'extract', 'frame'].includes(action) ? 3 : 2),
     structured
       ? action === 'frame'
         ? 'Use ./kumo frame FILE NEW_IMAGE --time S.'
-        : 'Use ./kumo describe FILE [--frame N | --time S].'
+        : action === 'companion'
+          ? 'Use ./kumo companion RECORDING STREAM NEW_FILE --time S.'
+          : 'Use ./kumo describe FILE [--frame N | --time S].'
       : usage,
   )
   for (const key of Object.keys(values))
@@ -321,30 +395,43 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
-  if (structured) await requireInput(input)
-  let file: Awaited<ReturnType<typeof open>>
-  try {
-    file = await open(input, 'r')
-  } catch (e) {
-    if (structured) throw fileRefusal(e, 'input')
-    throw e
+  const folder = structured ? await requireInput(input) : await isFolder(input)
+  const handles: FileHandle[] = []
+  let file: FileHandle | null = null
+  if (!folder) {
+    try {
+      file = await open(input, 'r')
+    } catch (e) {
+      if (structured) throw fileRefusal(e, 'input')
+      throw e
+    }
+    handles.push(file)
   }
   try {
-    const { size } = await file.stat()
-    const source: Source = {
-      size,
-      bytes: async (offset, n) => {
-        const buf = Buffer.alloc(n)
-        let pos = 0
-        while (pos < n) {
-          const { bytesRead } = await file.read(buf, pos, n - pos, offset + pos)
-          requireValue(bytesRead, 'Recording changed during read.')
-          pos += bytesRead
-        }
-        return buf
-      },
+    const source = file ? fileSource(file, (await file.stat()).size) : null
+    const opened = await openRecording(source ?? folderInput(input, handles), {
+      video: true,
+      continuous: true,
+    })
+    if ('continuous' in opened) {
+      await runContinuous(opened, action, input, out, positionals[2], frame, time)
+      return
     }
-    const opened = await openRecording(source, { video: true })
+    if (!source)
+      throw new Refusal('invalid_magic', 'Choose a KUMO/1 recording or an MP4 or MOV video.', 'invalid')
+    if (action === 'companion') {
+      throw opened.format === 'KUMO'
+        ? new Refusal(
+            'unsupported_format',
+            'companion reads continuous recordings. Use ./kumo extract SCAN NEW_DIRECTORY --frame N for a KUMO/1 scan.',
+            'unsupported',
+          )
+        : new Refusal(
+            'missing_depth',
+            'This clip has no depth, confidence, pose, calibration or tracking samples.',
+            'unavailable',
+          )
+    }
     if (action === 'describe') {
       argument(frame === undefined || time === undefined, 'Choose --frame or --time, not both.')
       const selection = time === undefined ? null : selectTime(opened.timeline, time)
@@ -494,8 +581,138 @@ async function run() {
       })
     else throw e
   } finally {
-    await file.close()
+    for (const handle of handles) await handle.close()
   }
+}
+
+async function runContinuous(
+  opened: OpenedContinuous,
+  action: string,
+  input: string,
+  out: string,
+  stream: string,
+  frame: number | undefined,
+  time: string | undefined,
+) {
+  if (action === 'describe') {
+    argument(frame === undefined || time === undefined, 'Choose --frame or --time, not both.')
+    const selection = time === undefined ? null : selectTime(opened.timeline, time)
+    const index = selection ? selection.sample.index : frame
+    const at =
+      index === undefined
+        ? undefined
+        : { index, time: selection?.ticks ? selection.ticks.requested : (opened.timeline.starts[index] ?? 0) }
+    const description = await describeContinuous(opened, at)
+    print(selection ? { ...description, selection } : description)
+    return
+  }
+  if (action === 'frame') {
+    await saveContinuousFrame(opened, input, out, time)
+    return
+  }
+  if (action === 'companion') {
+    await saveCompanion(opened, stream, out, time)
+    return
+  }
+  const refusal = continuousUnavailable(opened, action)
+  refuse(refusal.issue, refusal.details)
+}
+
+async function saveContinuousFrame(
+  opened: OpenedContinuous,
+  input: string,
+  out: string,
+  time: string | undefined,
+) {
+  argument(time !== undefined, 'Give --time S in seconds. Use describe --frame N to inspect by index.')
+  argument(extname(out).toLowerCase() === '.png', 'Choose a new .png path for a video frame.')
+  const image = opened.streams.find((s) => s.streamId === 'image')
+  if (image?.unavailable === 'mcap_image_unsupported')
+    throw new Refusal(
+      'mcap_image_unsupported',
+      'Saving an image from a single-file MCAP recording is not supported yet. Use describe --time and companion to read its samples, or record a .kumoc package.',
+      'unsupported',
+      { encoding: image.encoding },
+    )
+  if (image?.unavailable)
+    throw new Refusal(
+      image.unavailable,
+      `Images in this recording cannot be decoded (${image.unavailable}).`,
+      'unsupported',
+      { encoding: image.encoding },
+    )
+  const selection = selectTime(opened.timeline, time)
+  if (await exists(out))
+    throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  await requireOutputFolder(out)
+  const videoFile = opened.continuous.videoFile
+  if (!videoFile)
+    throw new Refusal('mcap_image_unsupported', 'This recording has no video file.', 'unsupported')
+  const saved = await decodeFrame(join(input, videoFile), out, selection, 'mp4')
+  const t = selection.ticks ? selection.ticks.requested : 0
+  const samples = await continuousSamples(opened, selection.sample.index, t)
+  print({
+    path: resolve(out),
+    recordingId: opened.recordingId,
+    format: opened.format,
+    ...selection,
+    captureNs: String(imageCaptureNs(opened, selection.sample.index)),
+    image: saved,
+    operations: continuousOperations(opened, samples),
+  })
+}
+
+async function saveCompanion(
+  opened: OpenedContinuous,
+  stream: string,
+  out: string,
+  time: string | undefined,
+) {
+  argument(time !== undefined, 'Give --time S in seconds.')
+  argument(
+    (companionStreams as readonly string[]).includes(stream),
+    `Choose a stream: ${companionStreams.join(', ')}.`,
+  )
+  const streamId = stream as CompanionStreamId
+  const selection = selectTime(opened.timeline, time)
+  const imageNs = imageCaptureNs(opened, selection.sample.index)
+  const t = selection.ticks ? selection.ticks.requested : 0
+  const found = await companionAt(opened, streamId, t, imageNs, false)
+  if (found.index === null || found.gap) {
+    const detail = found.gap
+      ? `The ${streamId} stream has a gap from ${found.gap.start} s to ${found.gap.end} s. The last sample before it is at ${found.time} s.`
+      : found.reason === 'after_last_sample'
+        ? `The ${streamId} stream ended before this time.`
+        : `No ${streamId} sample is at or before this time.`
+    throw new Refusal(`missing_${streamId}`, detail, 'unavailable', {
+      recordingId: opened.recordingId,
+      selection,
+      companion: found,
+    })
+  }
+  if (await exists(out))
+    throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  await requireOutputFolder(out)
+  const payload = await companionPayload(opened, streamId, found.index)
+  try {
+    await save(out, payload.bytes)
+  } catch (e) {
+    throw fileRefusal(e, 'output')
+  }
+  print({
+    path: resolve(out),
+    recordingId: opened.recordingId,
+    format: opened.format,
+    ...found,
+    file: payload.file,
+    ...('value' in payload ? { value: payload.value } : {}),
+    image: {
+      sampleId: selection.sampleId,
+      time: selection.actual,
+      captureNs: String(imageNs),
+    },
+    selection,
+  })
 }
 
 function refuseVideo(opened: OpenedVideo, action: string) {
