@@ -140,18 +140,23 @@ struct Instrument: View {
       let recording = scanner.phase == .recording
       modes(recording)
       Button {
-        if recording { scanner.finish() } else { scanner.start() }
+        if recording { scanner.finish() } else { scanner.record() }
       } label: {
         ZStack {
           Circle().stroke(.white, lineWidth: 3).frame(width: 78, height: 78)
           RoundedRectangle(cornerRadius: recording ? 7 : 34)
             .fill(recording ? Color(red: 1, green: 0.34, blue: 0.25) : mint)
             .frame(width: recording ? 32 : 66, height: recording ? 32 : 66)
+            .opacity(scanner.armed ? 0.45 : 1)
+            .scaleEffect(scanner.armed ? 0.86 : 1)
         }.frame(width: 90, height: 90)
+          .animation(.easeOut(duration: 0.16), value: scanner.armed)
       }
       .disabled(!recording && !scanner.tracking)
       .opacity(recording || scanner.tracking ? 1 : 0.45)
-      .accessibilityLabel(recording ? "Stop and save" : "Record")
+      .accessibilityLabel(
+        recording ? "Stop and save" : scanner.armed ? "Cancel waiting to record" : "Record"
+      )
       .sensoryFeedback(.impact(weight: .light), trigger: recording)
     }
   }

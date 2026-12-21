@@ -28,6 +28,7 @@ enum CaptureLimits {
   static let gap: UInt64 = 100_000_000
   static let run: UInt64 = 500_000_000
   static let spaceCheck: UInt64 = 1_000_000_000
+  static let keyGap: UInt64 = 1_000_000_000
   static let bitsPerPixel = 0.07
 }
 
@@ -95,7 +96,7 @@ final class Ledger {
   private var state = LedgerState()
   private var open: [DropKey: DropRun] = [:]
   private var held: [DropKey: DropRun] = [:]
-  private var awaitingKey = false
+  private var awaitingKey = true
   private var forceKey = false
 
   private func locked<T>(_ body: () -> T) -> T {
@@ -129,7 +130,7 @@ final class Ledger {
           state.items < CaptureLimits.items && state.bytes + bytes <= CaptureLimits.sensorBytes
         }
       guard fits else {
-        record(stream, "writer backlog", time)
+        record(stream, "queue_full", time)
         return false
       }
       reserve(stream, bytes)
@@ -144,11 +145,11 @@ final class Ledger {
         return false
       }
       if awaitingKey && !key {
-        record(.image, "awaiting keyframe", time)
+        record(.image, "awaiting_keyframe", time)
         return false
       }
       guard state.items < CaptureLimits.items, state.bytes + bytes <= CaptureLimits.bytes else {
-        record(.image, "writer backlog", time)
+        record(.image, "queue_full", time)
         awaitingKey = true
         forceKey = true
         return false
@@ -197,7 +198,16 @@ final class Ledger {
     locked { record(stream, reason, time) }
   }
 
+  func refuse(bytes: Int, time: UInt64, reason: String) {
+    locked {
+      unreserve(.image, bytes)
+      record(.image, reason, time)
+      awaitingKey = true
+    }
+  }
+
   private func record(_ stream: CaptureStream, _ reason: String, _ time: UInt64) {
+    if stream == .image { forceKey = true }
     let key = DropKey(stream: stream, reason: reason)
     state.dropped[key, default: 0] += 1
     if var run = open[key], time <= run.last + CaptureLimits.run {
@@ -293,6 +303,7 @@ final class Engine {
   private var bitrate = 0
   private var running = true
   private var origin: UInt64?
+  private var lastImage: UInt64?
   private var previous: UInt64 = 0
   private var latest: UInt64 = 0
   private var observed: TrackingLabel?
@@ -331,7 +342,7 @@ final class Engine {
       if time - previous > CaptureLimits.gap {
         event(
           previous, "gap", .image, 0,
-          ["from": String(previous), "to": String(time), "cause": "no camera frames"])
+          ["from": String(previous), "to": String(time), "cause": "no_camera_frames"])
       }
     }
     previous = time
@@ -342,7 +353,7 @@ final class Engine {
       if label.reason == "relocalizing", observed?.reason != "relocalizing" {
         event(time, "reset", .pose, 0, ["cause": "relocalizing"])
       } else if label.state == "notAvailable", let observed, observed.state != "notAvailable" {
-        event(time, "reset", .pose, 0, ["cause": "tracking lost"])
+        event(time, "reset", .pose, 0, ["cause": "tracking_lost"])
       }
       observed = label
     }
@@ -411,8 +422,7 @@ final class Engine {
       for stream in missing.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
         present(stream, end)
       }
-      var info = detail
-      info["lastSample"] = origin == nil ? "none" : String(previous)
+      let info = detail
       let pending = encoder
       encoder = nil
       output.async { [self] in
@@ -452,12 +462,13 @@ final class Engine {
         try writer.event(dropEvent(run))
         ledger.count(.events, 1, size: writer.bytes)
       }
-      var info = detail
-      info["reason"] = reason.rawValue
-      try writer.event(CaptureEvent(time: end, kind: "end", stream: nil, count: 0, detail: info))
-      ledger.count(.events, 1, size: writer.bytes)
+      if !detail.isEmpty {
+        try writer.event(
+          CaptureEvent(time: end, kind: "interruption", stream: nil, count: 0, detail: detail))
+        ledger.count(.events, 1, size: writer.bytes)
+      }
       try writer.finish(reason: reason.rawValue, time: end)
-      ledger.count(.events, 0, size: writer.bytes)
+      ledger.count(.events, 1, size: writer.bytes)
       return summary
     } catch {
       _ = ledger.fail(error.localizedDescription)
@@ -482,7 +493,7 @@ final class Engine {
       run.first, "gap", stream, run.count,
       [
         "from": String(run.first), "to": String(run.last), "until": String(time),
-        "cause": stream == .pose ? "tracking not available" : "not provided",
+        "cause": stream == .pose ? "tracking_not_available" : "not_provided",
       ])
   }
 
@@ -568,7 +579,7 @@ final class Engine {
         buffer, width: w, height: h, bytes: 4, format: kCVPixelFormatType_DepthFloat32)
     else {
       ledger.lose(.depth, bytes: size)
-      ledger.drop(.depth, "unsupported layout", time)
+      ledger.drop(.depth, "unsupported_layout", time)
       return
     }
     enqueue(.depth, bytes: size, time: time) {
@@ -586,7 +597,7 @@ final class Engine {
         buffer, width: w, height: h, bytes: 1, format: kCVPixelFormatType_OneComponent8)
     else {
       ledger.lose(.confidence, bytes: size)
-      ledger.drop(.confidence, "unsupported layout", time)
+      ledger.drop(.confidence, "unsupported_layout", time)
       return
     }
     enqueue(.confidence, bytes: size, time: time) {
@@ -600,16 +611,18 @@ final class Engine {
         width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
     }
     guard let encoder else {
-      ledger.drop(.image, "encoder unavailable", time)
+      ledger.drop(.image, "encoder_unavailable", time)
       return
     }
     guard ledger.beginEncode() else {
-      ledger.drop(.image, "encoder busy", time)
+      ledger.drop(.image, "encoder_busy", time)
       return
     }
+    let resumed = lastImage.map { time - $0 > CaptureLimits.keyGap } ?? false
+    let force = ledger.takeForceKey() || resumed
+    lastImage = time
     let options: CFDictionary? =
-      ledger.takeForceKey()
-      ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
+      force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
     let stamp = CMTime(value: CMTimeValue(time), timescale: 1_000_000_000)
     let status = VTCompressionSessionEncodeFrame(
       encoder, imageBuffer: image, presentationTimeStamp: stamp, duration: .invalid,
@@ -619,7 +632,7 @@ final class Engine {
     }
     if status != noErr {
       ledger.endEncode()
-      ledger.drop(.image, "encoder error", time)
+      ledger.drop(.image, "encoder_error", time)
     }
   }
 
@@ -628,12 +641,27 @@ final class Engine {
   ) {
     ledger.endEncode()
     guard status == noErr, !flags.contains(.frameDropped), let sample else {
-      ledger.drop(.image, "encoder dropped", time)
+      ledger.drop(.image, "encoder_dropped", time)
       return
     }
     let size = CMSampleBufferGetTotalSampleSize(sample)
     guard ledger.admitVideo(bytes: size, key: Self.isKeyframe(sample), time: time) else { return }
-    enqueue(.image, bytes: size, time: time) { try $0.video(sample, time: time) }
+    output.async { [self] in
+      guard !ledger.failed else {
+        ledger.lose(.image, bytes: size)
+        return
+      }
+      do {
+        try writer.video(sample, time: time)
+        ledger.done(.image, bytes: size, size: writer.bytes)
+        watchSpace(time)
+      } catch ContinuousFault.invalidSample {
+        ledger.refuse(bytes: size, time: time, reason: "writer_refused")
+      } catch {
+        ledger.lose(.image, bytes: size)
+        fail(error)
+      }
+    }
   }
 
   private func makeEncoder(width: Int, height: Int) -> VTCompressionSession? {

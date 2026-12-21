@@ -10,8 +10,12 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   }
   let session = ARSession()
   @Published var phase = Phase.idle {
-    didSet { if phase != oldValue { control?.changed() } }
+    didSet {
+      if phase != .ready { armed = false }
+      if phase != oldValue { control?.changed() }
+    }
   }
+  @Published var armed = false
   @Published var mode = CaptureMode.keyframes
   @Published var layer = Layer.mesh
   @Published var guidance = "Aim at a textured surface"
@@ -51,9 +55,10 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     engine?.writer.url.lastPathComponent ?? recording?.url.lastPathComponent
   }
   var canStart: Bool {
-    guard phase == .ready, tracking, let frame = session.currentFrame else { return false }
+    guard phase == .ready, let frame = session.currentFrame else { return false }
     return Self.startable(frame)
   }
+  static let waiting = "Starting when tracking is steady"
   var elapsed: Double {
     guard phase == .recording || phase == .saving else { return 0 }
     return CACurrentMediaTime() - startedHost
@@ -120,7 +125,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   func deactivate() {
     active = false
     if phase == .recording {
-      engine?.note("interruption", ["cause": "app inactive"])
+      engine?.note("interruption", ["cause": "app_inactive"])
       finish(.interrupted)
     }
     session.pause()
@@ -129,7 +134,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   }
 
   func start(_ chosen: CaptureMode? = nil, for duration: Int? = nil) {
-    guard phase == .ready, tracking, let frame = session.currentFrame, Self.startable(frame)
+    guard phase == .ready, let frame = session.currentFrame, Self.startable(frame)
     else { return }
     let selected = chosen ?? mode
     do {
@@ -187,6 +192,19 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     } catch { fail(error.localizedDescription) }
   }
 
+  func record() {
+    guard phase == .ready else { return }
+    if armed {
+      armed = false
+      guidance = tracking ? "Tracking" : "Move slowly to start tracking"
+    } else if canStart {
+      start()
+    } else {
+      armed = true
+      guidance = Self.waiting
+    }
+  }
+
   func pulse() {
     guard phase == .recording, let engine else { return }
     let state = engine.ledger.snapshot
@@ -212,8 +230,13 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       default: hint = "Move slowly to start tracking"
       }
       if tracking != (hint == nil) { tracking = hint == nil }
-      let message = hint ?? "Tracking"
+      let message = armed ? Self.waiting : hint ?? "Tracking"
       if guidance != message { guidance = message }
+    }
+    if armed, phase == .ready, Self.startable(frame) {
+      armed = false
+      start()
+      return
     }
     guard phase == .recording, let recording, now >= next else { return }
     next = now + 1.0 / Double(hz) - 0.002
@@ -359,7 +382,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     let message = error.localizedDescription
     DispatchQueue.main.async {
       if self.phase == .recording {
-        self.finish(.sessionError, detail: ["error": message])
+        self.finish(.sessionError, detail: ["cause": "session_error", "error": message])
       } else if self.phase == .ready {
         self.fail(message)
       }
@@ -369,7 +392,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   func sessionWasInterrupted(_ session: ARSession) {
     DispatchQueue.main.async {
       if self.phase == .recording {
-        self.engine?.note("interruption", ["cause": "session interrupted"])
+        self.engine?.note("interruption", ["cause": "session_interrupted"])
         self.finish(.interrupted)
       } else if self.phase == .ready {
         session.pause()
