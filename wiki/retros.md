@@ -22,3 +22,16 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Slow:** four review rounds, each finding a new async race in the viewer (measurement, seek, open, busy state). Fixes patched one path at a time until the third round asked for an audit of every piece of transient state.
 - **Wrong:** viewer state had no owner, so any late promise could write it. Ardia screenshots time out on the viewer's render loop when the tab is in the background.
 - **Fix:** `window.kumo` now returns `superseded` for replaced requests, which makes races visible to any agent script. Future viewer briefs should require generation ownership for async state from the start and a delayed-read race check before review.
+
+## Milestone 02 (closed 2026-12-21, #25–#35)
+
+- **Human step-in:** one phone session (about 25 minutes of Shane's time). Agents drove every capture remotely through `npm run device -- record` and launch arguments, so Shane only moved the phone, covered the lens and tapped Share. Overlay appearance was his only observation by eye.
+- **Slow:** review rounds. Every first draft failed a different-model breakage review, most with three to five confirmation rounds (device tooling 4, engine 5, writer 4). Copying phone recordings over Wi-Fi ran at about 6.5 MB/s, and one 4.8 GB copy broke mid-transfer.
+- **Wrong:** AVFoundation behaviour broke two plausible designs: URL-output fragments defragment on finish, and restarted CMAF fragments collapse time gaps, so a valid time decoded a different image. Both were caught by reviewers decoding through Apple's own APIs rather than ffmpeg. A completeness heuristic in the device summary duplicated the core reader and kept failing review until it was removed.
+- **Fixes made:**
+  - `npm run device` gives agents signed builds, installs, pulls, captures, status and interrupt without clicks.
+  - The engine writes `status.json` and a metrics event, so phone cost is measured, not guessed.
+  - `npm run compare` measures both layouts with real kills.
+  - The rule went into the run's briefs: one parser (the core) owns completeness, and tooling asks it.
+  - Media briefs now require decoding through AVFoundation as well as ffmpeg.
+- **Still open:** pulls of multi-gigabyte recordings need a resumable copy or a cable, and long recordings need a reusable index (#36).
