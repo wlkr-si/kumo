@@ -227,7 +227,13 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
   }
   const quarter = track.rotation === 90 || track.rotation === 270
   const issues: Recording['issues'] = []
-  if (movie.partial)
+  if (movie.extendedEdit)
+    issues.push({
+      kind: 'missing',
+      code: 'incomplete_edit_list',
+      message: 'The initial edit list ends before later movie fragments. Recovered their complete samples.',
+    })
+  if (movie.partial && (!movie.extendedEdit || movie.trailingBytes))
     issues.push({
       kind: 'missing',
       code: 'truncated_fragment',

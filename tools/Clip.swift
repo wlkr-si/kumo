@@ -125,9 +125,30 @@ final class FragmentOutput: NSObject, AVAssetWriterDelegate {
   }
 }
 
+func hasUnindexedMedia(_ url: URL) throws -> Bool {
+  let data = try Data(contentsOf: url)
+  var offset = 0
+  var fragments = 0
+  while offset + 8 <= data.count {
+    let type = String(decoding: data[(offset + 4)..<(offset + 8)], as: UTF8.self)
+    var size = data[offset..<(offset + 4)].reduce(0) { $0 << 8 | Int($1) }
+    if size == 0 {
+      return type == "mdat" && fragments == 4 && data.count > offset + 8
+    }
+    if size == 1 {
+      guard offset + 16 <= data.count else { return false }
+      size = data[(offset + 8)..<(offset + 16)].reduce(0) { $0 << 8 | Int($1) }
+    }
+    guard size >= 8 && size <= data.count - offset else { return false }
+    if type == "moof" { fragments += 1 }
+    offset += size
+  }
+  return false
+}
+
 func writeClip(
   to url: URL, fileType: AVFileType, codec: AVVideoCodecType, rotationDegrees: Int,
-  timescale: Int, frames: [FrameRecord], totalTicks: Int
+  timescale: Int, frames: [FrameRecord], totalTicks: Int, interrupt: Bool = false
 ) throws {
   let output = url.lastPathComponent == "clip-fragmented.mp4" ? FragmentOutput() : nil
   let writer: AVAssetWriter
@@ -139,12 +160,13 @@ func writeClip(
     writer.initialSegmentStartTime = .zero
   } else {
     writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+    if interrupt { writer.movieFragmentInterval = CMTime(value: 1, timescale: 2) }
   }
   writer.movieTimeScale = CMTimeScale(timescale)
   let compression: [String: Any] = [
     AVVideoAverageBitRateKey: codec == .hevc ? 240_000 : 320_000,
     AVVideoAllowFrameReorderingKey: false,
-    AVVideoMaxKeyFrameIntervalKey: 12,
+    AVVideoMaxKeyFrameIntervalKey: interrupt ? 30 : 12,
   ]
   let colors: [String: Any] = [
     AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
@@ -159,7 +181,7 @@ func writeClip(
     AVVideoColorPropertiesKey: colors,
   ]
   let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-  input.expectsMediaDataInRealTime = false
+  input.expectsMediaDataInRealTime = interrupt
   input.mediaTimeScale = CMTimeScale(timescale)
   if rotationDegrees != 0 {
     input.transform = CGAffineTransform(rotationAngle: CGFloat(rotationDegrees) * .pi / 180)
@@ -200,6 +222,17 @@ func writeClip(
       throw ClipError("Could not append frame \(frame.index): \(String(describing: writer.error))")
     }
   }
+  if interrupt {
+    let deadline = Date().addingTimeInterval(5)
+    while try !hasUnindexedMedia(url) {
+      guard writer.status == .writing && Date() < deadline else {
+        throw ClipError("Expected four complete fragments followed by unindexed media")
+      }
+      Thread.sleep(forTimeInterval: 0.01)
+    }
+    kill(getpid(), SIGKILL)
+    throw ClipError("Failed to interrupt the fixture writer")
+  }
   writer.endSession(
     atSourceTime: CMTime(value: CMTimeValue(totalTicks), timescale: CMTimeScale(timescale)))
   input.markAsFinished()
@@ -218,6 +251,15 @@ func writeClip(
 
 @main struct Clip {
   static func main() throws {
+    let interruptedFrames = timeline(
+      durations: Array(repeating: 3000, count: 81), timescale: clipTimescale)
+    if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--interrupt" {
+      try writeClip(
+        to: URL(fileURLWithPath: CommandLine.arguments[2]), fileType: .mp4, codec: .h264,
+        rotationDegrees: 0, timescale: clipTimescale, frames: interruptedFrames, totalTicks: 243000,
+        interrupt: true)
+      return
+    }
     let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let durations = (0..<48).map { index -> Int in
@@ -246,6 +288,15 @@ func writeClip(
         to: staging.appendingPathComponent(job.0), fileType: job.1, codec: job.2,
         rotationDegrees: job.3, timescale: clipTimescale, frames: job.4, totalTicks: job.5)
     }
+    let interruptedName = "clip-interrupted.mp4"
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    child.arguments = ["--interrupt", staging.appendingPathComponent(interruptedName).path]
+    try child.run()
+    child.waitUntilExit()
+    guard child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL else {
+      throw ClipError("Expected interrupted URL writer")
+    }
     let spec = ClipSpec(
       width: frameWidth, height: frameHeight,
       files: [
@@ -260,6 +311,10 @@ func writeClip(
           height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0,
           frames: Array(mainFrames.dropLast())),
         FileRecord(
+          file: interruptedName, codec: "avc1", container: "mp4", width: frameWidth,
+          height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0,
+          frames: Array(interruptedFrames.prefix(75))),
+        FileRecord(
           file: "clip.mov", codec: "avc1", container: "mov", width: frameWidth,
           height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0, frames: mainFrames),
         FileRecord(
@@ -273,7 +328,8 @@ func writeClip(
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     let json = try encoder.encode(spec)
     try json.write(to: staging.appendingPathComponent("clip.json"), options: .atomic)
-    for name in jobs.map({ $0.0 }) + ["clip.json"] {
+    let names = jobs.map { $0.0 } + [interruptedName]
+    for name in names + ["clip.json"] {
       let destination = output.appendingPathComponent(name)
       if FileManager.default.fileExists(atPath: destination.path) {
         try FileManager.default.removeItem(at: destination)
@@ -281,7 +337,7 @@ func writeClip(
       try FileManager.default.moveItem(at: staging.appendingPathComponent(name), to: destination)
     }
     print(
-      "Synthetic clips · \(mainFrames.count) frames at \(clipTimescale) ticks/s · hevc \(hevcFrames.count) frames · \(jobs.map { $0.0 }.joined(separator: ", "))"
+      "Synthetic clips · \(mainFrames.count) frames at \(clipTimescale) ticks/s · hevc \(hevcFrames.count) frames · \(names.joined(separator: ", "))"
     )
   }
 }

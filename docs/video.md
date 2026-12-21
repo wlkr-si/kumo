@@ -25,7 +25,7 @@ out=$(mktemp -d)
 
 ## Fragmented video and recovery
 
-A self-contained fragmented MP4 has an initial `moov` with `mvex` and track defaults, followed by movie fragments (`moof`) and media data (`mdat`). Kumo combines any initial samples with the fragment runs, applies track edits and reads sync flags for decoding. It follows decode times and signed version 1 composition offsets across fragment boundaries. Optional seek indexes (`sidx` and `mfra`) are skipped. The movie duration uses `mehd` when available. Time selection always uses the available samples.
+A self-contained fragmented MP4 has an initial `moov` with `mvex` and track defaults, followed by movie fragments (`moof`) and media data (`mdat`). Kumo combines any initial samples with the fragment runs, applies track edits and reads sync flags for decoding. It follows decode times and signed version 1 composition offsets across fragment boundaries. Optional seek indexes (`sidx` and `mfra`) are skipped. The movie duration uses `mehd` when available in a complete file. Time selection always uses the available samples.
 
 ```sh
 ./kumo describe dist/clip-fragmented.mp4 --time 0.9
@@ -34,6 +34,10 @@ A self-contained fragmented MP4 has an initial `moov` with `mvex` and track defa
 ```
 
 The first command selects frame 23. The cut copy reports `status: "partial"`, 47 complete images and a `truncated_fragment` issue. Its span ends at 2.1 s, so the last command returns `out_of_range`. A cut through metadata discards the unfinished box. When the run table is complete, Kumo retains every whole sample in a short final payload. `trailingBytes` counts bytes present but ignored, including an unusable fragment header when no sample from it survived. A cut between samples can leave zero trailing bytes. A clean stop between whole fragments can be indistinguishable from a complete movie. Exact frame extraction still depends on the decoder accepting the surviving file.
+
+Try `./kumo describe dist/clip-interrupted.mp4 --time 1` to select frame 30 of 75 after an interrupted AVAssetWriter recording. The URL writer stores media before the fragment table that identifies the samples. Kumo counts a final unreferenced `mdat` box, including its header, in `trailingBytes`. When the last edit ends at the end of the initial samples and later fragments extend beyond an absent or shorter `mehd` duration, Kumo extends that edit for presentation and reports `partial` with `incomplete_edit_list`. The original edit list stays in the recording ID. A shorter intentional trim within the initial samples still applies.
+
+If only the initialization segment survives, a fragmented clip reports `partial`, zero images and a null span. When the initial table precedes a cut media box, complete samples in that box are also recoverable. Long captures can have more than 10,000 top-level boxes. The reader caps fragment samples, media boxes and fragment boxes at two million each.
 
 Use a single file with initialization metadata and media together. `unsupported_fragmented` covers fragments without `mvex` in their movie metadata, repeated or decreasing sequence numbers, encrypted runs marked by `senc`, and unrecognized fragment field versions or flags. A file missing the entire `moov` returns `truncated_container`. Invalid offsets, inconsistent tables and malformed fields inside complete boxes remain errors.
 
