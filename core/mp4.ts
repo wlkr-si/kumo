@@ -1226,6 +1226,7 @@ function buildVideoSamples(
     if (!hasEditList) {
       presented = true
       presentationTime = mediaPresentationTime
+      duration = visEnd - mediaPresentationTime
     } else if (editSegments.length > 0) {
       let matched: EditSegment | null = null
       for (const seg of editSegments) {
@@ -1246,9 +1247,8 @@ function buildVideoSamples(
         const segOffset = matched.movieStart - matched.mediaStart
         const clippedStart = Math.max(mediaPresentationTime, matched.mediaStart)
         const clippedEnd = Math.min(visEnd, matched.mediaEnd)
-        const clipped = clippedStart > mediaPresentationTime || clippedEnd < visEnd
         presentationTime = clippedStart + segOffset
-        duration = clipped ? clippedEnd - clippedStart : mediaDuration
+        duration = clippedEnd - clippedStart
         decodeTime = mediaDecodeTime + segOffset
       } else {
         const refSeg =
