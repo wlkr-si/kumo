@@ -1272,20 +1272,12 @@ export async function annexBFrames(opened: OpenedContinuous, index: number) {
       const ref = images[i].ref
       if (!ref) throw new RecordingError('invalid_sample', 'The image has no MCAP message.')
       const record = await readMessageRecord(source, mcap, ref)
-      if (i < index) {
-        const delta = Number(images[i + 1].captureNs - images[i].captureNs)
-        if (
-          record.sequence === null ||
-          ((record.sequence + 1) >>> 0) !== nextSequence ||
-          delta <= 0 ||
-          delta > heldFactor * opened.timeline.nominal
+      if (i < index && (record.sequence === null || ((record.sequence + 1) >>> 0) !== nextSequence))
+        throw new Refusal(
+          'missing_reference',
+          'The H.264 image sequence is interrupted. Choose an image at or after the next keyframe.',
+          'invalid',
         )
-          throw new Refusal(
-            'missing_reference',
-            'The H.264 image sequence is interrupted. Choose an image at or after the next keyframe.',
-            'invalid',
-          )
-      }
       nextSequence = record.sequence
       const fields = decodeFields(record.data)
       const format = lastField(fields, 4)
