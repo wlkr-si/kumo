@@ -170,6 +170,7 @@ final class McapWriter {
 
   private var file: FileHandle?
   private var closed = false
+  private var failed = false
   private var fileOffset: UInt64 = 0
   private var dataSectionCrc: UInt32 = 0
 
@@ -273,6 +274,7 @@ final class McapWriter {
     do {
       try handle.synchronize()
     } catch {
+      failed = true
       throw McapError.io(error.localizedDescription)
     }
   }
@@ -508,9 +510,11 @@ final class McapWriter {
 
   func preservePartial() {
     guard !closed else { return }
-    try? flushChunk()
-    if let handle = file {
-      try? handle.synchronize()
+    if !failed {
+      try? flushChunk()
+      if !failed, let handle = file {
+        try? handle.synchronize()
+      }
     }
     closeHandle()
   }
@@ -524,8 +528,8 @@ final class McapWriter {
   }
 
   private func ensureOpen() throws {
-    guard !closed, file != nil else {
-      throw McapError.invalidState("MCAP writer is closed.")
+    guard !closed, !failed, file != nil else {
+      throw McapError.invalidState("MCAP writer is closed or failed.")
     }
   }
 
@@ -549,6 +553,7 @@ final class McapWriter {
       try handle.write(contentsOf: data)
       fileOffset += UInt64(data.count)
     } catch {
+      failed = true
       throw McapError.io(error.localizedDescription)
     }
   }

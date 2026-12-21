@@ -849,8 +849,15 @@ final class PackageWriter: CaptureWriter {
   private var videoWidth: Int?
   private var videoHeight: Int?
   private var videoFrames = 0
+  private var durableVideoFrames = 0
+  private var durableCounts: [CaptureStream: Int] = {
+    var dict: [CaptureStream: Int] = [:]
+    for stream in CaptureStream.allCases { dict[stream] = 0 }
+    return dict
+  }()
   private var framesInSegment = 0
   private var manifestBytes = 0
+  private var sensorFlushFailed = false
   private var closed = false
 
   var bytes: Int {
@@ -940,11 +947,7 @@ final class PackageWriter: CaptureWriter {
       if framesInSegment > 0 && validated.keyframe,
         let writer = assetWriter, let sink = videoSink
       {
-        do {
-          try sensors.writer.flushChunk()
-        } catch {
-          throw ContinuousFault.writeFailed(error.localizedDescription)
-        }
+        try flushSensorsForVideo()
         writer.flushSegment()
         sink.waitForSegment()
         if let err = sink.lastError {
@@ -1015,59 +1018,89 @@ final class PackageWriter: CaptureWriter {
     closed = true
     var finishError: Error?
 
-    if let pending = pendingFrame {
-      let rawTailTicks =
-        time > pending.timeNs
-        ? roundedMicroseconds(time - pending.timeNs) : nominalDurationTicks
-      let clamped = min(rawTailTicks, nominalDurationTicks * 2, Self.maxSampleDurationTicks)
-      let tailTicks = max(1, clamped)
-      do {
-        try appendFrame(pending, durationTicks: tailTicks)
-      } catch {
-        finishError = finishError ?? error
-      }
-      pendingFrame = nil
-    }
-
-    if let writer = assetWriter, let input = videoInput, let sink = videoSink {
-      do {
-        try sensors.writer.flushChunk()
-      } catch {
-        finishError = finishError ?? ContinuousFault.writeFailed(error.localizedDescription)
-      }
-      input.markAsFinished()
-      let done = DispatchSemaphore(value: 0)
-      writer.finishWriting { done.signal() }
-      done.wait()
-      sink.close()
-      assetWriter = nil
-      videoInput = nil
-      framesInSegment = 0
-      if let err = sink.lastError {
-        finishError = finishError ?? ContinuousFault.writeFailed(err.localizedDescription)
-      } else if writer.status != .completed {
+    if assetWriter != nil {
+      var sensorsDurable = false
+      if !sensorFlushFailed {
+        do {
+          try flushSensorsForVideo()
+          sensorsDurable = true
+        } catch {
+          finishError = finishError ?? error
+        }
+      } else {
         finishError =
           finishError
           ?? ContinuousFault.writeFailed(
-            writer.error?.localizedDescription ?? "Video writer did not complete.")
+            "Sensor log flush failed; withholding final video fragment.")
+      }
+
+      if sensorsDurable {
+        if let pending = pendingFrame {
+          let rawTailTicks =
+            time > pending.timeNs
+            ? roundedMicroseconds(time - pending.timeNs) : nominalDurationTicks
+          let clamped = min(rawTailTicks, nominalDurationTicks * 2, Self.maxSampleDurationTicks)
+          let tailTicks = max(1, clamped)
+          do {
+            try appendFrame(pending, durationTicks: tailTicks)
+          } catch {
+            finishError = finishError ?? error
+          }
+          pendingFrame = nil
+        }
+        if let writer = assetWriter, let input = videoInput, let sink = videoSink {
+          input.markAsFinished()
+          let done = DispatchSemaphore(value: 0)
+          writer.finishWriting { done.signal() }
+          done.wait()
+          sink.close()
+          assetWriter = nil
+          videoInput = nil
+          framesInSegment = 0
+          if let err = sink.lastError {
+            finishError = finishError ?? ContinuousFault.writeFailed(err.localizedDescription)
+          } else if writer.status != .completed {
+            finishError =
+              finishError
+              ?? ContinuousFault.writeFailed(
+                writer.error?.localizedDescription ?? "Video writer did not complete.")
+          }
+        }
+      } else {
+        pendingFrame = nil
+        if let writer = assetWriter, let sink = videoSink {
+          sink.close()
+          writer.cancelWriting()
+          assetWriter = nil
+          videoInput = nil
+          framesInSegment = 0
+        }
       }
     }
 
     let status = videoFrames == 0 ? "complete_no_video" : "complete"
-    do {
-      try sensors.writeEndEvent(
-        reason: reason,
-        time: time,
-        imageCount: videoFrames,
-        extraDetail: ["outcome": videoFrames == 0 ? "no_video" : "complete"])
-    } catch {
-      finishError = finishError ?? error
+    if !sensorFlushFailed {
+      do {
+        try sensors.writeEndEvent(
+          reason: reason,
+          time: time,
+          imageCount: videoFrames,
+          extraDetail: ["outcome": videoFrames == 0 ? "no_video" : "complete"])
+      } catch {
+        sensorFlushFailed = true
+        finishError = finishError ?? error
+      }
     }
 
-    do {
-      try sensors.writer.finish()
-    } catch {
-      finishError = finishError ?? ContinuousFault.writeFailed(error.localizedDescription)
+    if !sensorFlushFailed {
+      do {
+        try sensors.writer.finish()
+      } catch {
+        sensorFlushFailed = true
+        finishError = finishError ?? ContinuousFault.writeFailed(error.localizedDescription)
+      }
+    } else {
+      sensors.writer.preservePartial()
     }
 
     if let error = finishError {
@@ -1079,23 +1112,59 @@ final class PackageWriter: CaptureWriter {
   func preservePartial() {
     guard !closed else { return }
     closed = true
-    if let pending = pendingFrame {
-      try? appendFrame(pending, durationTicks: nominalDurationTicks)
-      pendingFrame = nil
-    }
-    if let writer = assetWriter, let sink = videoSink {
-      if framesInSegment > 0 && writer.status == .writing {
-        try? sensors.writer.flushChunk()
-        writer.flushSegment()
-        sink.waitForSegment(timeoutSeconds: 2.0)
+    var sensorsDurable = false
+    if !sensorFlushFailed {
+      do {
+        try flushSensorsForVideo()
+        sensorsDurable = true
+      } catch {
+        sensorsDurable = false
       }
-      sink.close()
-      writer.cancelWriting()
-      assetWriter = nil
-      videoInput = nil
     }
-    sensors.writer.preservePartial()
-    try? writeManifest(status: "recording", endTimeNs: nil, reason: nil)
+    if sensorsDurable {
+      if let pending = pendingFrame {
+        try? appendFrame(pending, durationTicks: nominalDurationTicks)
+        pendingFrame = nil
+      }
+      if let writer = assetWriter, let sink = videoSink {
+        if framesInSegment > 0 && writer.status == .writing {
+          writer.flushSegment()
+          sink.waitForSegment(timeoutSeconds: 2.0)
+        }
+        sink.close()
+        writer.cancelWriting()
+        assetWriter = nil
+        videoInput = nil
+      }
+      sensors.writer.preservePartial()
+      try? writeManifest(status: "recording", endTimeNs: nil, reason: nil)
+    } else {
+      pendingFrame = nil
+      if let writer = assetWriter, let sink = videoSink {
+        sink.close()
+        writer.cancelWriting()
+        assetWriter = nil
+        videoInput = nil
+      }
+      sensors.writer.preservePartial()
+      try? writeManifest(
+        status: "recording",
+        endTimeNs: nil,
+        reason: nil,
+        videoFrameOverride: durableVideoFrames,
+        countsOverride: durableCounts)
+    }
+  }
+
+  private func flushSensorsForVideo() throws {
+    do {
+      try sensors.writer.flushChunk()
+      durableVideoFrames = videoFrames
+      durableCounts = sensors.counts
+    } catch {
+      sensorFlushFailed = true
+      throw ContinuousFault.writeFailed(error.localizedDescription)
+    }
   }
 
   private func appendFrame(_ frame: PendingVideoFrame, durationTicks: UInt64) throws {
@@ -1198,13 +1267,21 @@ final class PackageWriter: CaptureWriter {
     return copy
   }
 
-  private func writeManifest(status: String, endTimeNs: UInt64?, reason: String?) throws {
+  private func writeManifest(
+    status: String,
+    endTimeNs: UInt64?,
+    reason: String?,
+    videoFrameOverride: Int? = nil,
+    countsOverride: [CaptureStream: Int]? = nil
+  ) throws {
+    let effectiveVideoFrames = videoFrameOverride ?? videoFrames
+    let sourceCounts = countsOverride ?? sensors.counts
     var counts: [String: Int] = [:]
     for stream in CaptureStream.allCases {
       if stream == .image {
-        counts[stream.rawValue] = videoFrames
+        counts[stream.rawValue] = effectiveVideoFrames
       } else {
-        counts[stream.rawValue] = sensors.counts[stream] ?? 0
+        counts[stream.rawValue] = sourceCounts[stream] ?? 0
       }
     }
     let videoInfo: PackageManifest.VideoInfo?
@@ -1215,7 +1292,7 @@ final class PackageWriter: CaptureWriter {
         timescale: Self.videoTimescale,
         width: width,
         height: height,
-        frames: videoFrames)
+        frames: effectiveVideoFrames)
     } else {
       videoInfo = nil
     }
