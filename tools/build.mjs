@@ -26,6 +26,14 @@ const dest = `.build/fixture-${randomUUID()}.kumo`
 execFileSync('.build/fixture', [dest], { stdio: 'inherit' })
 const fixture = gzipSync(readFileSync(dest)).toString('base64')
 renameSync(dest, 'dist/office.kumo')
+if (!existsSync('.build/clip') || statSync('tools/Clip.swift').mtimeMs > statSync('.build/clip').mtimeMs) {
+  execFileSync(
+    'xcrun',
+    ['swiftc', '-O', '-parse-as-library', '-o', '.build/clip', 'tools/Clip.swift'],
+    { stdio: 'inherit' },
+  )
+}
+execFileSync('.build/clip', ['dist'], { stdio: 'inherit' })
 await build({
   entryPoints: ['cli/main.ts'],
   bundle: true,
