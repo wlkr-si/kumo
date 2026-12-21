@@ -25,7 +25,7 @@ out=$(mktemp -d)
 
 ## Selecting by time
 
-One function in `core/select.ts` selects samples for both inputs. Each sample is shown from its presentation time until the next sample starts. Video uses integer ticks of the track timescale. A requested time is rounded to the nearest tick first, with halves rounding up, and the rounded time is what is checked against the span and boundaries. A request a fraction of a tick before zero therefore selects the first frame. KUMO uses the recorded seconds.
+One function in `core/select.ts` selects samples for both inputs. Each sample is shown from its presentation time until the next sample starts. Video uses integer ticks of the track timescale. A requested time is read as an exact decimal, so `1.3333125` at timescale 24000 is exactly 31999.5 ticks. It is rounded to the nearest tick with integer arithmetic, halves rounding up, and the rounded time is checked against the span and boundaries. A request less than half a tick before zero therefore selects the first frame. Programmatic callers may pass a number, which is read through its shortest round-trip decimal (`String(n)`). KUMO uses the recorded seconds and compares the request as the nearest double, the same way the file's JSON times are read. `requestTime(time, scale)` in `core/select.ts` does this conversion for both inputs, and `selectTime` uses it.
 
 - A time exactly on a boundary selects the later sample. Of samples sharing a timestamp, the last one in presentation order wins.
 - The last sample ends after its container duration for video or 1/hz for KUMO. A time at or after that end, or before the first sample, gives `out_of_range` with the available span.

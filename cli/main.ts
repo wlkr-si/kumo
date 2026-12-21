@@ -24,7 +24,7 @@ import {
   type Opened,
   type OpenedVideo,
 } from '../core/recording.ts'
-import { heldFactor, type Selection, selectTime } from '../core/select.ts'
+import { heldFactor, requestTime, type Selection, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 
 const usage = [
@@ -46,15 +46,15 @@ const usage = [
   '  Pixel coordinates are zero-based in the native depth grid. Output paths must be new.',
   '  FILE is a KUMO/1 scan or an H.264 MP4/MOV clip, detected from its content. SCAN commands need depth.',
   '  Frames  --frame N is zero-based in presentation order. --time S is seconds from the start of the',
-  '          recording. Video times first round to the nearest tick of the track time base, halves',
-  '          rounding up, and the rounded time is checked against the span and boundaries. A sample',
-  '          is shown from its time until the next sample starts, so a time exactly on a boundary',
-  '          selects the later sample, and of samples sharing a timestamp the last one wins. The last',
-  '          sample ends after its duration (video) or 1/hz (KUMO). If a sample is held longer than',
-  `          ${heldFactor} × the typical step (KUMO 1/hz, video median duration) or a hole follows it, a`,
-  '          time inside the gap selects the preceding sample and reports gap start, end and distance',
-  '          (requested minus actual seconds, to the nanosecond). Times before the first sample or at',
-  '          or after the end are out_of_range.',
+  '          recording, read as an exact decimal. Video times round to the nearest tick of the track',
+  '          time base, halves rounding up, and the rounded time is checked against the span and',
+  '          boundaries. A sample is shown from its time until the next sample starts, so a time',
+  '          exactly on a boundary selects the later sample, and of samples sharing a timestamp the',
+  '          last one wins. The last sample ends after its duration (video) or 1/hz (KUMO). If a',
+  `          sample is held longer than ${heldFactor} × the typical step (KUMO 1/hz, video median`,
+  '          duration) or a hole follows it, a time inside the gap selects the preceding sample and',
+  '          reports gap start, end and distance (requested minus actual seconds, to the nanosecond).',
+  '          Times before the first sample or at or after the end are out_of_range.',
   '  Errors  Structured reasons print {"error":{"kind","code","message"}} on stdout. Exit 1 operation',
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
@@ -327,14 +327,8 @@ async function run() {
       'Give --frame as a zero-based whole number.',
     )
   const frame = values.frame !== undefined ? scalar(values.frame, 0) : undefined
-  let time: number | undefined
-  if (values.time !== undefined) {
-    argument(
-      values.time.trim() !== '' && Number.isFinite(Number(values.time)),
-      'Give --time as a number of seconds.',
-    )
-    time = Number(values.time)
-  }
+  const time = values.time
+  if (time !== undefined) requestTime(time, null)
   const crop = values.crop !== undefined ? (list(values.crop, 6) as Box) : undefined
   if (crop)
     requireValue(
@@ -572,7 +566,7 @@ async function saveFrame(
   source: Source,
   input: string,
   out: string,
-  time: number | undefined,
+  time: string | undefined,
 ) {
   argument(time !== undefined, 'Give --time S in seconds. Use describe --frame N to inspect by index.')
   const video = opened.format !== 'KUMO'

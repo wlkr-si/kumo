@@ -37,12 +37,36 @@ export function span(timeline: Timeline): [number, number] | null {
   return [seconds(starts[0]), seconds(ends[ends.length - 1])]
 }
 
-export function selectTime(timeline: Timeline, seconds: number): Selection {
+const decimal = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
+
+function exactDecimal(input: number | string) {
+  const text = typeof input === 'number' ? (Number.isFinite(input) ? String(input) : '') : input.trim()
+  const match = decimal.exec(text)
+  if (!match || !(match[2] || match[3]) || (match[4] && Math.abs(Number(match[4])) > 400))
+    throw new Refusal('invalid_argument', 'Give --time as a decimal number of seconds.', 'request')
+  const [, sign, whole, fraction = '', exponent = '0'] = match
+  const shift = Number(exponent) - fraction.length
+  let numerator = BigInt(`${whole}${fraction}` || '0') * (shift > 0 ? 10n ** BigInt(shift) : 1n)
+  if (sign === '-') numerator = -numerator
+  return { numerator, denominator: shift < 0 ? 10n ** BigInt(-shift) : 1n, seconds: Number(text) }
+}
+
+function floorDiv(a: bigint, b: bigint) {
+  const q = a / b
+  return a % b !== 0n && a < 0n !== b < 0n ? q - 1n : q
+}
+
+export function requestTime(input: number | string, scale: number | null) {
+  const { numerator, denominator, seconds } = exactDecimal(input)
+  if (!scale) return { seconds, units: seconds }
+  const ticks = floorDiv(2n * numerator * BigInt(scale) + denominator, 2n * denominator)
+  return { seconds, units: Number(ticks) }
+}
+
+export function selectTime(timeline: Timeline, time: number | string): Selection {
   const { starts, ends, nominal, scale, recordingId, streamId } = timeline
-  if (!Number.isFinite(seconds))
-    throw new Refusal('invalid_argument', 'Give --time as a number of seconds.', 'request')
+  const { seconds, units: t } = requestTime(time, scale)
   const toSeconds = (u: number) => (scale ? u / scale : u)
-  const t = scale ? Math.round(seconds * scale) : seconds
   const available = span(timeline)
   const n = starts.length
   if (!available || t < starts[0] || t >= ends[n - 1])
