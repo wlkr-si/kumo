@@ -29,10 +29,12 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   private(set) var summary: CaptureSummary?
   private(set) var control: Control?
   private(set) var limit: Int?
+  private(set) var deadline: CFTimeInterval?
   private(set) var skipped = 0
+  private var startedHost: CFTimeInterval = 0
+  private var live: Engine?
   private let writer = DispatchQueue(label: "kumo.writer", qos: .userInitiated)
   private let frames = DispatchQueue(label: "kumo.frames", qos: .userInteractive)
-  private let feed = Latch<Engine?>(nil)
   private let context = CIContext(options: [.cacheIntermediates: false])
   private var recording: Recording?
   private var started: TimeInterval = 0
@@ -49,12 +51,17 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
     engine?.writer.url.lastPathComponent ?? recording?.url.lastPathComponent
   }
   var canStart: Bool {
-    phase == .ready && tracking && session.currentFrame?.sceneDepth?.confidenceMap != nil
+    guard phase == .ready, tracking, let frame = session.currentFrame else { return false }
+    return Self.startable(frame)
   }
   var elapsed: Double {
     guard phase == .recording || phase == .saving else { return 0 }
-    if let engine { return engine.ledger.snapshot.elapsed }
-    return Double(seconds)
+    return CACurrentMediaTime() - startedHost
+  }
+
+  static func startable(_ frame: ARFrame) -> Bool {
+    guard case .normal = frame.camera.trackingState else { return false }
+    return frame.sceneDepth?.confidenceMap != nil
   }
 
   override init() {
@@ -122,8 +129,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   }
 
   func start(_ chosen: CaptureMode? = nil, for duration: Int? = nil) {
-    guard phase == .ready, tracking, let frame = session.currentFrame,
-      frame.sceneDepth?.confidenceMap != nil
+    guard phase == .ready, tracking, let frame = session.currentFrame, Self.startable(frame)
     else { return }
     let selected = chosen ?? mode
     do {
@@ -140,7 +146,8 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
         try path.setResourceValues(flags)
         let capture = Engine(
           mode: selected, writer: output, frames: frames,
-          fps: session.configuration?.videoFormat.framesPerSecond ?? 60)
+          fps: session.configuration?.videoFormat.framesPerSecond ?? 60,
+          begin: CaptureClock.nanoseconds(frame.timestamp))
         capture.onEnd = { [weak self] reason in self?.finish(reason) }
         capture.onFail = { [weak self] message in self?.fail(message) }
         engine = capture
@@ -158,6 +165,8 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       }
       mode = selected
       limit = duration
+      startedHost = CACurrentMediaTime()
+      deadline = duration.map { startedHost + Double($0) }
       summary = nil
       lastError = nil
       started = frame.timestamp
@@ -170,7 +179,11 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       last = nil
       phase = .recording
       UIApplication.shared.isIdleTimerDisabled = true
-      if let engine { feed.set(engine) } else { consume(frame) }
+      if let engine {
+        frames.async { [self] in live = engine }
+      } else {
+        consume(frame)
+      }
     } catch { fail(error.localizedDescription) }
   }
 
@@ -238,6 +251,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       return
     }
     guard let recording else { return }
+    deadline = nil
     phase = .saving
     UIApplication.shared.isIdleTimerDisabled = false
     finishTask = UIApplication.shared.beginBackgroundTask(withName: "Save Kumo recording") {
@@ -280,10 +294,11 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
       [weak self] in
       self?.endTask()
     }
+    deadline = nil
     let frame = session.currentFrame
     session.pause()
-    feed.set(nil)
     let anchors = frame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+    defer { frames.async { [self] in if live === capture { live = nil } } }
     capture.stop(reason, detail: extra, meshes: anchors) { result in
       DispatchQueue.main.async {
         guard self.engine === capture else { return }
@@ -320,9 +335,13 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
 
   func fail(_ message: String) {
     session.pause()
-    feed.set(nil)
-    engine?.cancel()
+    if let engine {
+      summary = engine.summary
+      engine.cancel()
+      frames.async { [self] in if live === engine { live = nil } }
+    }
     engine = nil
+    deadline = nil
     UIApplication.shared.isIdleTimerDisabled = false
     endTask()
     recording = nil
@@ -333,7 +352,7 @@ final class Scanner: NSObject, ObservableObject, ARSessionDelegate {
   }
 
   func session(_ session: ARSession, didUpdate frame: ARFrame) {
-    feed.current?.ingest(frame)
+    live?.ingest(frame)
   }
 
   func session(_ session: ARSession, didFailWithError error: Error) {

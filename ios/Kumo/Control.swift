@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import UIKit
 
 struct LaunchRequest {
@@ -56,12 +57,12 @@ final class Control {
   private weak var scanner: Scanner?
   private var request: LaunchRequest?
   private var requestState: RequestState?
-  private let launched = Date()
+  private let launched = CACurrentMediaTime()
   private var written = Date.distantPast
   private var timer: Timer?
   private var thermalObserver: NSObjectProtocol?
-  private let disk = DispatchQueue(label: "kumo.status", qos: .utility)
-  let url: URL
+  let status: StatusFile
+  var url: URL { status.url }
 
   init(scanner: Scanner) {
     self.scanner = scanner
@@ -70,7 +71,7 @@ final class Control {
     ]
     .appendingPathComponent("Kumo", isDirectory: true)
     try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-    url = support.appendingPathComponent("status.json")
+    status = StatusFile(url: support.appendingPathComponent("status.json"))
     switch LaunchRequest.parse(ProcessInfo.processInfo.arguments) {
     case .success(let parsed):
       request = parsed
@@ -129,13 +130,21 @@ final class Control {
     guard let scanner else { return }
     scanner.pulse()
     if let request, requestState == .pending { attempt(request, scanner) }
-    if scanner.phase == .recording, let limit = scanner.limit, scanner.elapsed >= Double(limit) {
+    if scanner.phase == .recording, let deadline = scanner.deadline,
+      CACurrentMediaTime() >= deadline
+    {
       scanner.finish(.duration)
     }
     if Date().timeIntervalSince(written) >= 1 { publish() }
   }
 
   private func attempt(_ request: LaunchRequest, _ scanner: Scanner) {
+    if CACurrentMediaTime() - launched > Control.patience {
+      reject(
+        "Tracking and depth were not ready within \(Int(Control.patience)) s. "
+          + "Aim at a textured, well lit surface and launch again.", scanner)
+      return
+    }
     switch scanner.phase {
     case .ready where scanner.canStart:
       requestState = .started
@@ -145,12 +154,7 @@ final class Control {
       }
     case .denied, .restricted, .unavailable, .error:
       reject("Cannot record while the camera phase is \(scanner.phase.rawValue).", scanner)
-    default:
-      if Date().timeIntervalSince(launched) > Control.patience {
-        reject(
-          "Tracking and depth were not ready within \(Int(Control.patience)) s. "
-            + "Aim at a textured, well lit surface and launch again.", scanner)
-      }
+    default: break
     }
   }
 
@@ -166,17 +170,11 @@ final class Control {
   }
 
   private func capture(_ scanner: Scanner) -> Any {
-    let state: LedgerState
-    let name: String
-    let format: String
+    let summary: CaptureSummary
     if let engine = scanner.engine {
-      state = engine.ledger.snapshot
-      name = engine.writer.url.lastPathComponent
-      format = engine.mode.rawValue
-    } else if let summary = scanner.summary {
-      state = summary.state
-      name = summary.url.lastPathComponent
-      format = summary.url.pathExtension == "mcap" ? "mcap" : "package"
+      summary = engine.summary
+    } else if let last = scanner.summary {
+      summary = last
     } else if scanner.mode == .keyframes,
       let name = scanner.recordingName ?? scanner.last?.lastPathComponent
     {
@@ -188,14 +186,18 @@ final class Control {
     } else {
       return NSNull()
     }
+    let state = summary.state
     let counts = Dictionary(
       uniqueKeysWithValues: CaptureStream.allCases.map { ($0.rawValue, state.written[$0] ?? 0) })
+    let lost = Dictionary(
+      uniqueKeysWithValues: CaptureStream.allCases.map { ($0.rawValue, state.lost[$0] ?? 0) })
     let drops = state.dropped
       .map { ["stream": $0.key.stream.rawValue, "reason": $0.key.reason, "count": $0.value] }
       .sorted { "\($0["stream"]!)\($0["reason"]!)" < "\($1["stream"]!)\($1["reason"]!)" }
     return [
-      "name": name, "format": format, "counts": counts, "drops": drops, "bytes": state.size,
-      "elapsed": state.elapsed,
+      "name": summary.url.lastPathComponent, "format": summary.mode.rawValue, "counts": counts,
+      "drops": drops, "lost": lost, "lostTotal": state.lost.values.reduce(0, +),
+      "unwritten": state.items, "bytes": state.size, "evidenceSeconds": state.elapsed,
       "pending": ["items": state.items, "bytes": state.bytes, "encoding": state.encoding],
       "failure": orNull(state.failure),
     ] as [String: Any]
@@ -236,13 +238,44 @@ final class Control {
       "lastRecording": orNull(scanner.last?.lastPathComponent),
       "stopNotification": Control.stopName,
     ]
-    let target = url
-    disk.async {
-      guard
-        let data = try? JSONSerialization.data(
-          withJSONObject: body, options: [.prettyPrinted, .sortedKeys])
-      else { return }
-      try? data.write(to: target, options: .atomic)
+    guard
+      let data = try? JSONSerialization.data(
+        withJSONObject: body, options: [.prettyPrinted, .sortedKeys])
+    else { return }
+    status.store(data)
+  }
+}
+
+final class StatusFile {
+  let url: URL
+  let queue = DispatchQueue(label: "kumo.status", qos: .utility)
+  private let lock = NSLock()
+  private var latest: Data?
+  private var scheduled = false
+
+  init(url: URL) { self.url = url }
+
+  func store(_ data: Data) {
+    lock.lock()
+    latest = data
+    let start = !scheduled
+    scheduled = true
+    lock.unlock()
+    guard start else { return }
+    queue.async { [self] in drain() }
+  }
+
+  private func drain() {
+    while true {
+      lock.lock()
+      guard let data = latest else {
+        scheduled = false
+        lock.unlock()
+        return
+      }
+      latest = nil
+      lock.unlock()
+      try? data.write(to: url, options: .atomic)
     }
   }
 }

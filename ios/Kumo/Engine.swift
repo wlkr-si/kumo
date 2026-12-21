@@ -22,7 +22,8 @@ enum CaptureLimits {
   static let items = 360
   static let bytes = 48 * 1024 * 1024
   static let sensorBytes = 24 * 1024 * 1024
-  static let eventItems = 720
+  static let events = 256
+  static let eventBytes = 256
   static let space: Int64 = 1_000_000_000
   static let gap: UInt64 = 100_000_000
   static let run: UInt64 = 500_000_000
@@ -57,25 +58,6 @@ struct TrackingLabel: Equatable {
   var text: String { reason.map { state + ":" + $0 } ?? state }
 }
 
-final class Latch<Value> {
-  private let lock = NSLock()
-  private var value: Value
-
-  init(_ value: Value) { self.value = value }
-
-  var current: Value {
-    lock.lock()
-    defer { lock.unlock() }
-    return value
-  }
-
-  func set(_ next: Value) {
-    lock.lock()
-    value = next
-    lock.unlock()
-  }
-}
-
 struct DropKey: Hashable {
   let stream: CaptureStream
   let reason: String
@@ -91,8 +73,10 @@ struct DropRun {
 struct LedgerState {
   var written: [CaptureStream: Int] = [:]
   var dropped: [DropKey: Int] = [:]
+  var lost: [CaptureStream: Int] = [:]
   var items = 0
   var bytes = 0
+  var events = 0
   var encoding = 0
   var size = 0
   var first: UInt64?
@@ -110,7 +94,7 @@ final class Ledger {
   private let lock = NSLock()
   private var state = LedgerState()
   private var open: [DropKey: DropRun] = [:]
-  private var closed: [DropRun] = []
+  private var held: [DropKey: DropRun] = [:]
   private var awaitingKey = false
   private var forceKey = false
 
@@ -132,10 +116,13 @@ final class Ledger {
 
   func admit(_ stream: CaptureStream, bytes: Int, lane: Lane, time: UInt64) -> Bool {
     locked {
-      guard state.failure == nil else { return false }
+      guard state.failure == nil else {
+        state.lost[stream, default: 0] += 1
+        return false
+      }
       let fits =
         switch lane {
-        case .event: state.items < CaptureLimits.eventItems
+        case .event: state.events < CaptureLimits.events
         case .video:
           state.items < CaptureLimits.items && state.bytes + bytes <= CaptureLimits.bytes
         case .sensor:
@@ -145,15 +132,17 @@ final class Ledger {
         record(stream, "writer backlog", time)
         return false
       }
-      state.items += 1
-      state.bytes += bytes
+      reserve(stream, bytes)
       return true
     }
   }
 
   func admitVideo(bytes: Int, key: Bool, time: UInt64) -> Bool {
     locked {
-      guard state.failure == nil else { return false }
+      guard state.failure == nil else {
+        state.lost[.image, default: 0] += 1
+        return false
+      }
       if awaitingKey && !key {
         record(.image, "awaiting keyframe", time)
         return false
@@ -165,18 +154,35 @@ final class Ledger {
         return false
       }
       awaitingKey = false
-      state.items += 1
-      state.bytes += bytes
+      reserve(.image, bytes)
       return true
     }
   }
 
+  private func reserve(_ stream: CaptureStream, _ bytes: Int) {
+    state.items += 1
+    state.bytes += bytes
+    if stream == .events { state.events += 1 }
+  }
+
+  private func unreserve(_ stream: CaptureStream, _ bytes: Int) {
+    state.items -= 1
+    state.bytes -= bytes
+    if stream == .events { state.events -= 1 }
+  }
+
   func done(_ stream: CaptureStream, bytes: Int, size: Int) {
     locked {
-      state.items -= 1
-      state.bytes -= bytes
+      unreserve(stream, bytes)
       state.written[stream, default: 0] += 1
       state.size = size
+    }
+  }
+
+  func lose(_ stream: CaptureStream, bytes: Int) {
+    locked {
+      unreserve(stream, bytes)
+      state.lost[stream, default: 0] += 1
     }
   }
 
@@ -184,13 +190,6 @@ final class Ledger {
     locked {
       state.written[stream, default: 0] += amount
       state.size = size
-    }
-  }
-
-  func release(bytes: Int) {
-    locked {
-      state.items -= 1
-      state.bytes -= bytes
     }
   }
 
@@ -206,20 +205,38 @@ final class Ledger {
       run.last = max(run.last, time)
       open[key] = run
     } else {
-      if let run = open[key] { closed.append(run) }
+      if let run = open[key] { hold(run) }
       open[key] = DropRun(key: key, count: 1, first: time, last: time)
     }
   }
 
-  func runs(before time: UInt64?) -> [DropRun] {
+  private func hold(_ run: DropRun) {
+    guard var kept = held[run.key] else {
+      held[run.key] = run
+      return
+    }
+    kept.count += run.count
+    kept.first = min(kept.first, run.first)
+    kept.last = max(kept.last, run.last)
+    held[run.key] = kept
+  }
+
+  func claim(before time: UInt64?) -> [DropRun] {
     locked {
-      var ready = closed
-      closed = []
       for (key, run) in open where time.map({ run.last + CaptureLimits.run < $0 }) ?? true {
-        ready.append(run)
+        hold(run)
         open[key] = nil
       }
-      return ready.sorted { $0.first < $1.first }
+      var ready: [DropRun] = []
+      for run in held.values.sorted(by: { $0.first < $1.first }) {
+        if time != nil {
+          guard state.failure == nil, state.events < CaptureLimits.events else { break }
+          reserve(.events, CaptureLimits.eventBytes)
+        }
+        ready.append(run)
+        held[run.key] = nil
+      }
+      return ready
     }
   }
 
@@ -251,7 +268,9 @@ final class Ledger {
 
 struct CaptureSummary {
   let url: URL
-  let state: LedgerState
+  let mode: CaptureMode
+  let ledger: Ledger
+  var state: LedgerState { ledger.snapshot }
 }
 
 private struct Absence {
@@ -265,6 +284,7 @@ final class Engine {
   let writer: CaptureWriter
   let ledger = Ledger()
   let fps: Int
+  let begin: UInt64
   var onEnd: ((CaptureEnd) -> Void)?
   var onFail: ((String) -> Void)?
   private let frames: DispatchQueue
@@ -274,21 +294,27 @@ final class Engine {
   private var running = true
   private var origin: UInt64?
   private var previous: UInt64 = 0
+  private var latest: UInt64 = 0
+  private var observed: TrackingLabel?
   private var track: TrackingLabel?
   private var missing: [CaptureStream: Absence] = [:]
   private var checked: UInt64 = 0
   private var spaceLow = false
 
-  init(mode: CaptureMode, writer: CaptureWriter, frames: DispatchQueue, fps: Int) {
+  init(mode: CaptureMode, writer: CaptureWriter, frames: DispatchQueue, fps: Int, begin: UInt64) {
     self.mode = mode
     self.writer = writer
     self.frames = frames
     self.fps = max(1, fps)
+    self.begin = begin
   }
+
+  var summary: CaptureSummary { CaptureSummary(url: writer.url, mode: mode, ledger: ledger) }
 
   func ingest(_ frame: ARFrame) {
     guard running, !ledger.failed else { return }
     let time = CaptureClock.nanoseconds(frame.timestamp)
+    guard time >= begin else { return }
     let camera = frame.camera
     let size = camera.imageResolution
     if origin == nil {
@@ -300,25 +326,29 @@ final class Engine {
           "format": mode.rawValue, "fps": String(fps), "bitrate": String(bitrate),
           "thermal": Self.thermal(ProcessInfo.processInfo.thermalState),
         ])
-    } else if time > previous, time - previous > CaptureLimits.gap {
-      event(
-        previous, "gap", .image, 0,
-        ["from": String(previous), "to": String(time), "cause": "no camera frames"])
+    } else {
+      guard time > previous else { return }
+      if time - previous > CaptureLimits.gap {
+        event(
+          previous, "gap", .image, 0,
+          ["from": String(previous), "to": String(time), "cause": "no camera frames"])
+      }
     }
-    if time <= previous && origin != time { return }
     previous = time
+    latest = max(latest, time)
     ledger.seen(time)
     let label = TrackingLabel(camera.trackingState)
-    if label != track {
-      if label.reason == "relocalizing", track?.reason != "relocalizing" {
+    if label != observed {
+      if label.reason == "relocalizing", observed?.reason != "relocalizing" {
         event(time, "reset", .pose, 0, ["cause": "relocalizing"])
-      } else if label.state == "notAvailable", let track, track.state != "notAvailable" {
+      } else if label.state == "notAvailable", let observed, observed.state != "notAvailable" {
         event(time, "reset", .pose, 0, ["cause": "tracking lost"])
       }
-      track = label
-      submit(.tracking, bytes: 96, time: time) {
-        try $0.tracking(TrackingSample(time: time, state: label.state, reason: label.reason))
-      }
+      observed = label
+    }
+    if label != track {
+      let sample = TrackingSample(time: time, state: label.state, reason: label.reason)
+      if submit(.tracking, bytes: 96, time: time, { try $0.tracking(sample) }) { track = label }
     }
     if label.state == "notAvailable" {
       absent(.pose, time)
@@ -348,7 +378,7 @@ final class Engine {
       absent(.depth, time)
       absent(.confidence, time)
     }
-    for run in ledger.runs(before: time) { emit(run) }
+    for run in ledger.claim(before: time) { write(run) }
   }
 
   func note(_ kind: String, _ detail: [String: String]) {
@@ -374,12 +404,15 @@ final class Engine {
     _ reason: CaptureEnd, detail: [String: String], meshes: [ARMeshAnchor],
     completion: @escaping (Result<CaptureSummary, Error>) -> Void
   ) {
+    let requested = CaptureClock.nanoseconds(CACurrentMediaTime())
     frames.async { [self] in
       running = false
-      let end = origin == nil ? CaptureClock.nanoseconds(CACurrentMediaTime()) : previous
+      let end = max(previous, latest, requested)
       for stream in missing.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
         present(stream, end)
       }
+      var info = detail
+      info["lastSample"] = origin == nil ? "none" : String(previous)
       let pending = encoder
       encoder = nil
       output.async { [self] in
@@ -390,7 +423,7 @@ final class Engine {
           if let pending { VTCompressionSessionInvalidate(pending) }
           completion(
             Result {
-              try close(reason, detail: detail, meshes: meshes, end: end)
+              try close(reason, detail: info, meshes: meshes, end: end)
             })
         }
       }
@@ -405,10 +438,6 @@ final class Engine {
         domain: "kumo.capture", code: 1, userInfo: [NSLocalizedDescriptionKey: failure])
     }
     do {
-      for run in ledger.runs(before: nil) {
-        try writer.event(dropEvent(run))
-        ledger.count(.events, 1, size: writer.bytes)
-      }
       for anchor in meshes {
         guard let payload = try autoreleasepool(invoking: { try MeshPayload(anchor) }) else {
           continue
@@ -419,13 +448,17 @@ final class Engine {
             positions: payload.positions, indices: payload.indices, classes: payload.classes))
         ledger.count(.mesh, 1, size: writer.bytes)
       }
+      for run in ledger.claim(before: nil) {
+        try writer.event(dropEvent(run))
+        ledger.count(.events, 1, size: writer.bytes)
+      }
       var info = detail
       info["reason"] = reason.rawValue
       try writer.event(CaptureEvent(time: end, kind: "end", stream: nil, count: 0, detail: info))
       ledger.count(.events, 1, size: writer.bytes)
       try writer.finish(reason: reason.rawValue, time: end)
       ledger.count(.events, 0, size: writer.bytes)
-      return CaptureSummary(url: writer.url, state: ledger.snapshot)
+      return summary
     } catch {
       _ = ledger.fail(error.localizedDescription)
       writer.preservePartial()
@@ -457,8 +490,11 @@ final class Engine {
     _ time: UInt64, _ kind: String, _ stream: CaptureStream?, _ count: Int,
     _ detail: [String: String]
   ) {
+    latest = max(latest, time)
     let value = CaptureEvent(time: time, kind: kind, stream: stream, count: count, detail: detail)
-    submit(.events, bytes: 256, time: time, lane: .event) { try $0.event(value) }
+    submit(.events, bytes: CaptureLimits.eventBytes, time: time, lane: .event) {
+      try $0.event(value)
+    }
   }
 
   private func dropEvent(_ run: DropRun) -> CaptureEvent {
@@ -467,17 +503,19 @@ final class Engine {
       detail: ["reason": run.key.reason, "from": String(run.first), "to": String(run.last)])
   }
 
-  private func emit(_ run: DropRun) {
+  private func write(_ run: DropRun) {
     let value = dropEvent(run)
-    submit(.events, bytes: 256, time: run.first, lane: .event) { try $0.event(value) }
+    enqueue(.events, bytes: CaptureLimits.eventBytes, time: run.first) { try $0.event(value) }
   }
 
+  @discardableResult
   private func submit(
     _ stream: CaptureStream, bytes: Int, time: UInt64, lane: Ledger.Lane = .sensor,
     _ work: @escaping (CaptureWriter) throws -> Void
-  ) {
-    guard ledger.admit(stream, bytes: bytes, lane: lane, time: time) else { return }
+  ) -> Bool {
+    guard ledger.admit(stream, bytes: bytes, lane: lane, time: time) else { return false }
     enqueue(stream, bytes: bytes, time: time, work)
+    return true
   }
 
   private func enqueue(
@@ -486,7 +524,7 @@ final class Engine {
   ) {
     output.async { [self] in
       guard !ledger.failed else {
-        ledger.release(bytes: bytes)
+        ledger.lose(stream, bytes: bytes)
         return
       }
       do {
@@ -494,7 +532,7 @@ final class Engine {
         ledger.done(stream, bytes: bytes, size: writer.bytes)
         watchSpace(time)
       } catch {
-        ledger.release(bytes: bytes)
+        ledger.lose(stream, bytes: bytes)
         fail(error)
       }
     }
@@ -529,7 +567,7 @@ final class Engine {
       let data = try? packedPixels(
         buffer, width: w, height: h, bytes: 4, format: kCVPixelFormatType_DepthFloat32)
     else {
-      ledger.release(bytes: size)
+      ledger.lose(.depth, bytes: size)
       ledger.drop(.depth, "unsupported layout", time)
       return
     }
@@ -547,7 +585,7 @@ final class Engine {
       let data = try? packedPixels(
         buffer, width: w, height: h, bytes: 1, format: kCVPixelFormatType_OneComponent8)
     else {
-      ledger.release(bytes: size)
+      ledger.lose(.confidence, bytes: size)
       ledger.drop(.confidence, "unsupported layout", time)
       return
     }
@@ -581,7 +619,7 @@ final class Engine {
     }
     if status != noErr {
       ledger.endEncode()
-      ledger.drop(.image, "encoder error \(status)", time)
+      ledger.drop(.image, "encoder error", time)
     }
   }
 
