@@ -263,12 +263,15 @@ async function run() {
       }
       print({ ...report, trianglesByClass: labels })
     } else print({ ...report, ...(out ? { path: resolve(out) } : {}) })
+  } catch (e) {
+    if (action !== 'describe' || !(e instanceof RecordingError)) throw e
+    fail(e.issue)
   } finally {
     await file.close()
   }
 }
-run().catch((e) => {
-  const error = process.argv[2] === 'describe' && e instanceof RecordingError ? e.issue : e.message
+function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
-})
+}
+run().catch((e) => fail(e.message))

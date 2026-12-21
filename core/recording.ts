@@ -39,7 +39,7 @@ async function recordingId({ source, device, created, hz, coordinates }: Info) {
 }
 
 export async function openRecording(source: Source) {
-  const { info, frames, meshes, end, validBytes } = await readScan(source)
+  const { info, frames, meshes, end, validBytes, tailIssue } = await readScan(source)
   const frameTimes = frames.map((frame) => frame.time)
   const streams: Stream[] = frameStreams.map(([streamId, encoding, units]) => ({
     streamId,
@@ -58,7 +58,8 @@ export async function openRecording(source: Source) {
     interval: null,
   })
   const issues: Recording['issues'] = []
-  if (!end)
+  if (tailIssue) issues.push(tailIssue)
+  else if (!end)
     issues.push({
       kind: 'missing',
       code: 'missing_end',

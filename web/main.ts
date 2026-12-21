@@ -202,8 +202,9 @@ function render(refit = false) {
   state(false)
   hint('')
   const warnings = []
-  const partial = recording.issues.find((issue) => issue.code === 'missing_end')
-  if (partial) warnings.push(partial.message)
+  const partial = recording.issues.find((issue) => issue.kind === 'invalid' || issue.code === 'missing_end')
+  if (partial)
+    warnings.push(partial.kind === 'invalid' ? `Partial recording. ${partial.message}` : partial.message)
   else if (scan.end?.reason !== 'Complete') warnings.push('Recording ended early.')
   if (!showMesh && step > 1)
     warnings.push(`Preview sampled every ${step} pixels. Use the CLI for full detail.`)

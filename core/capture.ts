@@ -35,6 +35,7 @@ export type Scan = {
   end?: End
   source: Source
   validBytes: number
+  tailIssue?: RecordingError['issue']
 }
 export type XYZ = [number, number, number]
 export const classes = ['unknown', 'wall', 'floor', 'ceiling', 'table', 'seat', 'window', 'door']
@@ -77,6 +78,23 @@ function parseHeader(header: Uint8Array, offset: number) {
   }
 }
 
+function payloadBytes(row: Info | Frame | Mesh | End) {
+  switch (row.kind) {
+    case 'info':
+    case 'end':
+      return 0
+    case 'frame':
+      if (count(row.width, 4096) && count(row.height, 4096) && count(row.jpegBytes, 33554432))
+        return row.width * row.height * 9 + row.jpegBytes
+      break
+    case 'mesh':
+      if (count(row.vertices, 3e6) && count(row.faces, 4e6)) return row.vertices * 12 + row.faces * 13
+      break
+    default:
+      throw new RecordingError('unsupported_record', 'Unsupported record type.')
+  }
+}
+
 export async function readScan(source: Source): Promise<Scan> {
   const read = source.bytes
   requireRecord(
@@ -85,6 +103,7 @@ export async function readScan(source: Source): Promise<Scan> {
     'Choose a Kumo v1 recording.',
   )
   let info: Info | undefined, end: End | undefined
+  let tailIssue: Scan['tailIssue']
   const frames: Frame[] = [],
     meshes: Mesh[] = []
   let pos = 7
@@ -95,7 +114,7 @@ export async function readScan(source: Source): Promise<Scan> {
       b = sizes.getUint32(4, true)
     requireRecord(count(a, 65536) && b <= 67108864, 'invalid_length', 'Invalid record length.')
     const offset = pos + 8 + a
-    if (offset + b > source.size) break
+    if (offset > source.size) break
     const header = a + 8 <= prefix.length ? prefix.subarray(8, 8 + a) : await read(pos + 8, a)
     const row = parseHeader(header, pos + 8)
     requireRecord(
@@ -103,6 +122,14 @@ export async function readScan(source: Source): Promise<Scan> {
       'invalid_header',
       'Missing Kumo header.',
     )
+    const expected = payloadBytes(row)
+    const incomplete = offset + b > source.size
+    if (incomplete && expected !== b) {
+      const error = new RecordingError('invalid_record_length', `Invalid payload length at byte ${pos + 4}.`)
+      if (!frames.length && !meshes.length) throw error
+      tailIssue = error.issue
+      break
+    }
     switch (row.kind) {
       case 'info':
         requireRecord(
@@ -118,22 +145,11 @@ export async function readScan(source: Source): Promise<Scan> {
         info = row
         break
       case 'frame': {
-        const {
-          width: w,
-          height: h,
-          imageWidth: iw,
-          imageHeight: ih,
-          intrinsics: k,
-          jpegBytes: j,
-          time: t,
-        } = row
+        const { imageWidth: iw, imageHeight: ih, intrinsics: k, time: t } = row
         requireRecord(
-          count(w, 4096) &&
-            count(h, 4096) &&
+          expected === b &&
             count(iw, 16384) &&
             count(ih, 16384) &&
-            count(j, 33554432) &&
-            w * h * 9 + j === b &&
             numbers(k, 4) &&
             k[0] > 0 &&
             k[1] > 0 &&
@@ -144,19 +160,12 @@ export async function readScan(source: Source): Promise<Scan> {
           'invalid_frame',
           'Invalid depth frame.',
         )
-        frames.push({ ...row, offset })
+        if (!incomplete) frames.push({ ...row, offset })
         break
       }
       case 'mesh':
-        requireRecord(
-          count(row.vertices, 3e6) &&
-            count(row.faces, 4e6) &&
-            numbers(row.pose, 16) &&
-            row.vertices * 12 + row.faces * 13 === b,
-          'invalid_mesh',
-          'Invalid mesh section.',
-        )
-        meshes.push({ ...row, offset })
+        requireRecord(expected === b && numbers(row.pose, 16), 'invalid_mesh', 'Invalid mesh section.')
+        if (!incomplete) meshes.push({ ...row, offset })
         break
       case 'end':
         requireRecord(
@@ -172,15 +181,17 @@ export async function readScan(source: Source): Promise<Scan> {
         )
         end = row
         break
-      default:
-        throw new RecordingError('unsupported_record', 'Unsupported record type.')
     }
+    if (incomplete) break
     pos = offset + b
   }
-  if (!info) throw new RecordingError('missing_info', 'Missing Kumo header.', 'missing')
-  if (!frames.length && !meshes.length)
-    throw new RecordingError('missing_samples', 'No recoverable samples in this file.', 'missing')
-  return { source, info, frames, meshes, end, validBytes: pos }
+  if (!info || (!frames.length && !meshes.length))
+    throw new RecordingError(
+      info ? 'missing_samples' : 'missing_info',
+      'No recoverable samples in this file.',
+      'missing',
+    )
+  return { source, info, frames, meshes, end, validBytes: pos, tailIssue }
 }
 
 export function transform(m: number[], x: number, y: number, z: number): XYZ {
