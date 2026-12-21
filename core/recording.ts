@@ -8,6 +8,14 @@ import {
   readMovie,
   type VideoTrack,
 } from './mp4.ts'
+import {
+  type Directory,
+  isDirectory,
+  isMcap,
+  openMcapRecording,
+  openPackage,
+  type OpenedContinuous,
+} from './continuous.ts'
 import { Refusal, span, type Timeline } from './select.ts'
 
 export { RecordingError, Refusal }
@@ -57,7 +65,7 @@ export type OpenedScan = Recording & { format: 'KUMO'; index: ScanIndex; timelin
 export type OpenedVideo = Recording & { format: 'MP4' | 'MOV'; video: VideoIndex; timeline: Timeline }
 export type Opened = OpenedScan | OpenedVideo
 
-async function sha256(text: string) {
+export async function sha256(text: string) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -155,7 +163,7 @@ const truncation = new Set<string>([
   Mp4ErrorCodes.BOX_OVERRUN,
 ])
 
-function containerRefusal(e: Mp4Error) {
+export function containerRefusal(e: Mp4Error) {
   const details = { container: { code: e.code, category: e.category, offset: e.offset ?? null } }
   if (truncation.has(e.code))
     return new Refusal(
@@ -190,7 +198,7 @@ function containerRefusal(e: Mp4Error) {
   return new Refusal('invalid_container', `The video container is invalid: ${e.message}`, 'invalid', details)
 }
 
-function median(values: number[]) {
+export function median(values: number[]) {
   const sorted = values.filter((v) => v > 0).sort((a, b) => a - b)
   return sorted.length ? sorted[sorted.length >> 1] : 0
 }
@@ -300,9 +308,24 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
 
 export async function openRecording(source: Source): Promise<OpenedScan>
 export async function openRecording(source: Source, options: { video: true }): Promise<Opened>
-export async function openRecording(source: Source, options?: { video: true }): Promise<Opened> {
+export async function openRecording(
+  source: Source | Directory,
+  options: { video: true; continuous: true },
+): Promise<Opened | OpenedContinuous>
+export async function openRecording(
+  input: Source | Directory,
+  options?: { video: true; continuous?: true },
+): Promise<Opened | OpenedContinuous> {
+  if (isDirectory(input)) {
+    if (!options?.continuous)
+      throw new RecordingError('invalid_magic', 'Choose a KUMO/1 recording or an MP4 or MOV video.')
+    return openPackage(input)
+  }
+  const source = input
   const head = source.size >= 7 ? new TextDecoder().decode(await source.bytes(0, 7)) : ''
   if (head === 'KUMO/1\n') return openScan(source)
+  if (options?.continuous && source.size >= 8 && isMcap(await source.bytes(0, 8)))
+    return openMcapRecording(source)
   const unknown = () =>
     options?.video
       ? Promise.reject(

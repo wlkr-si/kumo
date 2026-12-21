@@ -68,7 +68,7 @@ Structured reasons print `{"error":{"kind","code","message"}}` on stdout, someti
 | 5 | `missing_decoder` |
 | 6 | `truncated_container`, `invalid_container`, `no_video_track`, `missing_samples` and KUMO/1 reader errors such as `invalid_magic` |
 | 7 | `decode_failed`, `exact_frame_unavailable` |
-| 8 | `input_not_found`, `input_unreadable` (a directory, FIFO or unreadable file), `output_unwritable` (a missing or read-only output folder), `file_error` |
+| 8 | `input_not_found`, `input_unreadable` (a FIFO or unreadable file; a folder is read as a [continuous package](continuous.md#reading-in-kumo)), `output_unwritable` (a missing or read-only output folder), `file_error` |
 
 For container errors, `container` gives the demuxer code and byte offset. File errors never repeat the path you gave. `describe` and `frame` also return `invalid_argument` for a missing option value or a non-integer `--frame`. A negative value may follow `--time` or `--frame` with a space or `=`. The legacy scan commands keep their previous output and errors for KUMO/1 input.
 
