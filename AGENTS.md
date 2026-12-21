@@ -4,9 +4,11 @@ Kumo is a programmable tape measure for people and AI agents. Capture a place or
 
 **First goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports.
 
+The first code change is [#2, the shared reader](https://github.com/wlkr-si/kumo/issues/2). [The tape check in #9](https://github.com/wlkr-si/kumo/issues/9) can run independently on a LiDAR iPhone. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+
 ## Pick up a task
 
-1. Read the [roadmap](docs/roadmap.md) and the [live tracker](https://github.com/wlkr-si/kumo/issues). Start with the earliest open milestone. Take an open child issue whose blockers are closed and which has no active owner. If an issue was assigned explicitly, follow that scope.
+1. Read the [roadmap](docs/roadmap.md) and the [pinned tracker](https://github.com/wlkr-si/kumo/issues/1). Start with the earliest open milestone. Take an open child issue whose blockers are closed and which has no active owner. If an issue was assigned explicitly, follow that scope.
 2. Read its acceptance criteria. Confirm the current command with `./kumo --help` after [building](docs/build.md). For a baseline use `./kumo inspect dist/office.kumo` and `./kumo quality dist/office.kumo`.
 3. Keep one observable outcome per change. Include the issue number, exact commands, a success, a failure and any unverified device behavior. Keep status and dependencies on GitHub.
 

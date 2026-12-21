@@ -6,7 +6,9 @@ Kumo is a programmable tape measure for people and AI agents. Capture a place or
 
 **Today** you can scan a room or a stationary object with a LiDAR iPhone, open the recording offline, measure between points and export geometry. The CLI returns JSON for tools and agents. Camera images and depth stay on your devices unless you share them.
 
-**Next goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports. [Roadmap](docs/roadmap.md) · [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) · [Agent guide](AGENTS.md)
+**Next goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports.
+
+[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [First contribution](https://github.com/wlkr-si/kumo/issues/2) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
 
 ## Try it on a Mac
 

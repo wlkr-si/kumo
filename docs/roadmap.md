@@ -4,6 +4,8 @@ Kumo is a programmable tape measure for people and AI agents. Capture a place or
 
 A useful recording can answer a question that nobody thought to ask at capture time. Keep the original observations available so another person, tool or future model can check an answer and improve it.
 
+**First change** — [Give scans a shared reader](https://github.com/wlkr-si/kumo/issues/2), then [support ordinary video](https://github.com/wlkr-si/kumo/issues/3) and [prove the CLI and viewer agree](https://github.com/wlkr-si/kumo/issues/4). The [tape check](https://github.com/wlkr-si/kumo/issues/9) can happen independently. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
+
 ## The demonstration we are building toward
 
 Scan an office with an iPhone. Later, put the phone on a shelf, record an ordinary video and move a keyring across the desk. Give an agent the two files and no description of the room.
@@ -19,15 +21,15 @@ The same evidence should be usable from a command, a viewer and an external agen
 
 Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. The work below is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
 
-| Milestone | What must work before moving on |
+| Milestone | What must work for completion |
 | --- | --- |
-| 01 · Two inputs | Retrieve an image at a requested time from a scan and an ordinary H.264 clip. Both clients agree on the actual time and which measurements are possible. |
-| 02 · Continuous capture | Share one recording from a real iPhone. Recover usable images through missing depth and an interrupted write. Measure timing, heat, drops, size and seek cost. |
-| 03 · Physical answers | Cite the keyring, compare fit with tape measurements, identify an unseen region and edit an isolated object. Repeat the questions with less sensor data. |
-| 04 · One place | Check a second view against landmarks withheld from calibration. Move the camera and prove the old alignment stops applying. |
-| 05 · Camera history | Retrieve a short interval from a real supported recorder. Match an exported clip, including an event across a segment boundary and an explicit recording gap. |
+| [01 · Two inputs](https://github.com/wlkr-si/kumo/milestone/1) | Retrieve an image at a requested time from a scan and an ordinary H.264 clip. Both clients agree on the actual time and which measurements are possible. |
+| [02 · Continuous capture](https://github.com/wlkr-si/kumo/milestone/2) | Share one recording from a real iPhone. Recover usable images through missing depth and an interrupted write. Measure timing, heat, drops, size and seek cost. |
+| [03 · Physical answers](https://github.com/wlkr-si/kumo/milestone/3) | Cite the keyring, compare fit with tape measurements, identify an unseen region and edit an isolated object. Repeat the questions with less sensor data. |
+| [04 · One place](https://github.com/wlkr-si/kumo/milestone/4) | Check a second view against landmarks withheld from calibration. Move the camera and prove the old alignment stops applying. |
+| [05 · Camera history](https://github.com/wlkr-si/kumo/milestone/5) | Retrieve a short interval from a real supported recorder. Match an exported clip, including an event across a segment boundary and an explicit recording gap. |
 
-The first useful release stops at milestone 01. Existing recordings must still work without conversion. The next hardware experiment only needs a phone and a stable surface. A dedicated camera is needed to establish compatibility with that device.
+Milestone 01 can ship independently. Existing recordings must still work without conversion. The next hardware experiment only needs a phone and a stable surface. A dedicated camera is needed to establish compatibility with that device.
 
 ## What must survive a change of camera
 
