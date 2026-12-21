@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, statSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
@@ -34,6 +43,17 @@ if (!existsSync('.build/clip') || statSync('tools/Clip.swift').mtimeMs > statSyn
   )
 }
 execFileSync('.build/clip', ['dist'], { stdio: 'inherit' })
+if (!existsSync('.build/frame') || statSync('tools/Frame.swift').mtimeMs > statSync('.build/frame').mtimeMs) {
+  execFileSync(
+    'xcrun',
+    ['swiftc', '-O', '-parse-as-library', '-o', '.build/frame', 'tools/Frame.swift'],
+    { stdio: 'inherit' },
+  )
+}
+const frameTemp = `dist/.kumo-frame-${randomUUID()}`
+copyFileSync('.build/frame', frameTemp)
+chmodSync(frameTemp, 0o755)
+renameSync(frameTemp, 'dist/kumo-frame')
 await build({
   entryPoints: ['cli/main.ts'],
   bundle: true,

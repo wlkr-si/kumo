@@ -12,6 +12,7 @@ const manifest = [
   'docs/field.md',
   'kumo',
   'dist/cli.mjs',
+  'dist/kumo-frame',
   'dist/index.html',
   'dist/office.kumo',
   'tools/blend.mjs',

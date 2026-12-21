@@ -14,6 +14,8 @@ npm run build
 
 `npm run build` also writes synthetic numbered clips into `dist/` with AVFoundation: `clip.mp4`, `clip.mov` and `clip-rotated.mov` contain 48 frames whose timestamps mix 1/30 s and 1/24 s steps with a 0.5 s gap, `clip-hevc.mov` is a short HEVC variant for unsupported-codec checks, and `clip.json` lists each file's frames with index, presentation time in seconds and 90000-tick units, and expected background colour. The viewer command prints the local path to a standalone HTML file. The CLI and viewer use the same generated office. The build bundles the viewer scripts, fonts and dependency licenses. `npm run package` also produces `dist/Kumo.html` and `dist/Kumo-Mac.zip`. The package uses an explicit list of files and checks the recording is synthetic.
 
+The build also compiles `dist/kumo-frame`, a small AVFoundation helper for the CLI. `dist/kumo-frame --input FILE --time-value V --time-scale S --out NEW.png` decodes the frame presented at exactly movie time V/S, applies the track's preferred transform and writes an upright PNG that must not already exist. It prints one JSON object and exits 0, or exits 2 with `{"error":{"code","message"}}` using `invalid_arguments`, `unreadable_input`, `no_video_track`, `exact_frame_unavailable`, `decode_failed` or `output_exists`. A time between frames is refused, never rounded.
+
 For a change to the reader, compare the output on the synthetic office and a deliberately incomplete copy. Preserve every complete observation and report the missing tail. Check the affected command on both a valid and an invalid input. For a viewer change, compare the same action in the viewer and the CLI.
 
 ## iPhone
