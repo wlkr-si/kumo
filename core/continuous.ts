@@ -1,5 +1,12 @@
 import { RecordingError, type Source, view } from './capture.ts'
-import { McapError, type McapFile, type McapMessageRef, readMcap, readMessage } from './mcap.ts'
+import {
+  McapError,
+  type McapFile,
+  type McapMessageRef,
+  readMcap,
+  readMessage,
+  readMessageRecord,
+} from './mcap.ts'
 import { Mp4Error, type Movie, presentationOrder, readMovie, type VideoTrack } from './mp4.ts'
 import {
   decodeBytesField,
@@ -1259,11 +1266,28 @@ export async function annexBFrames(opened: OpenedContinuous, index: number) {
   const images = opened.continuous.streams.get('image')?.samples
   if (!images?.[index]) throw new RecordingError('frame_out_of_range', 'Frame out of range.')
   const units: Uint8Array[] = []
+  let nextSequence: number | null = null
   try {
     for (let i = index; i >= 0; i--) {
       const ref = images[i].ref
       if (!ref) throw new RecordingError('invalid_sample', 'The image has no MCAP message.')
-      const fields = decodeFields(await readMessage(source, mcap, ref))
+      const record = await readMessageRecord(source, mcap, ref)
+      if (i < index) {
+        const delta = Number(images[i + 1].captureNs - images[i].captureNs)
+        if (
+          record.sequence === null ||
+          ((record.sequence + 1) >>> 0) !== nextSequence ||
+          delta <= 0 ||
+          delta > heldFactor * opened.timeline.nominal
+        )
+          throw new Refusal(
+            'missing_reference',
+            'The H.264 image sequence is interrupted. Choose an image at or after the next keyframe.',
+            'invalid',
+          )
+      }
+      nextSequence = record.sequence
+      const fields = decodeFields(record.data)
       const format = lastField(fields, 4)
       const data = lastField(fields, 3)
       if (!format || decodeStringField(format) !== 'h264' || !data)
@@ -1278,7 +1302,7 @@ export async function annexBFrames(opened: OpenedContinuous, index: number) {
       throw new RecordingError('invalid_sample', 'The image is not a valid foxglove.CompressedVideo message.')
     throw e
   }
-  throw new Refusal('decode_failed', 'No preceding H.264 keyframe was found for this image.', 'invalid')
+  throw new Refusal('missing_reference', 'No preceding H.264 keyframe was found for this image.', 'invalid')
 }
 
 export function imageMovieTime(opened: OpenedContinuous, index: number) {

@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { openAsBlob } from 'node:fs'
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { lstat, readFile, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { withTemporaryDirectory } from '../cli/temporary.ts'
 import { plainName } from '../core/continuous.ts'
 import { readMessage } from '../core/mcap.ts'
 import { decodeBytesField, decodeFields, decodeVarintField, lastField } from '../core/protobuf.ts'
@@ -220,7 +221,7 @@ function writerMetrics(events) {
   if (!event) return null
   try {
     return JSON.parse(event.detail.metrics, (_, value) =>
-      typeof value === 'object' || Number.isFinite(value) ? value : undefined,
+      typeof value === 'object' || typeof value === 'boolean' || Number.isFinite(value) ? value : undefined,
     )
   } catch {
     fail('invalid_metrics', 'The kumo.metrics/1 event must contain JSON in detail.metrics.')
@@ -284,8 +285,7 @@ async function inventory({ opened, images }) {
 }
 
 async function measure(item, indexes, replay) {
-  const dir = await mkdtemp(join(dirname(item.path), '.kumo-compare-'))
-  try {
+  return withTemporaryDirectory('kumo-compare-', async (dir) => {
     const report = await inventory(item)
     const video = item.opened.continuous.videoFile
     report.recovery = await recovery(item, dir, replay)
@@ -294,9 +294,7 @@ async function measure(item, indexes, replay) {
     const { hashes, seekMs } = await seek(item, dir, indexes)
     report.seekMs = seekMs
     return { report, hashes }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  })
 }
 
 async function compare({ paths, samples, cuts }) {
@@ -362,7 +360,7 @@ try {
     : (e.failure ?? {
         code: e.issue?.code ?? e.code ?? 'comparison_failed',
         message:
-          'Check the package, standalone MCAP and writable parent folders. Run npm run build before comparing.',
+          'Check the package, standalone MCAP and writable temporary directory. Run npm run build before comparing.',
       })
   console.log(JSON.stringify({ error }))
   process.exitCode = usageError ? 2 : 1

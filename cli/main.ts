@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, copyFileSync } from 'node:fs'
 import { access, type FileHandle, lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +36,7 @@ import {
 } from '../core/recording.ts'
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
+import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
@@ -77,7 +77,7 @@ const usage = [
   '  Errors  Structured reasons print {"error":{"kind","code","message"}} on stdout. Exit 1 operation',
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
-  '          recording, 7 decode_failed or exact_frame_unavailable, 8 input_not_found, input_unreadable',
+  '          recording, 7 decode_failed, missing_reference or exact_frame_unavailable, 8 input_not_found, input_unreadable',
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
   '          missing_STREAM, missing_image and missing_video, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
@@ -113,6 +113,7 @@ const exitCodes: Record<string, number> = {
   output_unwritable: 8,
   file_error: 8,
   decode_failed: 7,
+  missing_reference: 7,
   exact_frame_unavailable: 7,
 }
 const kindExits: Record<string, number> = { unavailable: 1, request: 2, unsupported: 4 }
@@ -278,19 +279,19 @@ async function decodeFrame(
 
 async function decodeMcap(opened: OpenedContinuous, index: number, out: string) {
   const units = await annexBFrames(opened, index)
-  const path = join(dirname(resolve(out)), `.kumo-${randomUUID()}.h264`)
-  const file = await open(path, 'wx', 0o600).catch((e) => {
-    throw fileRefusal(e, 'output')
-  })
-  try {
-    await file.writeFile(units).catch((e) => {
-      throw fileRefusal(e, 'output')
-    })
+  return withTemporaryDirectory('kumo-frame-', async (dir) => {
+    const path = join(dir, 'input.h264')
+    const png = join(dir, 'frame.png')
+    await writeFile(path, units, { flag: 'wx', mode: 0o600 })
     const frame = units.length - 1
-    return await decodeImage(out, { frame }, ['--annexb', path, '--frame', String(frame)])
-  } finally {
-    await Promise.all([file.close(), unlink(path)])
-  }
+    const result = await decodeImage(png, { frame }, ['--annexb', path, '--frame', String(frame)])
+    try {
+      copyFileSync(png, out, constants.COPYFILE_EXCL)
+    } catch (e) {
+      throw fileRefusal(e, 'output')
+    }
+    return result
+  })
 }
 
 async function decodeImage(
@@ -315,6 +316,7 @@ async function decodeImage(
     height?: number
     rotation?: number
     transformApplied?: boolean
+    frames?: number
     actual?: { value: number; scale: number } | { frame: number }
     error?: { code: string; message: string }
   }
@@ -327,8 +329,8 @@ async function decodeImage(
     const code =
       reply.error?.code === 'output_exists'
         ? 'output_exists'
-        : reply.error?.code === 'exact_frame_unavailable'
-          ? 'exact_frame_unavailable'
+        : reply.error?.code === 'exact_frame_unavailable' || reply.error?.code === 'missing_reference'
+          ? reply.error.code
           : 'decode_failed'
     throw new Refusal(
       code,
@@ -339,6 +341,12 @@ async function decodeImage(
       },
     )
   }
+  if ('frame' in target && reply.frames !== target.frame + 1)
+    throw new Refusal(
+      'missing_reference',
+      'The decoded pictures do not match the MCAP image sequence.',
+      'invalid',
+    )
   const actual = reply.actual
   if (
     !actual ||

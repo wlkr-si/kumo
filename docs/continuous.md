@@ -139,7 +139,7 @@ A recording without images, such as a package whose manifest says `complete_no_v
 
 `./kumo frame RECORDING NEW.png --time S` selects by capture time. For a package, `dist/kumo-frame` must return the selected movie tick. The result adds `captureNs`, `movieTime` and `captureExact`, false when only microsecond movie time is available.
 
-For a single MCAP, `annexBFrames` walks the image index back to the preceding H.264 IDR keyframe and returns access units in decode order through the selected image. The CLI writes these to a private temporary file beside the output, calls `dist/kumo-frame --annexb` and removes the file. The decoder must return the requested zero-based frame within that sequence (`image.decoderTime.frame`). The recording-wide index stays in `sample.index`. The MCAP log supplies `captureNs`, `captureExact` is true and `movieTime` is null. Other MCAP image encodings give `mcap_image_unsupported`.
+For a single MCAP, `annexBFrames` walks the image index back to the preceding H.264 IDR keyframe and returns access units in decode order through the selected image. The CLI passes the sequence to `dist/kumo-frame --annexb`. A missing keyframe, a jump in MCAP sequence numbers, a repeated capture time or a gap longer than 1.5 times the nominal step within the decode range gives `missing_reference`. Decoding can resume at the next IDR. Before saving the PNG, Kumo verifies that the decoder found one picture per message and returned the requested zero-based frame within the sequence (`image.decoderTime.frame`). The recording-wide index stays in `sample.index`. The MCAP log supplies `captureNs`, `captureExact` is true and `movieTime` is null. Other MCAP image encodings give `mcap_image_unsupported`.
 
 `./kumo companion RECORDING STREAM NEW_FILE --time S` writes the `pose`, `calibration`, `tracking`, `depth` or `confidence` sample in effect at that time to a new file. Depth is Float32LE metres and confidence UInt8 levels, row by row on the native grid. Pose, calibration and tracking are the original JSON message bytes. The result repeats the sample reference and adds `file` (format, width, height, step, units and bytes), the parsed `value` for JSON streams and the selected `image`. Kumo refuses with `missing_STREAM` instead of writing a stale sample when the time is in that stream's gap, before its first sample or after its end. The refusal reports the stale sample and gap. `describe --time` and `frame` use the same rule for `depthSample` and `pose`, so an operation they report available is one `companion` writes. `companion` checks STREAM and `--time` before reading the input, and a clip refuses with `missing_STREAM`.
 
@@ -158,6 +158,7 @@ Errors print `{"error":{"kind","code","message"}}` on stdout. Exit codes 2, 3 an
 | 1 | `missing_STREAM` from `companion`, `missing_image` and `missing_video` from `frame`, missing evidence such as `missing_mesh` from scan commands |
 | 4 | `unsupported_format`, `mcap_image_unsupported`, `unsupported_recording` (an MCAP without `kumo.capture`), `unsupported_version` (manifest or `kumo.capture`), `unsupported_container` |
 | 6 | `missing_manifest` (a folder without `manifest.json`), `invalid_manifest` (also a member that is a symbolic link or not a plain file name), `missing_package_file`, `missing_origin`, `invalid_metadata` (a `kumo.capture` clock other than `host_uptime_ns`), `invalid_container` with `container` and `file`, `invalid_sample` (also a negative event count) |
+| 7 | `missing_reference` (interrupted H.264 sequence), `decode_failed`, `exact_frame_unavailable` |
 
 ### In code
 
@@ -187,7 +188,7 @@ Keep the package as the leading continuous format until we measure both writers 
 
 ### Repeat the comparison
 
-Use a Mac with Node 22.6 or newer for TypeScript stripping, the [build tools](build.md) and `ffprobe` on PATH. Run from the repository root. The comparison needs write access beside each input for a temporary folder. It leaves both originals intact and removes each replay after reading it.
+Use a Mac with Node 22.6 or newer for TypeScript stripping, the [build tools](build.md) and `ffprobe` on PATH. Run from the repository root. The comparison leaves both originals intact. Both `compare` and single-MCAP frame extraction keep working files in private folders (mode 0700) under the system temporary directory. Set `TMPDIR` to a private location when handling sensitive material. The commands remove their working files on return and on SIGINT, SIGTERM or SIGHUP. SIGKILL and power loss bypass cleanup.
 
 ```sh
 npm run build
@@ -215,7 +216,9 @@ Both complete recordings held 120 images, 115 poses, 2 calibrations, 3 tracking 
 | Images retaining exact capture times | 30, 59, 60 | 30, 30, 60 |
 | Depth maps at those stops | 30, 59, 60 | 30, 30, 60 |
 
-`--cuts N` selects N evenly spaced capture times within the shared synthetic timeline (default 3). For each time, the comparison starts a fresh `.build/continuous` process per format. Each process reads the same compressed H.264 samples from the package movie without re-encoding, checks their movie ticks against the generator timeline and replays the original synthetic sensor sequence. Immediately after submitting all samples through the selected time, the process sends itself SIGKILL with the writer still open. It never calls `finish` or `preservePartial`. The comparison checks the termination signal, reads counts with `./kumo describe` and checks each recovered image timestamp against its source. The midpoint falls inside the video gap. The package had already flushed the fragment preceding the last keyframe, while the single MCAP still held that data in an open chunk.
+`--cuts N` selects N evenly spaced capture times within the shared synthetic timeline (default 3). For each time, the comparison starts a fresh `.build/continuous` process per format. Each process reads the same compressed H.264 samples from the package movie without re-encoding, checks their movie ticks against the generator timeline and replays the original synthetic sensor sequence. Immediately after submitting all samples through the selected time, the process sends itself SIGKILL with the writer still open. It never calls `finish` or `preservePartial`. The comparison checks the termination signal, reads counts with `./kumo describe` and checks each recovered image timestamp against its source.
+
+The 50% result comes from this fixture's extra keyframe immediately before the video gap. That keyframe flushed the preceding movie fragment while the single MCAP still held those images in an open chunk. With `--cuts 30`, recovered image counts tied at 26 of 30 points. The package recovered more images at 0.99, 1.97, 2.11 and 2.25 seconds.
 
 The shorter fixture itself used `preservePartial`. Replaying it with SIGKILL at the same fractions recovered 0, 30 and 30 images in each format, all with exact timestamps. These are Mac process kills at sample boundaries. They do not measure phone crash loss during an in-flight write.
 
@@ -224,6 +227,8 @@ For separate phone captures, the comparison reads the supplied recordings direct
 **Package risk.** A transfer that splits the folder can lose exact timing and all sensor evidence. Open a surviving `video.mp4` directly as a clip with movie timing only. Kumo reports missing depth, pose and metric reference. AVFoundation decoded the first image and ffprobe identified MP4 with H.264 in both movies.
 
 **Single MCAP risk.** One file keeps every stream together, but ordinary movie playback loses container support. AVFoundation refused both files. In this run ffprobe guessed raw H.264 with diagnostics on both files. A raw stream guess cannot establish MCAP timing. Use the MCAP tools above for external inspection.
+
+Flipping one byte inside a finished MCAP chunk caused a CRC mismatch. Kumo refused the entire single MCAP. The same corruption in `sensors.mcap` caused Kumo to refuse the package, but `video.mp4` still opened on its own.
 
 Switch the recommendation to single MCAP if Files or AirDrop separates the package, or if repeated phone runs show the package writer losing materially more images or depth under the same workload. The small synthetic size and seek differences alone do not settle the choice.
 
