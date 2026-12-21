@@ -354,6 +354,34 @@ export function operationAvailability(recording: Recording, frame?: number) {
   }
 }
 
+const operationFor = {
+  measure: 'metricLength',
+  quality: 'metricLength',
+  inspect: 'pointCloud',
+  points: 'pointCloud',
+  mesh: 'meshExport',
+  extract: 'depthSample',
+} as const
+const unavailableMessages: Record<string, string> = {
+  missing_metric_reference:
+    'This clip has no depth or scale. Add a scan of the same place or a known length to measure.',
+  missing_mesh: 'This clip has no mesh. Capture a KUMO scan of the place to export one.',
+  missing_depth:
+    'This clip has no depth or confidence to extract. Use ./kumo frame FILE NEW.png --time S to save an image.',
+}
+
+export function unavailableFor(recording: Recording, action: keyof typeof operationFor) {
+  const operations = operationAvailability(recording)
+  const decision = operations[operationFor[action]]
+  const code = decision.available ? 'missing_metric_reference' : decision.reason
+  return new Refusal(
+    code,
+    unavailableMessages[code] ?? `This clip cannot be used for ${action} (${code}).`,
+    'unavailable',
+    { recordingId: recording.recordingId, format: recording.format, operations },
+  )
+}
+
 export function describeRecording(recording: Recording, frame?: number) {
   const operations = operationAvailability(recording, frame)
   const samples =

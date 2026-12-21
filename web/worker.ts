@@ -7,29 +7,30 @@ export type Job = {
   index: Omit<Scan, 'source'>
   mode: 'mesh' | 'points'
   filter: string
+  generation: number
   options: Settings
 }
 
 self.onmessage = async (event: MessageEvent<Job>) => {
-  const { file, index, mode, filter, options } = event.data
+  const { file, index, mode, filter, generation, options } = event.data
   const source = asSource(file)
   const scan = { ...index, source }
   try {
     if (mode === 'mesh') {
       const mesh = await surface(scan, filter)
       self.postMessage(
-        { mesh },
+        { mesh, generation },
         { transfer: [mesh.positions.buffer, mesh.indices.buffer, mesh.categories.buffer] },
       )
     } else {
       const result = await cloud(scan, {
         ...options,
         progress: (n, total) => {
-          if (n % 20 === 0) self.postMessage({ progress: [n, total] })
+          if (n % 20 === 0) self.postMessage({ progress: [n, total], generation })
         },
       })
       self.postMessage(
-        { cloud: result },
+        { cloud: result, generation },
         {
           transfer: [
             result.positions.buffer,
@@ -41,6 +42,6 @@ self.onmessage = async (event: MessageEvent<Job>) => {
       )
     }
   } catch (e) {
-    self.postMessage({ error: e instanceof Error ? e.message : 'Could not open recording.' })
+    self.postMessage({ error: e instanceof Error ? e.message : 'Could not open recording.', generation })
   }
 }

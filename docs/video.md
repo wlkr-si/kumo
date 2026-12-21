@@ -54,6 +54,51 @@ Structured reasons print `{"error":{"kind","code","message"}}` on stdout, someti
 
 For container errors, `container` gives the demuxer code and byte offset. File errors never repeat the path you gave. `describe` and `frame` also return `invalid_argument` for a missing option value or a non-integer `--frame`. A negative value may follow `--time` or `--frame` with a space or `=`. The legacy scan commands keep their previous output and errors for KUMO/1 input.
 
+## In the viewer
+
+The offline viewer opens a clip the same way as a scan. Choose **Open file** or drop an MP4, MOV or KUMO file onto the page. It reads the file with `openRecording(source, { video: true })` and selects with the same `selectTime`. Drag the timeline, type seconds into the **Selection** field or use the arrow keys to step one frame. The viewer shows the image, the recording ID, the sample, the requested time, the time the sample is shown from and any gap. A clip frame is decoded with WebCodecs and drawn upright using `orientation.rotation`. A scan shows its stored JPEG. **Save frame** writes the same image as `./kumo frame`. Measuring a clip shows the `missing_metric_reference` reason instead of a number. Opening another file clears the previous selection, measurement points and picks.
+
+An agent can do the same without clicks through the read-only `window.kumo`. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, sometimes with more fields.
+
+| Field or call | Returns |
+| --- | --- |
+| `file`, `description`, `error` | The open file, `describe` output for the selected sample and the last open failure |
+| `selection`, `requestedTime`, `selectionError` | The `selection` object from `describe --time`, the time exactly as it was requested, and the last refused request such as `out_of_range` |
+| `image` | `status` plus `format`, `width`, `height`, `rotation` and `transformApplied` as in `./kumo frame`, or an `error` such as `unsupported_codec` or `image_undecodable` |
+| `measurement`, `picked` | The last measurement result or refusal, and points picked on the scene in metres |
+| `await kumo.select(time)` | Selects a time given as a number or decimal string and resolves after its image is ready. A request replaced by a newer selection or file resolves to `superseded` with its own `sampleId` |
+| `await kumo.measure({ a, b, known })` | `a` and `b` are `[frame, x, y]` in the depth grid. A scan returns the same JSON as `./kumo measure`. A clip returns the same refusal as the CLI. A point without depth gives `missing_depth` and one off the grid gives `outside_depth_grid`, and either clears the previous length |
+| `await kumo.pixels([[x, y], …])` | RGBA of the shown image at upright pixel positions, `null` for a position outside it |
+| `await kumo.open(blob, name)`, `await kumo.openSample()` | Opens a file or the built-in synthetic office and returns the new state |
+
+The panel, the timeline and the stage caption number frames from zero, so `#23` is sample `…/image/23` in `./kumo describe`. The copied command repeats the time exactly as typed. For a scan, the legacy `./kumo measure` keeps its earlier failure output, `{"error":"No depth at this pixel."}` on stderr with exit 1, while the viewer adds the code.
+
+## Same frame from both clients
+
+From a fresh checkout on a Mac:
+
+```sh
+npm ci
+npm run build
+out=$(mktemp -d)
+./kumo describe dist/clip.mp4 --time 0.9
+./kumo frame dist/clip.mp4 "$out/clip.png" --time 0.9
+./kumo measure dist/clip.mp4 --a 0,1,1 --b 0,2,2
+./kumo frame dist/office.kumo "$out/office.jpg" --time 1.7
+./kumo viewer
+```
+
+The clip request selects `…/image/23`, shown from 0.8 s, with a gap from 0.8333 s to 1.3 s. `measure` exits 1 with `missing_metric_reference`. Open the path printed by `./kumo viewer` in a browser, choose **Open file**, pick `dist/clip.mp4` and type `0.9` into the Selection field. The viewer shows frame 23, the same sample ID and the same gap. Its background matches `clip.json` and the PNG in `$out`. **Measure** shows the same code and message. Then open `dist/office.kumo` and type `1.7`. The sample is `…/image/8`, and **Save frame** gives a JPEG identical to `$out/office.jpg`.
+
+From the browser console, the same checks are:
+
+```js
+await kumo.select('0.9')
+kumo.selection.sampleId
+await kumo.pixels([[8, 8]])
+await kumo.measure({ a: [0, 1, 1], b: [0, 2, 2] })
+```
+
 ## In code
 
-`openRecording(source)` accepts KUMO/1 only and refuses a clip with `video_not_supported_here`, so the viewer keeps working unchanged. `openRecording(source, { video: true })` returns either `{ format: 'KUMO', index, timeline }` or `{ format: 'MP4' | 'MOV', video, timeline }` with the public description fields. Pass `timeline` to `selectTime(timeline, seconds)`. `describeRecording` and `operationAvailability` accept both.
+`openRecording(source)` accepts KUMO/1 only and refuses a clip with `video_not_supported_here`. `openRecording(source, { video: true })` returns either `{ format: 'KUMO', index, timeline }` or `{ format: 'MP4' | 'MOV', video, timeline }` with the public description fields. Pass `timeline` to `selectTime(timeline, seconds)`. `describeRecording` and `operationAvailability` accept both. `unavailableFor(recording, 'measure')` gives the refusal both clients show for an operation the evidence cannot support, and `pickPoint` and `lengthReport` in `core/measure.ts` compute a scan length for both.

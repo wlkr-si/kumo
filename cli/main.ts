@@ -4,17 +4,9 @@ import { access, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import {
-  classes,
-  metadata,
-  observations,
-  photo,
-  requireValue,
-  unproject,
-  type Source,
-} from '../core/capture.ts'
+import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
 import { cloud, dimensions, glb, grouped, obj, ply, surface, type Box } from '../core/index.ts'
-
+import { lengthReport, pickPoint } from '../core/measure.ts'
 import {
   describeRecording,
   openRecording,
@@ -23,6 +15,7 @@ import {
   Refusal,
   type Opened,
   type OpenedVideo,
+  unavailableFor,
 } from '../core/recording.ts'
 import { heldFactor, requestTime, type Selection, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
@@ -165,13 +158,6 @@ async function requireOutputFolder(path: string) {
   }
 }
 const decoder = () => fileURLToPath(new URL('kumo-frame', import.meta.url))
-const unavailableMessages: Record<string, string> = {
-  missing_metric_reference:
-    'This clip has no depth or scale. Add a scan of the same place or a known length to measure.',
-  missing_mesh: 'This clip has no mesh. Capture a KUMO scan of the place to export one.',
-  missing_depth:
-    'This clip has no depth or confidence to extract. Use ./kumo frame FILE NEW.png --time S to save an image.',
-}
 function runDecoder(args: string[]) {
   return new Promise<{ code: number | null; stdout: string; missing: boolean }>((done) => {
     execFile(decoder(), args, { maxBuffer: 1 << 20, timeout: 120000 }, (error, stdout) => {
@@ -391,38 +377,11 @@ async function run() {
       return
     }
     if (action === 'measure') {
-      async function select(v: string | undefined) {
-        const [id, x, y] = list(v, 3)
-        const f = scan.frames[id]
-        requireValue(
-          f && [id, x, y].every(Number.isInteger) && x >= 0 && y >= 0 && x < f.width && y < f.height,
-          'Outside depth grid.',
-        )
-        const { depth, confidence } = await observations(scan, f)
-        const k = x + y * f.width,
-          d = depth.getFloat32(4 * k, true)
-        requireValue(d > 0 && Number.isFinite(d) && confidence[k] <= 2, 'No depth at this pixel.')
-        return { frame: id, x, y, confidence: confidence[k], world: unproject(f, x, y, d) }
-      }
-      const a = await select(values.a),
-        b = await select(values.b)
-      const distance = Math.hypot(...a.world.map((x, i) => x - b.world[i]))
+      const a = await pickPoint(scan, list(values.a, 3)),
+        b = await pickPoint(scan, list(values.b, 3))
       const known = scalar(values.known, 0)
       if (values.known !== undefined) requireValue(known > 0, 'Known length must be positive.')
-      print({
-        source: meta.source,
-        a,
-        b,
-        metres: distance,
-        inches: distance / 0.0254,
-        ...(known
-          ? {
-              referenceMetres: known,
-              errorMillimetres: 1000 * (distance - known),
-              errorPercent: 100 * (distance / known - 1),
-            }
-          : {}),
-      })
+      print(lengthReport(meta.source, a, b, known))
       return
     }
     if (action === 'extract') {
@@ -540,25 +499,8 @@ async function run() {
 }
 
 function refuseVideo(opened: OpenedVideo, action: string) {
-  const operations = operationAvailability(opened)
-  const needs: Record<string, keyof typeof operations> = {
-    measure: 'metricLength',
-    quality: 'metricLength',
-    inspect: 'pointCloud',
-    points: 'pointCloud',
-    mesh: 'meshExport',
-    extract: 'depthSample',
-  }
-  const decision = operations[needs[action]]
-  const code = decision.available ? 'missing_metric_reference' : decision.reason
-  refuse(
-    {
-      kind: 'unavailable',
-      code,
-      message: unavailableMessages[code] ?? `This clip cannot be used for ${action} (${code}).`,
-    },
-    { recordingId: opened.recordingId, format: opened.format, operations },
-  )
+  const refusal = unavailableFor(opened, action as Parameters<typeof unavailableFor>[1])
+  refuse(refusal.issue, refusal.details)
 }
 
 async function saveFrame(
