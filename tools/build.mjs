@@ -43,6 +43,8 @@ if (!existsSync('.build/clip') || statSync('tools/Clip.swift').mtimeMs > statSyn
   )
 }
 execFileSync('.build/clip', ['dist'], { stdio: 'inherit' })
+const fragmented = readFileSync('dist/clip-fragmented.mp4')
+writeFileSync('dist/clip-fragmented-cut.mp4', fragmented.subarray(0, -1))
 if (!existsSync('.build/frame') || statSync('tools/Frame.swift').mtimeMs > statSync('.build/frame').mtimeMs) {
   execFileSync(
     'xcrun',

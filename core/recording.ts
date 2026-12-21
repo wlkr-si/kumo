@@ -173,6 +173,13 @@ function containerRefusal(e: Mp4Error) {
     )
   if (e.code === Mp4ErrorCodes.NO_VIDEO_TRACK)
     return new Refusal('no_video_track', 'This file has no video track.', 'missing', details)
+  if (e.code === Mp4ErrorCodes.UNSUPPORTED_FRAGMENTED)
+    return new Refusal(
+      'unsupported_fragmented',
+      `${e.message} Export a self-contained MP4 or MOV.`,
+      'unsupported',
+      details,
+    )
   if (e.code === Mp4ErrorCodes.UNSUPPORTED_EDIT_LIST)
     return new Refusal(
       'unsupported_edit_list',
@@ -201,14 +208,8 @@ const videoIssues: [string, string][] = [
 async function openVideo(movie: Movie): Promise<OpenedVideo> {
   const track = movie.videoTracks[0]
   if (!track) throw new Refusal('no_video_track', 'This file has no video track.', 'missing')
-  if (movie.fragmented)
-    throw new Refusal(
-      'unsupported_fragmented',
-      'Fragmented movies are not supported yet. Export the clip again as a single MP4 or MOV.',
-      'unsupported',
-    )
   const presented = presentationOrder(track)
-  if (!presented.length)
+  if (!presented.length && !movie.partial)
     throw new Refusal('missing_samples', 'The video track presents no frames.', 'missing')
   const codecs = [...new Set(track.descriptions.map((d) => d.codec))]
   const decodable = codecs.every((c) => decodableCodecs.includes(c))
@@ -226,6 +227,12 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
   }
   const quarter = track.rotation === 90 || track.rotation === 270
   const issues: Recording['issues'] = []
+  if (movie.partial)
+    issues.push({
+      kind: 'missing',
+      code: 'truncated_fragment',
+      message: `Partial movie. Recovered complete samples and ignored ${movie.trailingBytes} trailing bytes.`,
+    })
   if (!decodable)
     issues.push({
       kind: 'unsupported',
@@ -244,8 +251,8 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
     recordingId: id,
     format: movie.format === 'mov' ? 'MOV' : 'MP4',
     version: null,
-    status: 'complete',
-    trailingBytes: 0,
+    status: movie.partial ? 'partial' : 'complete',
+    trailingBytes: movie.trailingBytes,
     streams: [
       {
         streamId: 'image',
@@ -253,7 +260,7 @@ async function openVideo(movie: Movie): Promise<OpenedVideo> {
         units: 'pixels',
         timeBase: `1/${scale}`,
         sampleCount: presented.length,
-        interval: [frameTimes[0], frameTimes[frameTimes.length - 1]],
+        interval: frameTimes.length ? [frameTimes[0], frameTimes[frameTimes.length - 1]] : null,
         trackId: track.id,
         timescale: scale,
         width: track.width,

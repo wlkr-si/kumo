@@ -17,6 +17,7 @@ export const Mp4ErrorCodes = {
   VALUE_OVERFLOW: 'VALUE_OVERFLOW',
   SIZE_LIMIT_EXCEEDED: 'SIZE_LIMIT_EXCEEDED',
   UNSUPPORTED_EDIT_LIST: 'UNSUPPORTED_EDIT_LIST',
+  UNSUPPORTED_FRAGMENTED: 'UNSUPPORTED_FRAGMENTED',
   NO_VIDEO_TRACK: 'NO_VIDEO_TRACK',
   NO_SYNC_SAMPLE: 'NO_SYNC_SAMPLE',
   SAMPLE_NOT_FOUND: 'SAMPLE_NOT_FOUND',
@@ -108,6 +109,8 @@ export type Movie = {
   duration: number | null
   durationSeconds: number | null
   fragmented: boolean
+  trailingBytes: number
+  partial: boolean
   tracks: Track[]
   videoTracks: VideoTrack[]
 }
@@ -143,6 +146,7 @@ type BoxHeader = {
   size: number
   dataOffset: number
   dataSize: number
+  toEOF: boolean
   end: number
 }
 
@@ -293,6 +297,7 @@ async function readBoxHeader(
   limit: number,
   topLevel: boolean,
   isFirstTopBox: boolean,
+  allowCutMedia = false,
 ): Promise<BoxHeader> {
   if (offset + 8 > limit) {
     const code = isFirstTopBox ? Mp4ErrorCodes.NOT_MP4 : Mp4ErrorCodes.TRUNCATED_BOX
@@ -345,7 +350,9 @@ async function readBoxHeader(
     }
   }
   const end = offset + boxSize
-  if (end > limit) {
+  if (!Number.isSafeInteger(end))
+    throw new Mp4Error(Mp4ErrorCodes.VALUE_OVERFLOW, 'invalid', 'Unsafe box end.', offset)
+  if (end > limit && !(allowCutMedia && type === 'mdat')) {
     if (type === 'moov') {
       throw new Mp4Error(
         Mp4ErrorCodes.TRUNCATED_MOOV,
@@ -370,6 +377,7 @@ async function readBoxHeader(
     size: boxSize,
     dataOffset: offset + headerSize,
     dataSize: boxSize - headerSize,
+    toEOF: size32 === 0,
     end,
   }
 }
@@ -1026,9 +1034,6 @@ function parseStss(bytes: Uint8Array, sampleCount: number, offset: number): Uint
 
 function buildVideoSamples(
   sourceSize: number,
-  timescale: number,
-  hasEditList: boolean,
-  editSegments: EditSegment[],
   descriptionCount: number,
   stts: { entries: SttsEntry[]; totalSamples: number },
   ctts: { entries: CttsEntry[]; totalSamples: number } | null,
@@ -1037,7 +1042,7 @@ function buildVideoSamples(
   chunkOffsets: number[],
   syncMask: Uint8Array | null,
   stblOffset: number,
-): { samples: VideoSample[]; usedDescriptionIndices: number[] } {
+): VideoSample[] {
   const sampleCount = stsz.sampleCount
   if (stts.totalSamples !== sampleCount) {
     throw new Mp4Error(
@@ -1055,7 +1060,7 @@ function buildVideoSamples(
       stblOffset,
     )
   }
-  if (sampleCount === 0) return { samples: [], usedDescriptionIndices: [] }
+  if (sampleCount === 0) return []
   if (chunkOffsets.length === 0 || stsc.length === 0) {
     throw new Mp4Error(
       Mp4ErrorCodes.INCONSISTENT_TABLE_COUNTS,
@@ -1094,7 +1099,6 @@ function buildVideoSamples(
   const sampleOffsets = new Array<number>(sampleCount)
   const sampleSizes = new Array<number>(sampleCount)
   const sampleDescriptions = new Uint32Array(sampleCount)
-  const usedDescriptionSet = new Set<number>()
   let sampleIndex = 0
   let stscIdx = 0
   for (let chunkIndex = 0; chunkIndex < chunkOffsets.length; chunkIndex++) {
@@ -1120,7 +1124,6 @@ function buildVideoSamples(
         stblOffset,
       )
     }
-    usedDescriptionSet.add(descIndex)
     let cursor = chunkOffsets[chunkIndex]
     for (let k = 0; k < perChunk; k++) {
       if (sampleIndex >= sampleCount) {
@@ -1165,9 +1168,7 @@ function buildVideoSamples(
     dtsShift = minCtts
   }
 
-  const rawDtsArr = new Array<number>(sampleCount)
-  const mediaPtsArr = new Array<number>(sampleCount)
-  const mediaDurArr = new Array<number>(sampleCount)
+  const samples = new Array<VideoSample>(sampleCount)
   let sttsIdx = 0
   let sttsRem = stts.entries[0]?.count ?? 0
   let cttsIdx = 0
@@ -1191,39 +1192,70 @@ function buildVideoSamples(
       cttsRem--
     }
 
-    rawDtsArr[i] = rawDts
-    mediaPtsArr[i] = rawDts + cttsOffset
-    mediaDurArr[i] = delta
+    samples[i] = mediaSample(
+      i,
+      sampleDescriptions[i],
+      rawDts + dtsShift,
+      rawDts + cttsOffset,
+      delta,
+      syncMask ? syncMask[i] === 1 : true,
+      sampleOffsets[i],
+      sampleSizes[i],
+    )
     rawDts += delta
   }
 
-  const mediaVisEnd = new Array<number>(sampleCount)
-  const order = Array.from({ length: sampleCount }, (_, i) => i).sort(
-    (a, b) => mediaPtsArr[a] - mediaPtsArr[b] || a - b,
-  )
-  for (let p = 0; p < sampleCount; p++) {
-    const idx = order[p]
-    if (p + 1 < sampleCount) {
-      const nextPts = mediaPtsArr[order[p + 1]]
-      mediaVisEnd[idx] = nextPts > mediaPtsArr[idx] ? nextPts : mediaPtsArr[idx] + mediaDurArr[idx]
-    } else {
-      mediaVisEnd[idx] = mediaPtsArr[idx] + mediaDurArr[idx]
-    }
-  }
+  return samples
+}
 
-  const samples: VideoSample[] = new Array(sampleCount)
-  for (let i = 0; i < sampleCount; i++) {
-    const mediaDecodeTime = rawDtsArr[i] + dtsShift
-    const mediaPresentationTime = mediaPtsArr[i]
-    const mediaDuration = mediaDurArr[i]
-    const visEnd = mediaVisEnd[i]
+function mediaSample(
+  index: number,
+  descriptionIndex: number,
+  mediaDecodeTime: number,
+  mediaPresentationTime: number,
+  mediaDuration: number,
+  sync: boolean,
+  offset: number,
+  size: number,
+): VideoSample {
+  return {
+    index,
+    descriptionIndex,
+    mediaDecodeTime,
+    mediaPresentationTime,
+    mediaDuration,
+    sync,
+    offset,
+    size,
+    presented: false,
+    decodeTime: 0,
+    presentationTime: null,
+    duration: 0,
+    decodeSeconds: 0,
+    presentationSeconds: null,
+    durationSeconds: 0,
+  }
+}
+
+function presentSamples(track: VideoTrack, editSegments: EditSegment[], elstOffset: number) {
+  const { samples, timescale, edits } = track
+  const order = samples
+    .slice()
+    .sort((a, b) => a.mediaPresentationTime - b.mediaPresentationTime || a.index - b.index)
+  for (const [p, sample] of order.entries()) {
+    const { index: i, mediaDecodeTime, mediaPresentationTime, mediaDuration } = sample
+    const next = order[p + 1]
+    const visEnd =
+      track.hasCompositionOffsets && next && next.mediaPresentationTime > mediaPresentationTime
+        ? next.mediaPresentationTime
+        : mediaPresentationTime + mediaDuration
 
     let presented = false
     let decodeTime = mediaDecodeTime
     let presentationTime: number | null = null
     let duration = mediaDuration
 
-    if (!hasEditList) {
+    if (!edits.length) {
       presented = true
       presentationTime = mediaPresentationTime
       duration = visEnd - mediaPresentationTime
@@ -1236,7 +1268,7 @@ function buildVideoSamples(
               Mp4ErrorCodes.UNSUPPORTED_EDIT_LIST,
               'unsupported',
               `Edit list maps sample ${i} to multiple movie timeline intervals.`,
-              stblOffset,
+              elstOffset,
             )
           }
           matched = seg
@@ -1258,29 +1290,17 @@ function buildVideoSamples(
       }
     }
 
-    samples[i] = {
-      index: i,
-      descriptionIndex: sampleDescriptions[i],
-      presented,
-      decodeTime,
-      presentationTime,
-      decodeSeconds: decodeTime / timescale,
-      presentationSeconds: presentationTime === null ? null : presentationTime / timescale,
-      duration,
-      durationSeconds: duration / timescale,
-      mediaDecodeTime,
-      mediaPresentationTime,
-      mediaDuration,
-      sync: syncMask ? syncMask[i] === 1 : true,
-      offset: sampleOffsets[i],
-      size: sampleSizes[i],
-    }
+    sample.presented = presented
+    sample.decodeTime = decodeTime
+    sample.presentationTime = presentationTime
+    sample.duration = duration
+    sample.decodeSeconds = decodeTime / timescale
+    sample.presentationSeconds = presentationTime === null ? null : presentationTime / timescale
+    sample.durationSeconds = duration / timescale
   }
-
-  return { samples, usedDescriptionIndices: Array.from(usedDescriptionSet) }
 }
 
-async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: number): Promise<Track> {
+async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: number, fragmented: boolean) {
   const trakChildren = await listChildBoxes(source, trakBox.dataOffset, trakBox.end)
   const tkhdBox = trakChildren.find((b) => b.type === 'tkhd')
   const mdiaBox = trakChildren.find((b) => b.type === 'mdia')
@@ -1322,7 +1342,7 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
 
   const mdhd = parseMdhd(await readBoxData(source, mdhdBox, MAX_SMALL_BOX), mdhdBox.offset)
   const handler = parseHdlr(await readBoxData(source, hdlrBox, MAX_SMALL_BOX), hdlrBox.offset)
-  const { segments: editSegments, editOffset } = buildEditSegments(
+  const { segments, editOffset } = buildEditSegments(
     edits,
     movieTimescale,
     mdhd.timescale,
@@ -1350,10 +1370,11 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
   let samples: VideoSample[] | null = null
   let hasSyncTable = false
   let hasCompositionOffsets = false
-  let mixedDescriptions = false
-  let primaryDescription: SampleDescription | null = descriptions[0] ?? null
+  const primaryDescription = descriptions[0]
 
-  if (handler === 'vide') {
+  const descriptionOnly = fragmented && stsdBox && stblChildren.length === 1
+  if (handler === 'vide' && descriptionOnly) samples = []
+  else if (handler === 'vide') {
     const sttsBox = stblChildren.find((b) => b.type === 'stts')
     const cttsBox = stblChildren.find((b) => b.type === 'ctts')
     const stscBox = stblChildren.find((b) => b.type === 'stsc')
@@ -1409,11 +1430,8 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
 
     hasSyncTable = stssBox !== undefined
     hasCompositionOffsets = cttsBox !== undefined
-    const built = buildVideoSamples(
+    samples = buildVideoSamples(
       source.size,
-      mdhd.timescale,
-      edits.length > 0,
-      editSegments,
       descriptions.length,
       stts,
       ctts,
@@ -1423,17 +1441,12 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
       syncMask,
       stblBox.offset,
     )
-    samples = built.samples
-    mixedDescriptions = built.usedDescriptionIndices.length > 1
-    if (built.usedDescriptionIndices.length >= 1) {
-      primaryDescription = descriptions[built.usedDescriptionIndices[0] - 1] ?? primaryDescription
-    }
   }
 
   const width = primaryDescription?.width || Math.round(tkhd.width)
   const height = primaryDescription?.height || Math.round(tkhd.height)
 
-  return {
+  const track: Track = {
     id: tkhd.id,
     handler,
     codec: primaryDescription?.codec ?? null,
@@ -1442,7 +1455,7 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
     avcC: primaryDescription?.avcC ?? null,
     hvcC: primaryDescription?.hvcC ?? null,
     descriptions,
-    mixedDescriptions,
+    mixedDescriptions: false,
     timescale: mdhd.timescale,
     mediaDuration: mdhd.duration,
     mediaDurationSeconds: mdhd.duration === null ? null : mdhd.duration / mdhd.timescale,
@@ -1456,6 +1469,220 @@ async function parseTrack(source: Source, trakBox: BoxHeader, movieTimescale: nu
     hasCompositionOffsets,
     samples,
   }
+  return { track, segments, elstOffset }
+}
+
+function invalidFragment(box: BoxHeader, message: string): never {
+  throw new Mp4Error(Mp4ErrorCodes.INVALID_BOX, 'invalid', message, box.offset)
+}
+
+function unsupportedFragment(box: BoxHeader, message: string): never {
+  throw new Mp4Error(Mp4ErrorCodes.UNSUPPORTED_FRAGMENTED, 'unsupported', message, box.offset)
+}
+
+function singleBox(boxes: BoxHeader[], type: string, parent: BoxHeader) {
+  const matches = boxes.filter((b) => b.type === type)
+  if (matches.length !== 1) invalidFragment(parent, `Expected one ${type} in ${parent.type}.`)
+  return matches[0]
+}
+
+async function fragmentFields(source: Source, box: BoxHeader, maxVersion = 0, allowedFlags = 0) {
+  const data = view(await readBoxData(source, box, box.type === 'trun' ? MAX_TABLE_BOX : MAX_SMALL_BOX))
+  let pos = 0
+  function word() {
+    if (pos + 4 > data.byteLength) invalidFragment(box, `Truncated ${box.type} fields.`)
+    pos += 4
+    return data.getUint32(pos - 4)
+  }
+  const header = word()
+  const version = header >>> 24
+  const flags = header & 0xffffff
+  if (version > maxVersion || flags & ~allowedFlags)
+    unsupportedFragment(box, `Unsupported ${box.type} version or flags.`)
+  const wide = () => toSafeUint((BigInt(word()) << 32n) | BigInt(word()), box.type, box.offset)
+  const signed = () => word() | 0
+  const finish = () => {
+    if (pos !== data.byteLength) invalidFragment(box, `Unexpected bytes in ${box.type}.`)
+  }
+  return { flags, version, word, wide, signed, finish }
+}
+
+async function fragmentTime(source: Source, box: BoxHeader) {
+  const f = await fragmentFields(source, box, 1)
+  const time = f.version ? f.wide() : f.word()
+  f.finish()
+  return time
+}
+
+type Defaults = { description: number; duration: number; size: number; flags: number }
+type FragmentTrack = { track: Track; defaults: Defaults; nextTime: number }
+
+function safeSum(a: number, b: number, box: BoxHeader) {
+  const sum = a + b
+  if (!Number.isSafeInteger(sum))
+    throw new Mp4Error(Mp4ErrorCodes.VALUE_OVERFLOW, 'invalid', `Unsafe sum in ${box.type}.`, box.offset)
+  return sum
+}
+
+function mediaAt(media: BoxHeader[], offset: number) {
+  let lo = 0
+  let hi = media.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (media[mid].end <= offset) lo = mid + 1
+    else hi = mid
+  }
+  const box = media[lo]
+  return box && box.dataOffset <= offset ? box : null
+}
+
+async function readRun(
+  context: { source: Source; media: BoxHeader[]; remaining: number },
+  run: BoxHeader,
+  track: Track,
+  defaults: Defaults,
+  position: { base: number; cursor: number; dts: number; empty: boolean; final: boolean; moofEnd: number },
+) {
+  const { source, media } = context
+  const { base, empty, final, moofEnd } = position
+  let { cursor, dts } = position
+  let keptEnd = 0
+  let missing = false
+  const r = await fragmentFields(source, run, 1, 0xf05)
+  const count = r.word()
+  if (count > context.remaining || (track.samples?.length ?? 0) + count > MAX_SAMPLES)
+    throw new Mp4Error(Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED, 'limit', 'Too many fragment samples.', run.offset)
+  context.remaining -= count
+  if (count && empty) invalidFragment(run, 'Empty fragment contains samples.')
+  if (r.flags & 4 && r.flags & 0x400) invalidFragment(run, 'Conflicting sample flags.')
+  if (r.flags & 1) cursor = safeSum(base, r.signed(), run)
+  const firstFlags = r.flags & 4 ? r.word() : defaults.flags
+  const payload = mediaAt(media, cursor)
+  const missingHeader = !payload && cursor >= source.size && source.size - moofEnd < 16
+  if (r.flags & 0x800) track.hasCompositionOffsets = true
+  for (let i = 0; i < count; i++) {
+    const delta = r.flags & 0x100 ? r.word() : defaults.duration
+    const size = r.flags & 0x200 ? r.word() : defaults.size
+    const flags = r.flags & 0x400 ? r.word() : i === 0 ? firstFlags : defaults.flags
+    const composition = r.flags & 0x800 ? (r.version ? r.signed() : r.word()) : 0
+    const end = safeSum(cursor, size, run)
+    if (track.samples && !size) invalidFragment(run, 'Video sample has no size.')
+    if (payload && end > payload.end && !payload.toEOF)
+      invalidFragment(run, 'Run exceeds declared media data size.')
+    if (end > source.size && final && (payload || missingHeader)) {
+      missing = true
+    } else {
+      if (!payload)
+        throw new Mp4Error(
+          Mp4ErrorCodes.SAMPLE_OUT_OF_RANGE,
+          'invalid',
+          'Run exceeds media data.',
+          run.offset,
+        )
+      keptEnd = Math.max(keptEnd, end)
+      if (track.samples) {
+        const sync = !(flags & 0x10000) && (flags & 0x03000000) !== 0x01000000
+        track.samples.push(
+          mediaSample(
+            track.samples.length,
+            defaults.description,
+            dts,
+            safeSum(dts, composition, run),
+            delta,
+            sync,
+            cursor,
+            size,
+          ),
+        )
+      }
+    }
+    cursor = end
+    dts = safeSum(dts, delta, run)
+  }
+  r.finish()
+  return { cursor, dts, keptEnd, missing }
+}
+
+async function readFragments(
+  source: Source,
+  mvex: BoxHeader,
+  tracks: Track[],
+  fragments: BoxHeader[],
+  media: BoxHeader[],
+  cut: number | null,
+) {
+  const states = new Map<number, FragmentTrack>()
+  let duration: number | null = null
+  for (const box of await listChildBoxes(source, mvex.dataOffset, mvex.end)) {
+    if (box.type === 'mehd') duration = await fragmentTime(source, box)
+    if (box.type !== 'trex') continue
+    const f = await fragmentFields(source, box)
+    const id = f.word()
+    const track = tracks.find((t) => t.id === id)
+    if (!track || states.has(id)) invalidFragment(box, `Invalid trex track ${id}.`)
+    const defaults = { description: f.word(), duration: f.word(), size: f.word(), flags: f.word() }
+    f.finish()
+    const nextTime = track.samples?.reduce((t, s) => safeSum(t, s.mediaDuration, box), 0) ?? 0
+    states.set(id, { track, defaults, nextTime })
+  }
+
+  const context = { source, media, remaining: MAX_SAMPLES }
+  let sequence = -1
+  for (const moof of fragments) {
+    const children = await listChildBoxes(source, moof.dataOffset, moof.end)
+    const header = await fragmentFields(source, singleBox(children, 'mfhd', moof))
+    const number = header.word()
+    header.finish()
+    if (number <= sequence) unsupportedFragment(moof, 'Movie fragments are out of sequence.')
+    sequence = number
+    let implicitBase = moof.offset
+    let keptEnd = moof.offset
+    let missing = false
+    for (const traf of children.filter((b) => b.type === 'traf')) {
+      const boxes = await listChildBoxes(source, traf.dataOffset, traf.end)
+      if (boxes.some((b) => b.type === 'senc')) unsupportedFragment(traf, 'Encrypted movie fragment.')
+      const h = await fragmentFields(source, singleBox(boxes, 'tfhd', traf), 0, 0x03003b)
+      const id = h.word()
+      const state = states.get(id)
+      if (!state) invalidFragment(traf, `Missing trex for track ${id}.`)
+      const { track, defaults } = state
+      const base = h.flags & 1 ? h.wide() : h.flags & 0x020000 ? moof.offset : implicitBase
+      const description = h.flags & 2 ? h.word() : defaults.description
+      const defaultDuration = h.flags & 8 ? h.word() : defaults.duration
+      const defaultSize = h.flags & 16 ? h.word() : defaults.size
+      const defaultFlags = h.flags & 32 ? h.word() : defaults.flags
+      h.finish()
+      if (track.samples && !track.descriptions[description - 1])
+        invalidFragment(traf, `Invalid sample description ${description} for track ${id}.`)
+      const tfdt = boxes.some((b) => b.type === 'tfdt') ? singleBox(boxes, 'tfdt', traf) : null
+      let dts = tfdt ? await fragmentTime(source, tfdt) : state.nextTime
+      let cursor = base
+      for (const run of boxes.filter((b) => b.type === 'trun')) {
+        const result = await readRun(
+          context,
+          run,
+          track,
+          { description, duration: defaultDuration, size: defaultSize, flags: defaultFlags },
+          {
+            base,
+            cursor,
+            dts,
+            empty: !!(h.flags & 0x010000),
+            final: moof === fragments.at(-1),
+            moofEnd: moof.end,
+          },
+        )
+        cursor = result.cursor
+        dts = result.dts
+        missing ||= result.missing
+        keptEnd = Math.max(keptEnd, result.keptEnd)
+      }
+      implicitBase = cursor
+      state.nextTime = dts
+    }
+    if (missing || (cut !== null && keptEnd > cut)) cut = keptEnd
+  }
+  return { duration, cut }
 }
 
 export async function readMovie(source: Source): Promise<Movie> {
@@ -1471,18 +1698,36 @@ export async function readMovie(source: Source): Promise<Movie> {
   let ftypBox: BoxHeader | null = null
   let moovBox: BoxHeader | null = null
   let sawKnownBox = false
-  let fragmented = false
+  const fragments: BoxHeader[] = []
+  const media: BoxHeader[] = []
+  let cut: number | null = null
+  let tailError: Mp4Error | null = null
 
   while (pos < source.size) {
     if (boxCount >= MAX_TOP_BOXES) {
       throw new Mp4Error(Mp4ErrorCodes.SIZE_LIMIT_EXCEEDED, 'limit', 'Too many top-level boxes.', pos)
     }
-    const box = await readBoxHeader(source, pos, source.size, true, boxCount === 0)
+    let box: BoxHeader
+    try {
+      box = await readBoxHeader(source, pos, source.size, true, boxCount === 0, fragments.length > 0)
+    } catch (e) {
+      if (
+        !moovBox ||
+        !(e instanceof Mp4Error) ||
+        (e.code !== Mp4ErrorCodes.TRUNCATED_BOX && e.code !== Mp4ErrorCodes.BOX_OVERRUN)
+      )
+        throw e
+      cut = pos
+      tailError = e
+      break
+    }
     boxCount++
     if (KNOWN_TOP_BOXES.has(box.type)) sawKnownBox = true
     if (box.type === 'ftyp' && !ftypBox) ftypBox = box
     if (box.type === 'moov' && !moovBox) moovBox = box
-    if (box.type === 'moof') fragmented = true
+    if (box.type === 'moof') fragments.push(box)
+    if (box.type === 'mdat') media.push(box)
+    if (box.end > source.size) cut = pos
     pos = box.end
   }
 
@@ -1501,7 +1746,10 @@ export async function readMovie(source: Source): Promise<Movie> {
   if (!mvhdBox) {
     throw new Mp4Error(Mp4ErrorCodes.MISSING_MVHD, 'invalid', 'moov box is missing mvhd.', moovBox.offset)
   }
-  if (moovChildren.some((b) => b.type === 'mvex')) fragmented = true
+  const mvex = moovChildren.find((b) => b.type === 'mvex')
+  if (!mvex && tailError) throw tailError
+  if (!mvex && fragments.length)
+    unsupportedFragment(fragments[0], 'Movie fragments require an initialization box with mvex.')
 
   const mvhd = parseMvhd(await readBoxData(source, mvhdBox, MAX_SMALL_BOX), mvhdBox.offset)
   const trakBoxes = moovChildren.filter((b) => b.type === 'trak')
@@ -1515,24 +1763,60 @@ export async function readMovie(source: Source): Promise<Movie> {
   }
 
   const tracks: Track[] = []
-  const videoTracks: VideoTrack[] = []
+  const timelines: { track: VideoTrack; segments: EditSegment[]; elstOffset: number }[] = []
   for (const trakBox of trakBoxes) {
-    const track = await parseTrack(source, trakBox, mvhd.timescale)
+    const { track, segments, elstOffset } = await parseTrack(source, trakBox, mvhd.timescale, !!mvex)
     tracks.push(track)
     if (track.handler === 'vide' && track.samples !== null) {
-      videoTracks.push(track as VideoTrack)
+      timelines.push({ track: track as VideoTrack, segments, elstOffset })
     }
   }
 
+  const result = mvex ? await readFragments(source, mvex, tracks, fragments, media, cut) : null
+  let duration = result?.duration || mvhd.duration
+  let observed = 0
+  for (const { track, segments, elstOffset } of timelines) {
+    if (!track.samples.length) continue
+    presentSamples(track, segments, elstOffset)
+    const desc = sampleDescription(track, track.samples[0])
+    track.codec = desc.codec
+    track.avcC = desc.avcC
+    track.hvcC = desc.hvcC
+    track.width = desc.width || track.width
+    track.height = desc.height || track.height
+    track.mixedDescriptions = track.samples.some((s) => s.descriptionIndex !== desc.index)
+    if (!result) continue
+    let mediaEnd = 0
+    let movieEnd = 0
+    for (const s of track.samples) {
+      mediaEnd = Math.max(mediaEnd, safeSum(s.mediaPresentationTime, s.mediaDuration, moovBox))
+      if (s.presentationTime !== null)
+        movieEnd = Math.max(movieEnd, safeSum(s.presentationTime, s.duration, moovBox))
+    }
+    track.mediaDuration = mediaEnd
+    track.mediaDurationSeconds = mediaEnd / track.timescale
+    track.movieDuration = scaleMovieTicks(
+      BigInt(movieEnd),
+      track.timescale,
+      mvhd.timescale,
+      'fragment duration',
+      moovBox.offset,
+    )
+    track.movieDurationSeconds = track.movieDuration / mvhd.timescale
+    observed = Math.max(observed, track.movieDuration)
+  }
+  if (result && (result.cut !== null || (!result.duration && observed > (duration ?? 0)))) duration = observed
   return {
     format,
     brands,
     timescale: mvhd.timescale,
-    duration: mvhd.duration,
-    durationSeconds: mvhd.duration === null ? null : mvhd.duration / mvhd.timescale,
-    fragmented,
+    duration,
+    durationSeconds: duration === null ? null : duration / mvhd.timescale,
+    fragmented: !!mvex,
+    partial: result?.cut != null,
+    trailingBytes: source.size - (result?.cut ?? source.size),
     tracks,
-    videoTracks,
+    videoTracks: timelines.map(({ track }) => track),
   }
 }
 

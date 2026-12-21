@@ -14,7 +14,7 @@ out=$(mktemp -d)
 
 `describe` returns the same shape for both inputs. For a clip, `format` is `MP4` or `MOV`, `version` is null and there is one `image` stream from the first video track.
 
-- `recordingId` is `video-` followed by SHA-256 over the track's codec, timescale, coded size, rotation, edit list, decoder configuration and each sample's decode time, presentation time, duration, size and sync flag. Renaming or copying the file keeps the ID. Moving the same encoded samples into another container keeps it too. It does not hash the sample bytes, so it cannot verify payload integrity.
+- `recordingId` is `video-` followed by SHA-256 over the track's codec, timescale, coded size, rotation, edit list, decoder configuration and each sample's decode time, presentation time, duration, size and sync flag. Renaming or copying the file keeps the ID. Moving the same encoded samples between progressive and fragmented layouts keeps the ID when all those fields match. The numbered clips are separate encodes with different keyframes and edit lists, so their IDs differ. It does not hash the sample bytes, so it cannot verify payload integrity.
 - `encoding` is the sample entry fourcc such as `avc1`. `timeBase` is `1/timescale` of the track and `timescale` repeats it as a number.
 - `frameTimes` lists presentation times in seconds in presentation order. Frame indexes and sample IDs count in that order from zero. `interval` gives the first and last presentation times.
 - `orientation.rotation` is the clockwise quarter turn in degrees that the track transform applies to the coded image to display it upright, or null for any other transform. `orientation.width` and `height` give the upright size. ffprobe reports the same display matrix as counterclockwise degrees, so a clip that Kumo reads as 270 shows 90 in ffprobe.
@@ -22,6 +22,20 @@ out=$(mktemp -d)
 - `span` is the range accepted by `--time`: from the first sample's time up to, but not including, the end of the last sample. For a KUMO scan, the last frame lasts 1/hz.
 - A codec other than `avc1` or `avc3` adds an `unsupported_codec` issue and makes `operations.image` unavailable with that reason. The description and time selection still work.
 - `operations.metricLength` and `pointCloud` report `missing_metric_reference`. Measuring needs depth from a scan of the same place or an independent known length.
+
+## Fragmented video and recovery
+
+A self-contained fragmented MP4 has an initial `moov` with `mvex` and track defaults, followed by movie fragments (`moof`) and media data (`mdat`). Kumo combines any initial samples with the fragment runs, applies track edits and reads sync flags for decoding. It follows decode times and signed version 1 composition offsets across fragment boundaries. Optional seek indexes (`sidx` and `mfra`) are skipped. The movie duration uses `mehd` when available. Time selection always uses the available samples.
+
+```sh
+./kumo describe dist/clip-fragmented.mp4 --time 0.9
+./kumo describe dist/clip-fragmented-cut.mp4
+./kumo describe dist/clip-fragmented-cut.mp4 --time 2.1
+```
+
+The first command selects frame 23. The cut copy reports `status: "partial"`, 47 complete images and a `truncated_fragment` issue. Its span ends at 2.1 s, so the last command returns `out_of_range`. A cut through metadata discards the unfinished box. When the run table is complete, Kumo retains every whole sample in a short final payload. `trailingBytes` counts bytes present but ignored, including an unusable fragment header when no sample from it survived. A cut between samples can leave zero trailing bytes. A clean stop between whole fragments can be indistinguishable from a complete movie. Exact frame extraction still depends on the decoder accepting the surviving file.
+
+Use a single file with initialization metadata and media together. `unsupported_fragmented` covers fragments without `mvex` in their movie metadata, repeated or decreasing sequence numbers, encrypted runs marked by `senc`, and unrecognized fragment field versions or flags. A file missing the entire `moov` returns `truncated_container`. Invalid offsets, inconsistent tables and malformed fields inside complete boxes remain errors.
 
 ## Selecting by time
 

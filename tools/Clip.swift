@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreText
 import CoreVideo
 import Foundation
+import UniformTypeIdentifiers
 
 let frameWidth = 320
 let frameHeight = 240
@@ -111,11 +112,34 @@ func render(index: Int, into buffer: CVPixelBuffer) throws {
   CTLineDraw(line, context)
 }
 
+final class FragmentOutput: NSObject, AVAssetWriterDelegate {
+  var data = Data()
+  var fragments = 0
+
+  func assetWriter(
+    _ writer: AVAssetWriter, didOutputSegmentData segmentData: Data,
+    segmentType: AVAssetSegmentType
+  ) {
+    data.append(segmentData)
+    if segmentType == .separable { fragments += 1 }
+  }
+}
+
 func writeClip(
   to url: URL, fileType: AVFileType, codec: AVVideoCodecType, rotationDegrees: Int,
   timescale: Int, frames: [FrameRecord], totalTicks: Int
 ) throws {
-  let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+  let output = url.lastPathComponent == "clip-fragmented.mp4" ? FragmentOutput() : nil
+  let writer: AVAssetWriter
+  if let output {
+    writer = AVAssetWriter(contentType: .mpeg4Movie)
+    writer.delegate = output
+    writer.outputFileTypeProfile = .mpeg4AppleHLS
+    writer.preferredOutputSegmentInterval = CMTime(value: 1, timescale: 2)
+    writer.initialSegmentStartTime = .zero
+  } else {
+    writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+  }
   writer.movieTimeScale = CMTimeScale(timescale)
   let compression: [String: Any] = [
     AVVideoAverageBitRateKey: codec == .hevc ? 240_000 : 320_000,
@@ -186,6 +210,10 @@ func writeClip(
     throw ClipError(
       "Could not finish \(url.lastPathComponent): \(String(describing: writer.error))")
   }
+  if let output {
+    guard output.fragments >= 2 else { throw ClipError("Expected multiple movie fragments") }
+    try output.data.write(to: url)
+  }
 }
 
 @main struct Clip {
@@ -208,6 +236,7 @@ func writeClip(
     defer { try? FileManager.default.removeItem(at: staging) }
     let jobs: [(String, AVFileType, AVVideoCodecType, Int, [FrameRecord], Int)] = [
       ("clip.mp4", .mp4, .h264, 0, mainFrames, mainTotal),
+      ("clip-fragmented.mp4", .mp4, .h264, 0, mainFrames, mainTotal),
       ("clip.mov", .mov, .h264, 0, mainFrames, mainTotal),
       ("clip-rotated.mov", .mov, .h264, 90, mainFrames, mainTotal),
       ("clip-hevc.mov", .mov, .hevc, 0, hevcFrames, hevcTotal),
@@ -223,6 +252,13 @@ func writeClip(
         FileRecord(
           file: "clip.mp4", codec: "avc1", container: "mp4", width: frameWidth,
           height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0, frames: mainFrames),
+        FileRecord(
+          file: "clip-fragmented.mp4", codec: "avc1", container: "mp4", width: frameWidth,
+          height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0, frames: mainFrames),
+        FileRecord(
+          file: "clip-fragmented-cut.mp4", codec: "avc1", container: "mp4", width: frameWidth,
+          height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0,
+          frames: Array(mainFrames.dropLast())),
         FileRecord(
           file: "clip.mov", codec: "avc1", container: "mov", width: frameWidth,
           height: frameHeight, timeScale: clipTimescale, rotationDegrees: 0, frames: mainFrames),
