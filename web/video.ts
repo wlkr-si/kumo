@@ -17,6 +17,25 @@ export type VideoDecodeResult =
       message: string
     }
 
+async function readSample(file: Blob, sample: VideoSample) {
+  const data = await file.slice(sample.offset, sample.offset + sample.size).arrayBuffer()
+  if (data.byteLength !== sample.size) throw new Error(`Incomplete video sample ${sample.index}.`)
+  return data
+}
+
+function hasIdr(data: ArrayBuffer, lengthBytes: number) {
+  const bytes = new Uint8Array(data)
+  let offset = 0
+  while (offset + lengthBytes < bytes.length) {
+    let size = 0
+    for (let i = 0; i < lengthBytes; i++) size = size * 256 + bytes[offset++]
+    if (size === 0 || size > bytes.length - offset) throw new Error('Invalid H.264 NAL unit length.')
+    if ((bytes[offset] & 31) === 5) return true
+    offset += size
+  }
+  return false
+}
+
 export async function decodeVideoSample(
   file: Blob,
   movie: Movie,
@@ -64,10 +83,29 @@ export async function decodeVideoSample(
       }
     }
 
+    const lengthBytes = (avcC[4] & 3) + 1
+    let start = range.syncIndex
+    let first = await readSample(file, track.samples[start])
+    while (start > 0 && !hasIdr(first, lengthBytes)) {
+      do {
+        start--
+        if (track.samples[start].descriptionIndex !== range.descriptionIndex) {
+          return {
+            ok: false,
+            code: 'unsupported_codec',
+            message: 'Decoding this sample would require switching H.264 configurations.',
+          }
+        }
+      } while (start > 0 && !track.samples[start].sync)
+      first = await readSample(file, track.samples[start])
+    }
+
     const timestamp = (sample: VideoSample) =>
       Math.round((sample.mediaPresentationTime / track.timescale) * 1_000_000)
     const wanted = timestamp(target)
-    if (range.samples.some((s) => s.index !== target.index && timestamp(s) === wanted)) {
+    const samples =
+      start === range.syncIndex ? range.samples : track.samples.slice(start, range.targetIndex + 1)
+    if (samples.some((s) => s.index !== target.index && timestamp(s) === wanted)) {
       return {
         ok: false,
         code: 'decode_failed',
@@ -84,11 +122,14 @@ export async function decodeVideoSample(
       },
     })
     decoder.configure(config)
-    for (const sample of range.samples) {
-      const data = await file.slice(sample.offset, sample.offset + sample.size).arrayBuffer()
-      if (data.byteLength !== sample.size) throw new Error(`Incomplete video sample ${sample.index}.`)
+    for (const sample of samples) {
+      const data = sample.index === start ? first : await readSample(file, sample)
       decoder.decode(
-        new EncodedVideoChunk({ type: sample.sync ? 'key' : 'delta', timestamp: timestamp(sample), data }),
+        new EncodedVideoChunk({
+          type: sample.index === start ? 'key' : 'delta',
+          timestamp: timestamp(sample),
+          data,
+        }),
       )
     }
     await decoder.flush()
