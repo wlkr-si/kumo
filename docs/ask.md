@@ -34,7 +34,7 @@ Then save a full picture with a coordinate grid, and zoom in to read exact edges
 
 ## 2. How big
 
-Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick just inside the object's edge, not on the background beside it. A pick right on an edge can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
+Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick as close to the edge as you can while staying on the object, because stepping inside always makes the answer shorter (for an opening, stepping onto its surround makes it longer). A pick on the edge itself can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. If a pick is flagged, step in about one depth cell (8 px in a phone picture) at a time and no further than needed. Prefer pictures that face the object, since a steep angle magnifies every pixel. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
 
 ```sh
 ./kumo size "$scan" \
