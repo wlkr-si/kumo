@@ -38,13 +38,17 @@ import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { picture } from './picture.ts'
-import { resolveInput } from './rooms.ts'
+import { resolveInput, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
+  '  ./kumo rooms                             Scans in the watched folders as rooms, newest first',
+  '  ./kumo rooms rename ROOM NEW_NAME        ROOM is a name, part of a name or an ID',
+  '  ./kumo rooms folder add|remove PATH      Watched folders, ~/Downloads to start. See docs/rooms.md.',
+  '          Wherever a command reads a scan, give its path or its room name or ID.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -101,6 +105,8 @@ const usage = [
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
   '          missing_STREAM, missing_image and missing_video, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
+  '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
+  '          name_taken and invalid_name.',
 ].join('\n')
 
 const flags = [
@@ -130,6 +136,12 @@ const exitCodes: Record<string, number> = {
   input_not_found: 8,
   input_unreadable: 8,
   output_unwritable: 8,
+  room_not_found: 8,
+  room_file_missing: 8,
+  folder_not_found: 8,
+  settings_unreadable: 8,
+  settings_unwritable: 8,
+  settings_busy: 8,
   file_error: 8,
   decode_failed: 7,
   missing_reference: 7,
@@ -818,7 +830,7 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, sheet, size }
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, rooms, sheet, size }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()
