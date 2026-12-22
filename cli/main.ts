@@ -38,7 +38,9 @@ import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { picture } from './picture.ts'
+import { sheet } from './sheet.ts'
 import { size } from './size.ts'
+||||||| parent of c0eaca9 (Add kumo sheet and the question guide)
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
@@ -59,6 +61,9 @@ const usage = [
   '  ./kumo picture SCAN NEW.png --ref JSON_OR_FILE',
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
+  '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40]',
+  '          One contact sheet of upright thumbnails evenly spread in time. First and last frames',
+  '          in the span are always included; --count is capped at 60. See docs/ask.md.',
   '  ./kumo measure SCAN --a frame,x,y --b frame,x,y [--known metres]',
   '  ./kumo size SCAN --a frame,x,y --b frame,x,y [--a ... --b ...]  Length with a likely range',
   '          [--along line|up|level] [--fit METRES] [--picture NEW.png]',
@@ -811,7 +816,9 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, size }
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, sheet, size }
+||||||| parent of c0eaca9 (Add kumo sheet and the question guide)
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()

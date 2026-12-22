@@ -25,7 +25,7 @@ Start with [#8, the picture behind every answer](https://github.com/wlkr-si/kumo
 | --- | --- |
 | iPhone capture | `ios/Kumo/Scanner.swift`, `ios/Kumo/Sensors.swift`, `shared/Recording.swift` |
 | Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, [KUMO/1](docs/recording.md) |
-| Clients | `cli/main.ts`, `web/main.ts`, `web/worker.ts` |
+| Clients | `cli/main.ts`, `cli/sheet.ts`, `web/main.ts`, `web/worker.ts`, [ask guide](docs/ask.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.
