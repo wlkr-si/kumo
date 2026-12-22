@@ -31,7 +31,7 @@ An export holds the whole scan, the same as `./kumo points` or `./kumo mesh`, ev
 
 ## For agents
 
-`./kumo open` prints the path, point count, floor and cut heights and the answers it drew. In the page, `window.kumo` reads and drives everything on screen. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, a call replaced by a newer one resolves to `superseded`, and one made while a file is still opening resolves to `not_ready`.
+`./kumo open` prints the path, point count, floor and cut heights and the answers it drew. In the page, `window.kumo` reads and drives everything on screen. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, a call replaced by a newer one resolves to `superseded`, and one made while a file is still opening resolves to `not_ready`. A result has `error` only when that call failed. `window.kumo.error` is different: it keeps the last failed open until the next one works.
 
 | Field or call | What it is |
 | --- | --- |

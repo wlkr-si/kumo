@@ -1,5 +1,5 @@
 import { readSizeReference, reopenSize, requireRecording, type SizeReference } from '../core/answer.ts'
-import { asSource, classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
+import { classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
 import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
 import {
@@ -17,6 +17,7 @@ import { type Selection, selectTime } from '../core/select.ts'
 import { type RoomCloud, type RoomPage, type RoomPoints, type RoomView, roomPicture } from '../core/view.ts'
 import { Answers, imperialText, lengthText } from './answers.ts'
 import { cutCloud, cutMesh, pointSelection } from './cut.ts'
+import { type Load, newLoad, sourceWithin, within } from './load.ts'
 import { owner } from './owner.ts'
 import { hasRoom, hasSample, pagePicture, pagePoints, readPage, unzipped } from './page.ts'
 import { drawPicture, loadPicture } from './picture.ts'
@@ -27,6 +28,7 @@ import type { Done, Job } from './worker.ts'
 declare const workerText: string
 type Issue = RecordingError['issue']
 type Failure = { error: Issue } & Record<string, unknown>
+type Result = ReturnType<typeof state> | Failure
 type ImageState =
   | {
       status: 'ready'
@@ -61,7 +63,6 @@ const support = byId('help') as HTMLDialogElement
 const player = slider('frame')
 const still = byId('still-canvas') as HTMLCanvasElement
 const modeButtons = document.querySelectorAll<HTMLButtonElement>('[data-mode]')
-const opening = owner()
 const building = owner()
 const photos = owner()
 const selecting = owner()
@@ -101,7 +102,8 @@ let count = 0
 let shown = { count: 0, bounds: [0, 0, 0, 0, 0, 0] as Box }
 let selectionTask = 0
 let progressNow: number | null = null
-let loading: Promise<unknown> | null = null
+let showing: Load<Result> = newLoad('')
+let pending: Load<Result> | null = null
 const jobs = new Map<string, () => void>()
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
@@ -145,7 +147,7 @@ function describe(frame?: number) {
   return opened ? describeRecording(opened, frame) : null
 }
 
-function snapshot() {
+function state() {
   const frame = selected?.sample.index ?? (opened?.frameTimes.length ? cursor : undefined)
   const view = roomView
   return structuredClone({
@@ -155,7 +157,6 @@ function snapshot() {
         ? { name: filename, format: opened.format, bytes: file.size, page: false }
         : null,
     description: describe(frame),
-    error: loadError ?? sceneError,
     selection: selected,
     requestedTime: selected ? requestText : null,
     selectionError,
@@ -221,23 +222,23 @@ const api = {
     guarded(async () => {
       if (typeof time !== 'number' && typeof time !== 'string')
         return fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.')
-      if (reading) return notReady()
+      if (reading()) return notReady()
       stop()
       return choose(time)
     }),
-  measure: (request: unknown) => guarded(async () => (reading ? notReady() : measureRequest(request))),
+  measure: (request: unknown) => guarded(async () => (reading() ? notReady() : measureRequest(request))),
   pixels: (at: unknown) => guarded(async () => readPixels(at)),
   open: (blob: unknown, name: unknown = 'recording') =>
     guarded(async () => {
       if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
       if (isAnswerFile(String(name))) return openAnswer(answerIn(blob))
-      return (await load(blob, String(name))) ? snapshot() : supersededOpen(String(name))
+      return load(blob, String(name))
     }),
   openSample: () =>
     guarded(async () => {
       if (!hasSample())
         return fault('no_sample', 'This page does not hold the synthetic office.', 'unavailable')
-      return (await sample()) ? snapshot() : supersededOpen('office.kumo')
+      return sample()
     }),
   answer: (given: unknown) =>
     guarded(async () => {
@@ -251,7 +252,7 @@ const api = {
     }),
   selectAnswer: (id: unknown, options: unknown) =>
     guarded(async () => {
-      if (reading) return notReady()
+      if (reading()) return notReady()
       const { pick, focus, zoom } = (options ?? {}) as Record<string, unknown>
       if (id !== null && !answers.snapshot().answers.some((a) => a.id === id))
         return fault('answer_not_found', 'There is no answer with that id. Read kumo.answers.')
@@ -272,14 +273,14 @@ const api = {
         zoom: typeof zoom === 'boolean' ? zoom : undefined,
         claim,
       })
-      return done && claim() ? snapshot() : replacedAnswer()
+      return done && claim() ? state() : replacedAnswer()
     }),
   setCamera: (next: unknown) =>
     guarded(async () => {
       if (!scene || !roomView || changing) return sceneError ? { error: sceneError } : noRoom()
       if (next === 'room' || next === 'top') {
         scene.home(false, next === 'top')
-        return snapshot()
+        return state()
       }
       const { azimuth, elevation, distance, target } = (next ?? {}) as Partial<CameraState>
       const given = [azimuth, elevation, distance].filter((v) => v !== undefined)
@@ -298,7 +299,7 @@ const api = {
           Object.entries({ azimuth, elevation, distance, target }).filter(([, v]) => v !== undefined),
         ),
       )
-      return snapshot()
+      return state()
     }),
   setHeight: (metres: unknown) =>
     guarded(async () => {
@@ -307,12 +308,12 @@ const api = {
         return fault('invalid_argument', "Give metres above the floor, 'auto', or null for the full height.")
       if (metres === 'auto') setCut(roomView.cut, false)
       else setCut(metres === null ? null : roomView.floor + (metres as number))
-      return snapshot()
+      return state()
     }),
 }
 Object.defineProperty(window, 'kumo', {
   get() {
-    return Object.freeze({ ...snapshot(), ...api })
+    return Object.freeze({ ...state(), error: structuredClone(loadError ?? sceneError), ...api })
   },
 })
 
@@ -348,10 +349,10 @@ function idle() {
 function imageAvailable() {
   return !!opened && opened.frameTimes.length > 0 && operationAvailability(opened, cursor).image.available
 }
-let reading = false
+const reading = () => pending !== null && pending !== showing
 let constructing = false
 function refresh() {
-  changing = reading || constructing
+  changing = reading() || constructing
   const busy = changing
   const clip = currentKind() === 'clip'
   button('save').disabled = busy || !roomView
@@ -470,10 +471,14 @@ async function videoFrame(o: OpenedVideo, blob: Blob, i: number) {
     figure.dataset.state = 'loading'
     set('still-note', 'Decoding frame…')
   }, 150)
-  const result = await decodeVideoSample(blob, o.video.movie, i)
+  const decoding = decodeVideoSample(blob, o.video.movie, i)
+  const result = await within(showing.signal, decoding).catch((e) => {
+    if (current()) throw e
+    return null
+  })
   window.clearTimeout(slow)
-  if (!current()) {
-    if (result.ok) result.bitmap.close()
+  if (!result || !current()) {
+    void decoding.then((late) => late.ok && late.bitmap.close()).catch(() => {})
     return false
   }
   if (!result.ok) {
@@ -523,7 +528,7 @@ function setTimeline(requested: number) {
   if (document.activeElement !== at) at.value = requestText
 }
 
-async function choose(time: number | string): Promise<ReturnType<typeof snapshot> | Failure> {
+async function choose(time: number | string): Promise<ReturnType<typeof state> | Failure> {
   if (page) return needsScan()
   const o = opened
   const blob = file
@@ -556,7 +561,7 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
     }
   refresh()
   renderSelection()
-  return snapshot()
+  return state()
 }
 
 const operationNames: [string, string][] = [
@@ -847,6 +852,11 @@ function warn(text: string) {
   el.hidden = false
 }
 
+function take(load: Load<Result>) {
+  showing.abort()
+  showing = load
+  forget()
+}
 function forget() {
   stop()
   for (const each of [building, photos, selecting, measuring, exporting]) each.drop()
@@ -909,15 +919,24 @@ function title(name: string, source: string, device: boolean) {
   byId('source').classList.toggle('device', device)
 }
 
-function track<T>(run: Promise<T>) {
-  loading = run
-  void run.finally(() => {
-    if (loading === run) loading = null
-  })
-  return run
-}
-async function settled() {
-  while (loading) await loading
+function begin(name: string, work: (load: Load<Result>) => Promise<void>) {
+  const load = newLoad<Result>(name)
+  const before = pending
+  pending = load
+  if (before) {
+    before.settle(supersededOpen(before.name))
+    if (before !== showing) before.abort()
+  }
+  stop()
+  refresh()
+  const finish = () => {
+    if (pending !== load) return
+    pending = null
+    refresh()
+    load.settle(loadError ? { ...state(), error: loadError } : state())
+  }
+  void work(load).then(finish, finish)
+  return load.done
 }
 
 const isAnswerFile = (name: string) => /\.json$/i.test(name)
@@ -935,43 +954,32 @@ function openFile(f: File) {
   else void load(f, f.name)
 }
 
-const load = (from: Blob | Promise<Blob>, name: string) => track(read(from, name, opening.take()))
-async function read(from: Blob | Promise<Blob>, name: string, current: () => boolean): Promise<boolean> {
-  stop()
-  reading = true
-  refresh()
+const load = (from: Blob | Promise<Blob>, name: string) =>
+  begin(name, (mine) => read(mine, Promise.resolve(from)))
+async function read(mine: Load<Result>, from: Promise<Blob>) {
   hint(readingNotice)
   try {
-    const blob = await from
-    if (!current()) return false
-    const source = asSource(blob)
+    const blob = await within(mine.signal, from)
+    const source = sourceWithin(mine.signal, blob)
     const incoming = await openRecording(source, { video: true })
-    if (!current()) return false
-    forget()
+    if (mine.signal.aborted) return
+    take(mine)
     opened = incoming
     loadError = null
     file = blob
-    filename = name
+    filename = mine.name
     set('size', `${(blob.size / 1e6).toFixed(1)} MB`)
     timeline(incoming)
     hint('')
-    reading = false
-    if (incoming.format === 'KUMO') await openScan(incoming, blob, name, source)
-    else await openVideo(incoming, name)
-    return opened === incoming
+    if (incoming.format === 'KUMO') await openScan(incoming, blob, mine.name, source)
+    else await openVideo(incoming, mine.name)
   } catch (e) {
-    if (!current()) return false
+    if (pending !== mine) return
     loadError = issueOf(e, 'read_failed', 'Could not read recording.')
     if (page || opened) hint(loadError.message)
     else {
       hint('')
       idle()
-    }
-    return true
-  } finally {
-    if (current()) {
-      reading = false
-      refresh()
     }
   }
 }
@@ -1035,22 +1043,19 @@ async function openVideo(o: OpenedVideo, name: string) {
   else renderSelection()
 }
 
-async function openPage() {
-  const current = opening.take()
+async function openPage(mine: Load<Result>) {
   const claim = answers.claim()
-  reading = true
-  refresh()
   card({ state: 'loading', title: 'Opening the room' })
   try {
     const incoming = readPage()
     title(incoming.name, incoming.source === 'synthetic' ? 'Synthetic' : 'LiDAR', incoming.source === 'arkit')
-    const cloudPoints = await pagePoints(incoming)
-    if (!current()) return
+    const cloudPoints = await within(mine.signal, pagePoints(incoming))
+    if (mine.signal.aborted) return
+    take(mine)
     page = incoming
     loadError = null
     points = { ...cloudPoints, count: cloudPoints.radii.length }
     mode = 'points'
-    reading = false
     view(false)
     for (const answer of incoming.answers) answers.add(answer)
     const first = incoming.answers[0]?.picks[0].a.frame
@@ -1060,43 +1065,37 @@ async function openPage() {
     noScene()
     if (answers.count) await answers.select(1, { claim })
   } catch (e) {
-    if (!current()) return
+    if (pending !== mine) return
     loadError = issueOf(e, 'page_damaged', 'This page is damaged.')
     card({ state: 'failed', title: 'This room did not open', detail: loadError.message })
-  } finally {
-    if (current()) {
-      reading = false
-      refresh()
-    }
   }
 }
 
 const sample = () => load(unzipped('fixture'), 'Reference office.kumo')
 
-async function openAnswer(given: SizeReference | Promise<SizeReference>) {
+async function openAnswer(given: SizeReference | Promise<SizeReference>): Promise<Result> {
   const claim = answers.claim()
   let still = scene?.hold()
   const saved = Promise.resolve(given)
   saved.catch(() => {})
-  if (loading) {
-    await settled()
+  const place = pending ?? showing
+  if (place === pending) {
+    const result = await place.done
+    if ('error' in result)
+      return result.error.code === 'superseded' ? replacedAnswer() : { error: result.error }
     still = scene?.hold()
   }
-  const place = page ?? opened
-  const replaced = () => (page ?? opened) !== place
   try {
-    const reference = await saved
-    if (replaced()) return replacedAnswer()
-    const id = await answerId(reference, replaced)
+    const id = await answerId(await within(place.signal, saved), place.signal)
     if (id === null || !claim()) return replacedAnswer()
     if (answerNotice && byId('notice').textContent === answerNotice) hint('')
     const done = await answers.select(id, { look: still?.() ? 'fly' : undefined, claim })
-    return done && claim() ? snapshot() : replacedAnswer()
+    return done && claim() ? state() : replacedAnswer()
   } catch (e) {
-    return replaced() || !claim() ? replacedAnswer() : refuseAnswer(e)
+    return place.signal.aborted || !claim() ? replacedAnswer() : refuseAnswer(e)
   }
 }
-async function answerId(reference: SizeReference, replaced: () => boolean) {
+async function answerId(reference: SizeReference, signal: AbortSignal) {
   if (page) {
     requireRecording(reference, page.description.recordingId)
     const known = answers.find(reference)
@@ -1106,7 +1105,7 @@ async function answerId(reference: SizeReference, replaced: () => boolean) {
   if (!opened) throw new Refusal('no_recording', nothingOpen().error.message, 'request')
   if (opened.format !== 'KUMO' || !scan) throw unavailableFor(opened, 'measure')
   const result = await reopenSize(opened, scan, reference)
-  return replaced() ? null : answers.add(result)
+  return signal.aborted ? null : answers.add(result)
 }
 let answerNotice = ''
 function refuseAnswer(e: unknown): Failure {
@@ -1329,7 +1328,7 @@ async function copy(id: string, text: string) {
 function report() {
   const s = scan
   if (!s) {
-    const { file: f, description, selection, image: img, measurement: m } = snapshot()
+    const { file: f, description, selection, image: img, measurement: m } = state()
     return { file: f, description, selection, image: img, measurement: m }
   }
   return {
@@ -1508,7 +1507,7 @@ function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stop()
   })
-  if (hasRoom()) void track(openPage())
-  else void sample().catch(idle)
+  if (hasRoom()) void begin('', openPage)
+  else void sample()
 }
 start()

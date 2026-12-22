@@ -76,7 +76,7 @@ For container errors, `container` gives the demuxer code and byte offset. File e
 
 The offline viewer opens a clip the same way as a scan. Choose **Open file** or drop an MP4, MOV or KUMO file onto the page. It reads the file with `openRecording(source, { video: true })` and selects with the same `selectTime`. Drag the timeline, open **Details** and type seconds into the **Selection** field, or use the arrow keys to step one frame. The viewer shows the image, the recording ID, the sample, the requested time, the time the sample is shown from and any gap. A clip frame is decoded with WebCodecs and drawn upright using `orientation.rotation`. A scan shows its stored JPEG. **Save frame** writes the same image as `./kumo frame`. Measuring a clip shows the `missing_metric_reference` reason instead of a number. Opening another file clears the previous selection, measurement points and picks.
 
-An agent can do the same without clicks through the read-only `window.kumo`. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, sometimes with more fields.
+An agent can do the same without clicks through the read-only `window.kumo`. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`, sometimes with more fields. A result has `error` only when that call failed, while `window.kumo.error` keeps the last failed open until the next one works.
 
 | Field or call | Returns |
 | --- | --- |
