@@ -12,7 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import {
   ambiguous,
@@ -223,9 +223,25 @@ async function survey() {
   return { seen, folders, skipped, entries: assemble(seen, settings.rooms) }
 }
 
-export async function listRooms(): Promise<{ rooms: Room[]; folders: Folder[]; skipped: Skipped[] }> {
+export async function listRooms() {
   const { entries, folders, skipped } = await survey()
-  return { rooms: entries.map((e) => e.room), folders, skipped }
+  const rooms = entries.map((entry) => entry.room)
+  const notes: string[] = []
+  if (folders.some((folder) => folder.status === 'missing'))
+    notes.push('A watched folder is missing. Restore it or update the watched folders.')
+  if (
+    folders.some((folder) => folder.status === 'unreadable') ||
+    skipped.some((item) => item.code === 'folder_unreadable' || item.code === 'input_unreadable')
+  )
+    notes.push(
+      'Kumo cannot read a folder or file. Allow access for the app or terminal in System Settings → Privacy and Security → Files and Folders.',
+    )
+  if (!rooms.some((room) => room.status !== 'missing'))
+    notes.push(
+      'No rooms found. Put a .kumo scan in a watched folder, or add its folder with ./kumo rooms folder add PATH.',
+    )
+  for (const { file, message } of skipped) notes.push(`Skipped ${basename(file)}. ${message}`)
+  return { rooms, folders, skipped, note: notes.join(' ') || undefined }
 }
 
 function pick(found: Awaited<ReturnType<typeof survey>>, query: string): Entry {
@@ -331,22 +347,7 @@ async function changeFolders(action: string, given: string) {
 
 export async function rooms(argv: string[]) {
   const [first, ...rest] = argv
-  if (first === undefined) {
-    const found = await listRooms()
-    const note = [
-      ...(found.folders.some((f) => f.status === 'unreadable')
-        ? [
-            'A watched folder cannot be read, so rooms may be missing. On macOS, allow your terminal under System Settings, Privacy & Security, Files and Folders.',
-          ]
-        : []),
-      ...(found.rooms.length
-        ? []
-        : [
-            'No rooms found. Put a .kumo scan in a watched folder, or add its folder with ./kumo rooms folder add PATH.',
-          ]),
-    ].join(' ')
-    return note ? { ...found, note } : found
-  }
+  if (first === undefined) return listRooms()
   if (first === 'rename' && rest.length === 2) return renameRoom(rest[0], rest[1])
   if (first === 'folder' && rest.length === 2 && (rest[0] === 'add' || rest[0] === 'remove') && rest[1])
     return changeFolders(rest[0], rest[1])

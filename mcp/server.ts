@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
@@ -58,11 +59,14 @@ async function attempt(operation: () => Promise<CallToolResult>): Promise<CallTo
   }
 }
 
+const script = fileURLToPath(new URL('../kumo', import.meta.url))
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
 async function measure(key: string, request: Parameters<typeof renderSize>[1]) {
   const { path } = await findRoom(key)
   const { picture, ...answer } = await renderSize(path, request)
   const { jpeg, ...details } = picture ?? {}
-  const open = `./kumo open ${answer.recordingId} --answer '${JSON.stringify(answer.reference)}'`
+  const open = `${quote(script)} open ${answer.recordingId} --answer ${quote(JSON.stringify(answer.reference))}`
   const { metres, inches, range, confidence, reasons, views, fit, picks, otherViews, reference } = answer
   return reply({ ...answer, picture: details, open }, jpeg, {
     ...(fit?.answer === 'too_close'
@@ -101,11 +105,12 @@ function createServer() {
     },
     () =>
       attempt(async () => {
-        const { rooms, folders, skipped } = await listRooms()
+        const { rooms, folders, skipped, note } = await listRooms()
         return reply({
           rooms: rooms.map(({ path, ...room }) => room),
           unavailableFolders: folders.filter((f) => f.status !== 'ready').length,
           skipped: skipped.length,
+          note,
         })
       }),
   )
@@ -129,8 +134,8 @@ function createServer() {
         const { jpeg, ...sheet } = await renderSheet(path, {
           page: page?.toString(),
           count: count?.toString(),
-          from: from?.toString(),
-          to: to?.toString(),
+          from,
+          to,
         })
         const { frames, ...summary } = sheet
         return reply(sheet, jpeg, { ...summary, frameNumbers: frames.map((f) => f.index) })
@@ -166,7 +171,7 @@ function createServer() {
     'measure',
     {
       description:
-        'Measure between corresponding a and b picks in upright grid pixels, just inside each edge. Prefer two near, face-on views of the same ends. Zoom with grid first. Use level for width, up for height, line for direct length. Pass fit in metres to check clearance. If picks disagree, inspect crops and retry from a clearer view. Report fit.answer and clearance range, never infer fit from the midpoint. Use otherViews with addsView to find a second angle. Give the range, low-confidence reasons and any hidden ends.',
+        'Measure between corresponding a and b picks in upright grid pixels, just inside each edge. Prefer two near, face-on views of the same ends. Zoom with grid first. Use level for width, up for height, line for direct length. Pass fit in metres to check clearance. If picks disagree, inspect crops and retry from a clearer view. Report fit.answer and clearance range, never infer fit from the midpoint. Use otherViews with addsView to find a second angle. Give the range, low-confidence reasons and any hidden ends. A person can run the returned open command to see the answer in the room in 3D.',
       annotations,
       inputSchema: z.strictObject({ room, ...measurement, along: along.optional() }),
     },

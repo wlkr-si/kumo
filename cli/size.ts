@@ -75,11 +75,13 @@ async function evidence(
   const frames = shown.map(({ pair, index, here }) => {
     const f = scan.frames[index]
     const [a, b] = here
+    const label = (marks: typeof here) =>
+      `${pair} · f${index} · ${marks.map(({ name, x, y }) => `${name} ${x},${y}`).join(' ')}`
     const panel = {
       offset: f.offset + 9 * f.width * f.height,
       bytes: f.jpegBytes,
       turn: uprightTurn(scan, index),
-      label: `${result.picks.length > 1 ? `pick ${pair} · ` : ''}frame ${index} · ${f.time.toFixed(2)} s`,
+      label: label(here),
       points: here.map(({ x, y, name }) => ({ x, y, name })),
       lines: b ? [[a.x, a.y, b.x, b.y] as [number, number, number, number]] : [],
     }
@@ -95,7 +97,8 @@ async function evidence(
     const [width, height] = uprightSize(f, panel.turn)
     const w = Math.max(1, Math.round(width / 4))
     const h = Math.max(1, Math.round(height / 4))
-    const closeups: PicturePanel[] = here.map(({ x, y, name }) => {
+    const closeups: PicturePanel[] = here.map((mark) => {
+      const { x, y, name } = mark
       const left = Math.max(0, Math.min(width - w, x - Math.floor(w / 2)))
       const top = Math.max(0, Math.min(height - h, y - Math.floor(h / 2)))
       const crop: PictureBox = [left, top, w, h]
@@ -104,21 +107,25 @@ async function evidence(
         crop,
         points: [{ x, y, name }],
         lines: [],
-        label: `${pair}${name} · frame ${index} · ${x},${y}`,
+        label: label([mark]),
       }
     })
-    return { panel, closeups, reference }
+    return { panel, closeups, reference, aspect: height / width }
   })
   const combined = frames.every(({ closeups }) => closeups.length === 2)
-  const columns = combined ? 3 : 2
+  const group = combined ? 3 : 2
   const panels = frames.flatMap(({ panel, closeups }) =>
     combined || closeups.length === 1 ? [panel, ...closeups] : closeups,
   )
+  const aspect = Math.max(...frames.map((frame) => frame.aspect))
+  const groupsPerRow = Math.max(1, Math.round(Math.sqrt(panels.length * aspect) / group))
+  const columns = Math.min(panels.length, group * groupsPerRow)
+  const rows = Math.ceil(panels.length / columns)
   const { width, height, jpeg } = await drawPicture({
     input: path,
     out,
     columns,
-    panelWidth: Math.min(500, Math.max(200, Math.floor(1500 / (panels.length / columns)))),
+    panelWidth: Math.max(200, Math.min(500, Math.floor(1500 / Math.max(columns, rows * aspect)))),
     panels,
   })
   return { path: out, jpeg, width, height, references: frames.map((f) => f.reference) }

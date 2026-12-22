@@ -134,11 +134,15 @@ func drawLabel(_ line: CTLine, in rect: CGRect, on context: CGContext) {
 
 func textLabel(_ string: String, at point: CGPoint, in bounds: CGRect, on context: CGContext) {
   let label = makeLabel(string)
-  guard label.width <= bounds.width, bounds.height >= 22 else { return }
-  let rect = CGRect(
-    x: max(bounds.minX, min(point.x, bounds.maxX - label.width)),
-    y: max(bounds.minY, min(point.y, bounds.maxY - 22)), width: label.width, height: 22)
-  drawLabel(label.line, in: rect, on: context)
+  let scale = min(1, bounds.width / label.width, bounds.height / 22)
+  let size = CGSize(width: label.width * scale, height: 22 * scale)
+  context.saveGState()
+  context.translateBy(
+    x: max(bounds.minX, min(point.x, bounds.maxX - size.width)),
+    y: max(bounds.minY, min(point.y, bounds.maxY - size.height)))
+  context.scaleBy(x: scale, y: scale)
+  drawLabel(label.line, in: CGRect(x: 0, y: 0, width: label.width, height: 22), on: context)
+  context.restoreGState()
 }
 
 func stroke(_ path: CGPath, on context: CGContext, color: CGColor, width: CGFloat) {

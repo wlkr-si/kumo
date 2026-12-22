@@ -5,8 +5,8 @@ import { Refusal, span as recordingSpan } from './select.ts'
 import { type Pixel, uprightSize, uprightTurn } from './upright.ts'
 
 export type SheetOptions = {
-  from?: string
-  to?: string
+  from?: string | number
+  to?: string | number
   count?: string
   page?: string
 }
@@ -20,11 +20,10 @@ function invalid(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
 
-function parseSeconds(text: string, flag: string): number {
-  const trimmed = text.trim()
-  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))
+function parseSeconds(text: string | number, flag: string): number {
+  const value = Number(text)
+  if (value < 0 || (typeof text === 'string' && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text.trim())))
     invalid(`Give ${flag} as non-negative decimal seconds, not "${text}".`)
-  const value = Number(trimmed)
   if (!Number.isFinite(value)) invalid(`Give ${flag} as a finite number of seconds, not "${text}".`)
   return value
 }
