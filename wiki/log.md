@@ -39,3 +39,4 @@
 - 2026-12-21 · Finding: covering the lens never removes depth on this phone; every pixel turns low confidence, and tracking went limited only about 6.7 s into a full cover. Confidence, not presence, marks occlusion.
 - 2026-12-21 · Kept Keyframes as the app default after the share round trip because measure, points, mesh, quality and the viewer do not read continuous recordings yet; filed #36.
 - 2026-12-21 · Closed #5, #6 and #7 with device evidence; manual Record and Stop taps were inspected in code only. Closed milestone 02. #1 stays open.
+- 2026-12-21 · Shane found milestone 03 too complex and asked for a rewrite that makes his life easier. It is now one ordinary scan, plain questions and a few tape checks after the answers: #8, #10, then #9. Dropped the sealed answers and the three-way sensor comparison from #10, moved #11 to milestone 06 and left #36 out because default Keyframes scans already measure.
