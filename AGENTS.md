@@ -2,9 +2,9 @@
 
 Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
 
-**First goal** — Open an iPhone `.kumo` scan and an ordinary video, retrieve a frame from either by time, and explain which measurements the evidence supports.
+**Current goal** — Scan a room once, ask how big something is, whether something fits or where something was last seen, and get an answer with the picture behind it.
 
-The first code change is [#2, the shared reader](https://github.com/wlkr-si/kumo/issues/2). [The tape check in #9](https://github.com/wlkr-si/kumo/issues/9) can run independently on a LiDAR iPhone. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+Start with [#8, the picture behind every answer](https://github.com/wlkr-si/kumo/issues/8), then [#10, the questions](https://github.com/wlkr-si/kumo/issues/10) and [#9, a short tape check](https://github.com/wlkr-si/kumo/issues/9). Keep the owner's part to one ordinary scan and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
 
 ## Pick up a task
 
