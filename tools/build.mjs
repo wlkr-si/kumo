@@ -83,6 +83,13 @@ const frameTemp = `dist/.kumo-frame-${randomUUID()}`
 copyFileSync('.build/frame', frameTemp)
 chmodSync(frameTemp, 0o755)
 renameSync(frameTemp, 'dist/kumo-frame')
+if (!existsSync('.build/picture') || statSync('tools/Picture.swift').mtimeMs > statSync('.build/picture').mtimeMs) {
+  execFileSync('xcrun', ['swiftc', '-O', '-o', '.build/picture', 'tools/Picture.swift'], { stdio: 'inherit' })
+}
+const pictureTemp = `dist/.kumo-picture-${randomUUID()}`
+copyFileSync('.build/picture', pictureTemp)
+chmodSync(pictureTemp, 0o755)
+renameSync(pictureTemp, 'dist/kumo-picture')
 await build({
   entryPoints: ['cli/main.ts'],
   bundle: true,
