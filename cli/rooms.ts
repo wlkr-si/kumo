@@ -87,48 +87,39 @@ async function readSettings(): Promise<Settings> {
   )
 }
 
-async function createOnly(path: string) {
-  try {
-    await (await open(path, 'wx', 0o600)).close()
-    return true
-  } catch (e) {
-    if (errorCode(e) === 'EEXIST') return false
-    throw e
+const exclusiveLock = 0x20
+
+async function takeLock(path: string) {
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | exclusiveLock
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      return await open(path, flags, 0o600)
+    } catch (e) {
+      if (errorCode(e) !== 'EAGAIN') throw e
+      await new Promise((done) => setTimeout(done, 20 + Math.random() * 30))
+    }
   }
-}
-const age = async (path: string) => {
-  try {
-    return Date.now() - (await stat(path)).mtimeMs
-  } catch {
-    return 0
-  }
+  throw new Refusal(
+    'settings_busy',
+    'Another Kumo command is still saving the settings, so nothing was changed. Try again when it has finished.',
+    'request',
+  )
 }
 
 async function change<T>(edit: (settings: Settings) => T): Promise<T> {
-  const lock = join(settingsFolder(), 'settings.lock')
+  let lock: FileHandle | undefined
   try {
     await mkdir(settingsFolder(), { recursive: true, mode: 0o700 })
-    for (let attempt = 0; attempt < 200; attempt++) {
-      if (await createOnly(lock)) {
-        const temporary = `${settingsFile()}.${randomUUID()}.tmp`
-        try {
-          const settings = await readSettings()
-          const result = edit(settings)
-          await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
-          await rename(temporary, settingsFile())
-          return result
-        } finally {
-          await unlink(temporary).catch(() => undefined)
-          await unlink(lock).catch(() => undefined)
-        }
-      }
-      if ((await age(lock)) > 10000 && (await createOnly(`${lock}.steal`))) {
-        try {
-          if ((await age(lock)) > 10000) await unlink(lock)
-        } finally {
-          await unlink(`${lock}.steal`)
-        }
-      } else await new Promise((done) => setTimeout(done, 20 + Math.random() * 30))
+    lock = await takeLock(join(settingsFolder(), 'settings.lock'))
+    const temporary = `${settingsFile()}.${randomUUID()}.tmp`
+    try {
+      const settings = await readSettings()
+      const result = edit(settings)
+      await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+      await rename(temporary, settingsFile())
+      return result
+    } finally {
+      await unlink(temporary).catch(() => undefined)
     }
   } catch (e) {
     if (e instanceof Refusal) throw e
@@ -137,12 +128,9 @@ async function change<T>(edit: (settings: Settings) => T): Promise<T> {
       `Kumo cannot save its settings (${errorCode(e) ?? (e as Error).message}). Check ${where()}.`,
       'request',
     )
+  } finally {
+    await lock?.close()
   }
-  throw new Refusal(
-    'settings_busy',
-    `Another Kumo command is holding the settings. Try again, or delete settings.lock and settings.lock.steal beside ${where()}.`,
-    'request',
-  )
 }
 
 const override = () => process.env.KUMO_FOLDERS
@@ -278,7 +266,8 @@ export async function resolveInput(input: string): Promise<string> {
     await stat(input)
     return input
   } catch (e) {
-    if (errorCode(e) !== 'ENOENT' || !input || writtenAsPath(input)) return input
+    const unknown = ['ENOENT', 'ENAMETOOLONG'].includes(errorCode(e) ?? '')
+    if (!unknown || !input || writtenAsPath(input)) return input
   }
   return (await findRoom(input)).path
 }

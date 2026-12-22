@@ -27,6 +27,7 @@ const looksLikeId = (text: string) => /^([0-9a-f]{8}|kumo1-[0-9a-f]{64})$/i.test
 const tidy = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
 const recording = /\.(kumoc?|mcap|mp4|mov|m4v)$/i
 const machineName = /^\d{4}-\d{2}-\d{2}T\d{6}(\.\d+)?Z-[0-9a-f]{6}( ?\(\d+\)| \d+| copy( \d+)?)?$/i
+const cut = (text: string, length: number) => [...text].slice(0, length).join('').trim()
 
 export const writtenAsPath = (input: string) =>
   /[/\\]/.test(input) || /^[.~]/.test(input) || recording.test(input)
@@ -59,9 +60,25 @@ export async function sighting(opened: OpenedScan, path: string, modified: numbe
   }
 }
 
+function objection(name: string) {
+  if (!fold(name)) return 'A room name cannot be empty.'
+  if ([...name].length > longestName) return `A room name can have up to ${longestName} characters.`
+  if (/\p{C}/u.test(name)) return 'A room name cannot contain control or invisible characters.'
+  if (writtenAsPath(name) || name.startsWith('-'))
+    return 'A room name cannot look like a file path or an option: no slashes, no leading . ~ or -, no file extension.'
+  if (looksLikeId(fold(name))) return 'A room name cannot look like a room ID.'
+  return null
+}
+
 function chosenName(path: string) {
-  const name = tidy(path.slice(path.lastIndexOf('/') + 1).replace(/\.kumo$/i, ''))
-  return name && !machineName.test(name) && !looksLikeId(name) ? name : null
+  let name = tidy(path.slice(path.lastIndexOf('/') + 1).replace(/\.kumo$/i, ''))
+    .replace(/\p{C}/gu, '')
+    .replace(/\\/g, '-')
+  for (let before = ''; before !== name; ) {
+    before = name
+    name = cut(tidy(name.replace(/^[-.~\s]+/, '').replace(recording, '')), longestName)
+  }
+  return machineName.test(name) || objection(name) ? null : name
 }
 
 function datedName(recordedAt: string | null, id: string) {
@@ -106,20 +123,24 @@ export function assemble(seen: Seen[], kept: Kept[]): Entry[] {
     if (given === undefined) derived.add(entry)
     return entry
   })
+  for (const [key, { mark, ...k }] of names)
+    if (!copies.has(key))
+      entries.push({ key, mark, room: { id: roomId(k.recordingId), ...k, status: 'missing' } })
   const count = new Map<string, number>()
   for (const { room } of entries) count.set(fold(room.name), (count.get(fold(room.name)) ?? 0) + 1)
   const used = new Set(entries.filter((e) => !derived.has(e)).map((e) => fold(e.room.name)))
   for (const entry of [...derived].sort((a, b) => a.room.path.localeCompare(b.room.path))) {
     const { room } = entry
-    const base = (count.get(fold(room.name)) ?? 0) > 1 ? `${room.name} (${room.id})` : room.name
-    let name = base
-    for (let n = 2; used.has(fold(name)); n++) name = `${base} ${n}`
-    used.add(fold(name))
-    room.name = name
+    const shared = (count.get(fold(room.name)) ?? 0) > 1 ? ` (${room.id})` : ''
+    const numbered = (n: number) => {
+      const tail = n > 1 ? `${shared} ${n}` : shared
+      return `${cut(room.name, longestName - tail.length)}${tail}`
+    }
+    let n = 1
+    while (used.has(fold(numbered(n)))) n++
+    room.name = numbered(n)
+    used.add(fold(room.name))
   }
-  for (const [key, { mark, ...k }] of names)
-    if (!copies.has(key))
-      entries.push({ key, mark, room: { id: roomId(k.recordingId), ...k, status: 'missing' } })
   const when = (r: Room) => (r.recordedAt ? Date.parse(r.recordedAt) : Number.NEGATIVE_INFINITY)
   return entries.sort(
     (a, b) =>
@@ -136,11 +157,11 @@ export function matching(entries: Entry[], query: string) {
     : [(r) => fold(r.name) === wanted]
   tiers.push((r) => fold(r.name).includes(wanted))
   if (!wanted) return []
-  for (const tier of tiers) {
+  for (const [at, tier] of tiers.entries()) {
     const found = entries.filter((e) => tier(e.room))
     if (!found.length) continue
     const present = found.filter((e) => e.room.status !== 'missing')
-    return present.length ? present : found
+    return at === tiers.length - 1 && present.length ? present : found
   }
   return []
 }
@@ -156,16 +177,7 @@ export function ambiguous(query: string, found: Entry[]) {
 
 export function newName(text: string) {
   const name = tidy(text)
-  const refuse = (why: string) => {
-    throw new Refusal('invalid_name', why, 'request')
-  }
-  if (!name) refuse('A room name cannot be empty.')
-  if ([...name].length > longestName) refuse(`A room name can have up to ${longestName} characters.`)
-  if (/\p{C}/u.test(name)) refuse('A room name cannot contain control or invisible characters.')
-  if (writtenAsPath(name) || name.startsWith('-'))
-    refuse(
-      'A room name cannot look like a file path or an option: no slashes, no leading . ~ or -, no file extension.',
-    )
-  if (looksLikeId(name)) refuse('A room name cannot look like a room ID.')
+  const why = objection(name)
+  if (why) throw new Refusal('invalid_name', why, 'request')
   return name
 }

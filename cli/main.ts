@@ -102,10 +102,11 @@ const usage = [
   '          unavailable (missing_metric_reference), 2 invalid_argument or output_exists, 3 out_of_range,',
   '          4 unsupported_codec or other unsupported input, 5 missing_decoder, 6 invalid or truncated',
   '          recording, 7 decode_failed, missing_reference or exact_frame_unavailable, 8 input_not_found, input_unreadable',
-  '          room_not_found or room_file_missing. 2 also covers ambiguous_room, name_taken and invalid_name.',
   '          or output_unwritable. File errors never repeat the path. Continuous recordings add exit 1',
   '          missing_STREAM, missing_image and missing_video, 4 unsupported_format, mcap_image_unsupported,',
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
+  '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
+  '          name_taken and invalid_name.',
 ].join('\n')
 
 const flags = [
