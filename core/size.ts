@@ -191,8 +191,10 @@ function endVariance(scan: Scan, end: End, n: XYZ) {
     fx * (dot(right, n) - dot(right, end.ray) * forward),
     fy * (dot(up, n) - dot(up, end.ray) * forward),
   )
-  const metresPerPixel = end.depth / Math.max(speed, fx / limits.pickMagnificationCap)
+  const slowest = fx / limits.pickMagnificationCap
+  const metresPerPixel = end.depth / Math.max(speed, slowest)
   return {
+    endOn: speed < slowest,
     depth: (end.sigmaDepth * dot(end.ray, n)) ** 2,
     pick: (end.sigmaPixel * metresPerPixel) ** 2,
   }
@@ -371,7 +373,11 @@ export async function measureSize(
     const n = direction(p.world, q.world, along)
     const first = endVariance(scan, p, n),
       second = endVariance(scan, q, n)
-    return { depth: first.depth + second.depth, pick: first.pick + second.pick }
+    return {
+      depth: first.depth + second.depth,
+      pick: first.pick + second.pick,
+      endOn: first.endOn || second.endOn,
+    }
   })
   const endsVariance = mean(perPair.map((v) => v.depth)) / views + mean(perPair.map((v) => v.pick))
   const centre = mean(values)
@@ -400,6 +406,7 @@ export async function measureSize(
     reasons.push(
       `${onEdge.join(' and ')} on an edge between two surfaces: step just inside the object, no further than needed`,
     )
+  if (perPair.some((v) => v.endOn)) reasons.push('seen nearly end-on, so use a picture that faces the object')
   if (ends.some((e) => e.depth > limits.farMetres)) reasons.push('far from the camera')
   const centreOf = (side: 0 | 1) => [0, 1, 2].map((i) => mean(pairs.map((p) => p[side].world[i]))) as XYZ
   return {
