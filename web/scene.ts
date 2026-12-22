@@ -1,66 +1,146 @@
 import * as T from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import type { Cloud, Surface, Box } from '../core/geometry.ts'
+import type { XYZ } from '../core/capture.ts'
+import type { Box, Surface } from '../core/geometry.ts'
+import type { RoomPoints } from '../core/view.ts'
 
-const signal = [0xfa674a, 0xffbb55, 0x81f9cd].map((n) => new T.Color(n))
+const signal = [
+  [250, 103, 74],
+  [255, 187, 85],
+  [129, 249, 205],
+]
 const materialColors = [0xe1dacc, 0x8faba4, 0xb8a188, 0xc9cfca, 0xe19857, 0x5cbdac, 0x8fcbdf, 0xae8c70].map(
   (n) => new T.Color(n),
 )
-const vector = (coords: ArrayLike<number>, index: number) =>
-  new T.Vector3(coords[index], coords[index + 1], coords[index + 2])
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+const radians = Math.PI / 180
+const field = 32
+const hiddenFacing = 0.15
+
+const vertexShader = `
+uniform float scale, cut;
+attribute vec3 tint;
+attribute float radius;
+varying vec3 vTint, vNormal;
+varying float vRadius, vDistance;
+void main() {
+  vec3 facing = normalize(normal);
+  if (position.y > cut || dot(facing, normalize(cameraPosition - position)) < ${hiddenFacing}) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 1.0;
+    return;
+  }
+  vec4 seen = viewMatrix * vec4(position, 1.0);
+  vec3 turned = normalize(mat3(viewMatrix) * facing);
+  vNormal = normalize(vec3(turned.xy, max(turned.z, 0.3)));
+  vTint = tint;
+  vDistance = -seen.z;
+  vRadius = max(radius, 0.8 * vDistance / scale);
+  gl_Position = projectionMatrix * seen;
+  gl_PointSize = 2.0 * vRadius * scale / vDistance;
+}`
+const fragmentShader = `
+uniform mat4 projectionMatrix;
+varying vec3 vTint, vNormal;
+varying float vRadius, vDistance;
+void main() {
+  vec2 offset = vec2(gl_PointCoord.x - 0.5, 0.5 - gl_PointCoord.y) * 2.0 * vRadius;
+  float rise = -dot(vNormal.xy, offset) / vNormal.z;
+  float spread = dot(offset, offset) + rise * rise;
+  if (spread > vRadius * vRadius) discard;
+  vec4 clip = projectionMatrix * vec4(0.0, 0.0, rise - vDistance - 0.5 * spread / vRadius, 1.0);
+  gl_FragDepth = 0.5 * clip.z / clip.w + 0.5;
+  gl_FragColor = vec4(vTint, 1.0);
+}`
+
+export type CameraState = { azimuth: number; elevation: number; distance: number; target: XYZ }
+export type Screen = { x: number; y: number }
 
 export class Scene {
-  private renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
+  private renderer = new T.WebGLRenderer({ antialias: true, alpha: true })
   private world = new T.Scene()
-  private camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.001, 1000)
+  private camera = new T.PerspectiveCamera(field, 1, 0.02, 400)
   private orbit: OrbitControls
   private object?: T.Points | T.Mesh
-  private floor?: T.GridHelper
-  private marker = new T.Group()
-  private selected: T.Vector3[] = []
-  private measuring = false
-  private down?: { x: number; y: number }
-  private frame = 0
-  private box: Box = [-1, -1, -1, 1, 1, 1]
-  private span = 4
-  private top = false
+  private cloud?: RoomPoints
+  private material?: T.ShaderMaterial
   private clip = new T.Plane(new T.Vector3(0, -1, 0), 1e6)
   private count = 0
-  onMeasure: (hint: string) => void = () => {}
-  onTop: (active: boolean) => void = () => {}
-  onScale: (label: string, px: number) => void = () => {}
+  private frame = 0
+  private flight = 0
+  private box: Box = [-1, 0, -1, 1, 2, 1]
+  private outline: T.Vector3[] = []
+  private azimuth = 30
+  private untouched = true
+  private picked: XYZ[] = []
+  private measuring = false
+  private down?: Screen
+  onMeasure: (points: XYZ[], missed: boolean) => void = () => {}
+  onFrame: () => void = () => {}
+  onLost: (lost: boolean) => void = () => {}
 
   constructor(private container: HTMLElement) {
-    const { renderer, world, camera } = this
-    const canvas = renderer.domElement
+    const canvas = this.renderer.domElement
+    canvas.tabIndex = 0
+    canvas.setAttribute('role', 'img')
+    canvas.setAttribute('aria-label', 'The room in 3D. Arrow keys turn it, plus and minus zoom.')
     container.appendChild(canvas)
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
-    renderer.localClippingEnabled = true
-    renderer.outputColorSpace = T.SRGBColorSpace
-    this.orbit = new OrbitControls(camera, canvas)
-    this.orbit.enableDamping = false
-    this.orbit.maxZoom = 75
-    this.orbit.minZoom = 0.16
+    this.renderer.outputColorSpace = T.SRGBColorSpace
+    this.renderer.localClippingEnabled = true
+    this.orbit = new OrbitControls(this.camera, canvas)
+    this.orbit.enableDamping = !reduced.matches
+    this.orbit.dampingFactor = 0.14
     this.orbit.zoomToCursor = true
+    this.orbit.maxPolarAngle = Math.PI / 2
+    reduced.addEventListener('change', () => {
+      this.orbit.enableDamping = !reduced.matches
+    })
     this.orbit.addEventListener('change', () => this.invalidate())
     this.orbit.addEventListener('start', () => {
-      if (this.top) {
-        this.top = false
-        this.onTop(false)
-      }
+      this.flight++
+      this.untouched = false
     })
-    world.add(new T.HemisphereLight(0xfff9df, 0x8b9eaa, 1.7))
-    const sun = new T.DirectionalLight(0xfffaf1, 2.0)
+    this.world.add(new T.HemisphereLight(0xfff9df, 0x8b9eaa, 1.7))
+    const sun = new T.DirectionalLight(0xfffaf1, 2)
     sun.position.set(3, 6, 4)
-    world.add(sun, this.marker)
+    this.world.add(sun)
     new ResizeObserver(() => this.size()).observe(container)
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault()
+      this.onLost(true)
+    })
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.onLost(false)
+      this.invalidate()
+    })
     canvas.addEventListener('pointerdown', (e) => {
-      this.down = { x: e.clientX, y: e.clientY }
+      this.down = e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined
     })
     canvas.addEventListener('pointerup', (e) => {
-      if (this.measuring && this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5)
+      if (this.measuring && this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6)
         this.pick(e)
       this.down = undefined
+    })
+    canvas.addEventListener('keydown', (e) => {
+      const step: Record<string, [number, number, number]> = {
+        ArrowLeft: [-10, 0, 1],
+        ArrowRight: [10, 0, 1],
+        ArrowUp: [0, 8, 1],
+        ArrowDown: [0, -8, 1],
+        '+': [0, 0, 0.85],
+        '=': [0, 0, 0.85],
+        '-': [0, 0, 1.18],
+      }
+      const move = step[e.key]
+      if (!move || e.metaKey || e.ctrlKey || e.altKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      const { azimuth, elevation, distance } = this.state
+      this.move({
+        azimuth: azimuth + move[0],
+        elevation: elevation + move[1],
+        distance: distance * move[2],
+      })
     })
     this.size()
   }
@@ -68,112 +148,68 @@ export class Scene {
     const w = this.container.clientWidth,
       h = this.container.clientHeight
     if (!w || !h) return
-    const camera = this.camera
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.setSize(w, h)
-    const half = this.span / 2
-    camera.top = half * Math.max(1, h / w)
-    camera.bottom = -camera.top
-    camera.right = half * Math.max(1, w / h)
-    camera.left = -camera.right
-    camera.updateProjectionMatrix()
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+    if (this.untouched) this.place(this.framed(this.azimuth))
     this.invalidate()
   }
-  private invalidate() {
+  invalidate() {
     if (this.frame) return
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
-      const pixels = (this.container.clientWidth * this.camera.zoom) / (this.camera.right - this.camera.left)
-      const step =
-        [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100]
-          .reverse()
-          .find((v) => v * pixels <= 88) ?? 0.001
-      this.onScale(step < 1 ? `${Math.round(step * 1000)} mm` : `${step} m`, step * pixels)
+      this.orbit.update()
+      if (this.material) {
+        const pixels = this.renderer.domElement.height
+        this.material.uniforms.scale.value = pixels / (2 * Math.tan((field / 2) * radians))
+      }
       this.renderer.render(this.world, this.camera)
+      this.onFrame()
     })
   }
-  private remove(o: T.Object3D) {
-    o.removeFromParent()
-    if (o instanceof T.Mesh || o instanceof T.Points || o instanceof T.Line) {
-      o.geometry.dispose()
-      const ms = Array.isArray(o.material) ? o.material : [o.material]
-      for (const m of ms) m.dispose()
-    }
+  private drop() {
+    if (!this.object) return
+    this.object.removeFromParent()
+    this.object.geometry.dispose()
+    for (const m of [this.object.material].flat()) m.dispose()
+    this.object = undefined
+    this.material = undefined
+    this.cloud = undefined
   }
-  private swap(next: T.Points | T.Mesh, b: Box, refit: boolean) {
-    this.clear()
-    if (this.object) this.remove(this.object)
-    this.object = next
-    this.world.add(next)
-    const previous = this.box
-    if (b[0] !== b[3] || b[1] !== b[4] || b[2] !== b[5]) this.box = b
-    if (refit || !this.floor || b.some((x, i) => Math.abs(previous[i] - x) > this.span * 0.18)) {
-      this.fit()
-    }
+  points(cloud: RoomPoints, confidence?: Uint8Array) {
+    this.drop()
+    const g = new T.BufferGeometry()
+    const tint = confidence ? new Uint8Array(cloud.colors.length) : cloud.colors
+    if (confidence)
+      for (let i = 0; i < confidence.length; i++) {
+        const light = 0.28 + (0.72 * cloud.colors[3 * i + 1]) / 255
+        for (let k = 0; k < 3; k++) tint[3 * i + k] = signal[confidence[i]][k] * light
+      }
+    g.setAttribute('position', new T.BufferAttribute(cloud.positions, 3))
+    g.setAttribute('normal', new T.BufferAttribute(cloud.normals, 3, true))
+    g.setAttribute('tint', new T.BufferAttribute(tint, 3, true))
+    g.setAttribute('radius', new T.BufferAttribute(cloud.radii, 1))
+    this.material = new T.ShaderMaterial({
+      uniforms: { scale: { value: 1 }, cut: { value: this.clip.constant } },
+      vertexShader,
+      fragmentShader,
+    })
+    this.cloud = cloud
+    this.count = cloud.radii.length
+    this.object = new T.Points(g, this.material)
+    this.object.frustumCulled = false
+    this.world.add(this.object)
     this.invalidate()
   }
-  fit(top = false) {
-    this.top = top
-    this.onTop(top)
-    const b = this.box
-    const center = vector(b, 0).lerp(vector(b, 3), 0.5)
-    const span = Math.max(0.1, b[3] - b[0], b[4] - b[1], b[5] - b[2])
-    this.span = span * (top ? 1.35 : 1.43)
-    this.camera.up.set(0, 1, 0)
-    const offset = (top ? new T.Vector3(0, 1, 0.00001) : new T.Vector3(0.57, 0.56, 1)).normalize()
-    this.camera.position.copy(center).addScaledVector(offset, span * 3.3)
-    this.camera.zoom = 1
-    this.camera.far = Math.max(100, span * 20)
-    this.orbit.target.copy(center)
-    this.orbit.update()
-    if (this.floor) this.remove(this.floor)
-    const unit = span > 10 ? 1 : span > 2 ? 0.5 : 0.1
-    const divisions = Math.min(160, Math.ceil((span * 2) / unit) * 2)
-    const grid = new T.GridHelper(divisions * unit, divisions, 0x394641, 0x29332e)
-    grid.position.set(center.x, b[1] - 0.014, center.z)
-    grid.material.transparent = true
-    grid.material.opacity = 0.52
-    grid.material.depthWrite = false
-    this.world.add(grid)
-    this.floor = grid
-    this.size()
-  }
-  points(cloud: Cloud, mode: string, refit: boolean) {
-    const g = new T.BufferGeometry()
-    g.setAttribute('position', new T.BufferAttribute(cloud.positions, 3))
-    const colors = new Float32Array(cloud.positions.length)
-    const color = new T.Color()
-    for (let i = 0; i < cloud.hits.length; i++) {
-      const j = i * 3
-      const c =
-        mode === 'signal'
-          ? color.copy(signal[cloud.confidence[i]]).multiplyScalar(0.28 + (0.72 * cloud.colors[j + 1]) / 255)
-          : color.setRGB(
-              cloud.colors[j] / 255,
-              cloud.colors[j + 1] / 255,
-              cloud.colors[j + 2] / 255,
-              T.SRGBColorSpace,
-            )
-      c.toArray(colors, j)
-    }
-    g.setAttribute('color', new T.BufferAttribute(colors, 3))
-    const m = new T.PointsMaterial({
-      size: 2.15,
-      sizeAttenuation: false,
-      vertexColors: true,
-      clippingPlanes: [this.clip],
-    })
-    this.count = cloud.hits.length
-    this.swap(new T.Points(g, m), cloud.bounds, refit)
-  }
-  mesh(model: Surface, wireframe: boolean, refit: boolean) {
+  mesh(model: Surface, wireframe: boolean) {
+    this.drop()
     const g = new T.BufferGeometry()
     const p = new Float32Array(model.indices.length * 3),
       color = new Float32Array(p.length)
     for (let i = 0; i < model.indices.length; i++) {
       const j = 3 * model.indices[i]
-      p[i * 3] = model.positions[j]
-      p[i * 3 + 1] = model.positions[j + 1]
-      p[i * 3 + 2] = model.positions[j + 2]
+      p.set(model.positions.subarray(j, j + 3), i * 3)
       const c = materialColors[model.categories[Math.floor(i / 3)]] ?? materialColors[0]
       c.toArray(color, i * 3)
     }
@@ -187,94 +223,239 @@ export class Scene {
       side: T.DoubleSide,
       clippingPlanes: [this.clip],
     })
-    this.swap(new T.Mesh(g, m), model.bounds, refit)
+    this.object = new T.Mesh(g, m)
+    this.world.add(this.object)
+    this.invalidate()
   }
   show(count: number, cut: number) {
     this.clip.constant = Number.isFinite(cut) ? cut : 1e6
+    if (this.material) this.material.uniforms.cut.value = this.clip.constant
     if (this.object instanceof T.Points) {
       this.object.geometry.setDrawRange(0, count)
       this.count = count
     }
     this.invalidate()
   }
-  private clear() {
-    for (const o of this.marker.children.slice()) this.remove(o)
-    this.selected = []
-    if (this.measuring) this.onMeasure('Pick the first point')
-    this.invalidate()
-  }
   reset() {
-    this.clear()
-    if (this.object) this.remove(this.object)
-    this.object = undefined
-    this.count = 0
+    this.drop()
+    this.picked = []
     this.invalidate()
   }
-  mark(a: T.Vector3Tuple, b: T.Vector3Tuple) {
-    this.clear()
-    this.add(new T.Vector3(...a))
-    this.add(new T.Vector3(...b))
+  frameRoom(box: Box, azimuth: number, positions: Float32Array) {
+    this.box = box
+    this.outline = this.sample(positions)
+    this.azimuth = azimuth
+    this.home(false)
   }
-  toggle(active: boolean) {
-    this.measuring = active
-    this.container.classList.toggle('measure', active)
-    this.clear()
-    if (!active) this.onMeasure('')
+  home(animate = true, top = false) {
+    this.untouched = !top
+    this.fly(this.framed(top ? 0 : this.azimuth, top ? 89.9 : this.slope()), animate)
   }
-  get measurement() {
-    return this.selected.map((p) => p.toArray())
+  private sample(positions: Float32Array) {
+    const [x0, y0, z0, x1, y1, z1] = this.box
+    const every = 3 * Math.max(1, Math.floor(positions.length / 3 / 6000))
+    const inside: T.Vector3[] = []
+    for (let i = 0; i < positions.length; i += every) {
+      const [x, y, z] = [positions[i], positions[i + 1], positions[i + 2]]
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1) inside.push(new T.Vector3(x, y, z))
+    }
+    return inside
   }
-  private pick(e: PointerEvent) {
-    if (!this.object) return
-    const rect = this.container.getBoundingClientRect()
-    const x = (2 * (e.clientX - rect.left)) / rect.width - 1,
-      y = 1 - (2 * (e.clientY - rect.top)) / rect.height
-    const ray = new T.Raycaster()
-    const unit = (this.camera.right - this.camera.left) / rect.width / this.camera.zoom
-    ray.params.Points.threshold = unit * 5
-    ray.setFromCamera(new T.Vector2(x, y), this.camera)
-    const hit = ray
-      .intersectObject(this.object, false)
-      .find((h) =>
-        h.object instanceof T.Points
-          ? h.index !== undefined &&
-            h.index < this.count &&
-            h.object.geometry.getAttribute('position').getY(h.index) <= this.clip.constant
-          : h.point.y <= this.clip.constant,
-      )
-    if (!hit) {
-      this.onMeasure('Pick a visible point')
+  private slope() {
+    return this.camera.aspect < 0.8 ? 52 : 42
+  }
+  private framed(azimuth: number, elevation = this.slope(), box = this.box, padding = 1.12): CameraState {
+    const target = new T.Vector3((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2)
+    const back = this.toward(azimuth, elevation)
+    const right = new T.Vector3(Math.cos(azimuth * radians), 0, -Math.sin(azimuth * radians))
+    const up = back.clone().cross(right)
+    const tall = Math.tan((field / 2) * radians) / padding,
+      wide = tall * this.camera.aspect
+    const edges = Array.from(
+      { length: 8 },
+      (_, i) => new T.Vector3(box[i & 1 ? 3 : 0], box[i & 2 ? 4 : 1], box[i & 4 ? 5 : 2]),
+    )
+    const corners = box === this.box && this.outline.length > 50 ? this.outline : edges
+    let distance = 0.1
+    for (let round = 0; round < 4; round++) {
+      const seen = corners.map((c) => {
+        const d = c.clone().sub(target)
+        return { x: d.dot(right), y: d.dot(up), z: d.dot(back) }
+      })
+      distance = Math.max(0.1, ...seen.map((c) => c.z + Math.max(Math.abs(c.x) / wide, Math.abs(c.y) / tall)))
+      const xs = seen.map((c) => c.x / (distance - c.z)),
+        ys = seen.map((c) => c.y / (distance - c.z))
+      target.addScaledVector(right, (distance * (Math.min(...xs) + Math.max(...xs))) / 2)
+      target.addScaledVector(up, (distance * (Math.min(...ys) + Math.max(...ys))) / 2)
+    }
+    return { azimuth, elevation, distance, target: target.toArray() }
+  }
+  focus(points: XYZ[], from: XYZ | null, animate = true) {
+    const centre = [0, 1, 2].map((k) => points.reduce((n, p) => n + p[k], 0) / points.length) as XYZ
+    const azimuth = from ? Math.atan2(from[0] - centre[0], from[2] - centre[2]) / radians : this.state.azimuth
+    const margin = Math.max(
+      0.15,
+      0.45 * Math.max(...points.map((p) => Math.hypot(...p.map((v, k) => v - centre[k])))),
+    )
+    const box: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+    for (const p of points)
+      for (let k = 0; k < 3; k++) {
+        box[k] = Math.min(box[k], p[k] - margin)
+        box[k + 3] = Math.max(box[k + 3], p[k] + margin)
+      }
+    this.untouched = false
+    this.fly(this.framed(azimuth, 38, box, 1.9), animate)
+  }
+  private toward(azimuth: number, elevation: number) {
+    const flat = Math.cos(elevation * radians)
+    return new T.Vector3(
+      flat * Math.sin(azimuth * radians),
+      Math.sin(elevation * radians),
+      flat * Math.cos(azimuth * radians),
+    )
+  }
+  get state(): CameraState {
+    const offset = this.camera.position.clone().sub(this.orbit.target)
+    const distance = offset.length()
+    return {
+      azimuth: Math.atan2(offset.x, offset.z) / radians,
+      elevation: Math.asin(Math.min(1, offset.y / Math.max(1e-9, distance))) / radians,
+      distance,
+      target: this.orbit.target.toArray(),
+    }
+  }
+  private place({ azimuth, elevation, distance, target }: CameraState) {
+    const room = Math.hypot(this.box[3] - this.box[0], this.box[4] - this.box[1], this.box[5] - this.box[2])
+    this.orbit.minDistance = 0.08
+    this.orbit.maxDistance = Math.max(5, room * 6)
+    const held = Math.min(this.orbit.maxDistance, Math.max(this.orbit.minDistance, distance))
+    this.orbit.target.set(...target)
+    this.camera.position
+      .copy(this.orbit.target)
+      .addScaledVector(this.toward(azimuth, Math.min(89.9, Math.max(0, elevation))), held)
+    this.camera.far = held + room * 8
+    this.camera.near = Math.max(0.01, held / 200)
+    this.camera.updateProjectionMatrix()
+    const damping = this.orbit.enableDamping
+    this.orbit.enableDamping = false
+    this.orbit.update()
+    this.orbit.enableDamping = damping
+    this.invalidate()
+  }
+  move(next: Partial<CameraState>) {
+    this.flight++
+    this.untouched = false
+    this.place({ ...this.state, ...next })
+  }
+  private fly(to: CameraState, animate: boolean) {
+    const flight = ++this.flight
+    if (!animate || reduced.matches || document.hidden) {
+      this.place(to)
       return
     }
-    const p =
-      hit.object instanceof T.Points && hit.index !== undefined
-        ? new T.Vector3().fromBufferAttribute(hit.object.geometry.getAttribute('position'), hit.index)
-        : hit.point
-    this.add(p)
-  }
-  private add(p: T.Vector3) {
-    const unit =
-      (this.camera.right - this.camera.left) / Math.max(1, this.container.clientWidth) / this.camera.zoom
-    if (this.selected.length === 2) this.clear()
-    this.selected.push(p)
-    const dot = new T.Mesh(
-      new T.SphereGeometry(unit * 5, 16, 12),
-      new T.MeshBasicMaterial({ color: 0xffae60, depthTest: false }),
-    )
-    dot.position.copy(p)
-    dot.renderOrder = 5
-    this.marker.add(dot)
-    if (this.selected.length === 1) this.onMeasure('Pick the second point')
-    else {
-      const line = new T.Line(
-        new T.BufferGeometry().setFromPoints(this.selected),
-        new T.LineBasicMaterial({ color: 0xffc17e, depthTest: false }),
-      )
-      line.renderOrder = 4
-      this.marker.add(line)
-      const d = p.distanceTo(this.selected[0])
-      this.onMeasure(`${d.toFixed(3)} m  /  ${(d / 0.0254).toFixed(2)} in`)
+    const from = this.state
+    const turn = ((((to.azimuth - from.azimuth) % 360) + 540) % 360) - 180
+    const began = performance.now()
+    const step = (now: number) => {
+      if (flight !== this.flight) return
+      const t = Math.min(1, Math.max(0, (now - began) / 420))
+      const e = t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2
+      const mix = (a: number, b: number) => a + (b - a) * e
+      this.place({
+        azimuth: from.azimuth + turn * e,
+        elevation: mix(from.elevation, to.elevation),
+        distance: from.distance * (to.distance / from.distance) ** e,
+        target: from.target.map((v, k) => mix(v, to.target[k])) as XYZ,
+      })
+      if (t < 1) requestAnimationFrame(step)
     }
+    requestAnimationFrame(step)
+  }
+  hold() {
+    const flight = this.flight
+    return () => flight === this.flight
+  }
+  segment(a: XYZ, b: XYZ): [Screen, Screen] | null {
+    const ends = [a, b].map((p) => new T.Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse))
+    const near = -this.camera.near * 1.01
+    if (ends[0].z > near && ends[1].z > near) return null
+    for (const [i, end] of ends.entries()) {
+      if (end.z <= near) continue
+      const other = ends[1 - i]
+      end.lerp(other, (near - end.z) / (other.z - end.z))
+    }
+    const w = this.container.clientWidth,
+      h = this.container.clientHeight
+    const [first, second] = ends.map((end) => {
+      const p = end.applyMatrix4(this.camera.projectionMatrix)
+      return { x: ((p.x + 1) * w) / 2, y: ((1 - p.y) * h) / 2 }
+    })
+    return [first, second]
+  }
+  measure(active: boolean) {
+    this.measuring = active
+    this.picked = []
+    this.container.classList.toggle('measure', active)
     this.invalidate()
+  }
+  mark(points: XYZ[]) {
+    this.picked = points
+    this.invalidate()
+  }
+  get measurement() {
+    return this.picked
+  }
+  private pick(e: PointerEvent) {
+    const rect = this.container.getBoundingClientRect()
+    const x = e.clientX - rect.left,
+      y = e.clientY - rect.top
+    const hit = this.cloud ? this.nearestPoint(x, y) : this.nearestFace(x, y, rect)
+    if (hit) this.picked = this.picked.length === 2 ? [hit] : [...this.picked, hit]
+    this.onMeasure(this.picked, !hit)
+    this.invalidate()
+  }
+  private nearestPoint(x: number, y: number): XYZ | null {
+    const { positions: p, normals: n } = this.cloud as RoomPoints
+    const eye = this.camera.position
+    const m = new T.Matrix4().multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    ).elements
+    const w = this.container.clientWidth,
+      h = this.container.clientHeight
+    let best = -1,
+      nearest = Infinity
+    for (let i = 0; i < 3 * this.count; i += 3) {
+      const a = p[i],
+        b = p[i + 1],
+        c = p[i + 2]
+      if (b > this.clip.constant) continue
+      const depth = m[3] * a + m[7] * b + m[11] * c + m[15]
+      if (depth <= 0 || depth > nearest) continue
+      const dx = (((m[0] * a + m[4] * b + m[8] * c + m[12]) / depth + 1) * w) / 2 - x,
+        dy = ((1 - (m[1] * a + m[5] * b + m[9] * c + m[13]) / depth) * h) / 2 - y
+      const off = dx * dx + dy * dy
+      if (off > 64) continue
+      const ex = eye.x - a,
+        ey = eye.y - b,
+        ez = eye.z - c
+      if (
+        n[i] * ex + n[i + 1] * ey + n[i + 2] * ez <
+        hiddenFacing * 127 * Math.sqrt(ex * ex + ey * ey + ez * ez)
+      )
+        continue
+      const score = depth * (1 + off / 6400)
+      if (score >= nearest) continue
+      nearest = score
+      best = i
+    }
+    return best < 0 ? null : [p[best], p[best + 1], p[best + 2]]
+  }
+  private nearestFace(x: number, y: number, rect: DOMRect): XYZ | null {
+    if (!this.object) return null
+    const ray = new T.Raycaster()
+    ray.setFromCamera(new T.Vector2((2 * x) / rect.width - 1, 1 - (2 * y) / rect.height), this.camera)
+    const hit = ray.intersectObject(this.object, false).find((h) => h.point.y <= this.clip.constant)
+    return hit ? hit.point.toArray() : null
   }
 }

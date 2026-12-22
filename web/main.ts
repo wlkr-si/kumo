@@ -1,9 +1,11 @@
-import { asSource, classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
-import { type Cloud, type Surface, type Box, dimensions, glb, ply } from '../core/index.ts'
+import { readSizeReference, reopenSize, requireRecording, type SizeReference } from '../core/answer.ts'
+import { classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
+import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
 import {
   describeRecording,
   type Opened,
+  type OpenedScan,
   type OpenedVideo,
   openRecording,
   operationAvailability,
@@ -12,14 +14,21 @@ import {
   unavailableFor,
 } from '../core/recording.ts'
 import { type Selection, selectTime } from '../core/select.ts'
+import { type RoomCloud, type RoomPage, type RoomPoints, type RoomView, roomPicture } from '../core/view.ts'
+import { Answers, imperialText, lengthText } from './answers.ts'
 import { cutCloud, cutMesh, pointSelection } from './cut.ts'
-import { Scene } from './scene.ts'
+import { type Load, newLoad, sourceWithin, within } from './load.ts'
+import { owner } from './owner.ts'
+import { hasRoom, hasSample, pagePicture, pagePoints, readPage, unzipped } from './page.ts'
+import { drawPicture, loadPicture } from './picture.ts'
+import { type CameraState, Scene } from './scene.ts'
 import { decodeVideoSample } from './video.ts'
-import type { Job } from './worker.ts'
+import type { Done, Job } from './worker.ts'
 
 declare const workerText: string
 type Issue = RecordingError['issue']
 type Failure = { error: Issue } & Record<string, unknown>
+type Result = ReturnType<typeof state> | Failure
 type ImageState =
   | {
       status: 'ready'
@@ -36,7 +45,6 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement
 const button = (id: string) => byId(id) as HTMLButtonElement
 const slider = (id: string) => byId(id) as HTMLInputElement
 const select = (id: string) => byId(id) as HTMLSelectElement
-const value = (id: string) => Number(slider(id).value)
 const pressed = (id: string) => byId(id).getAttribute('aria-pressed') === 'true'
 const setPressed = (id: string, v: boolean) => byId(id).setAttribute('aria-pressed', String(v))
 const set = (id: string, s: string) => {
@@ -53,96 +61,259 @@ const hint = (s: string) => {
 }
 const support = byId('help') as HTMLDialogElement
 const player = slider('frame')
-const preview = byId('photo') as HTMLImageElement
 const still = byId('still-canvas') as HTMLCanvasElement
-let scene: Scene
-let file: Blob
-let filename = 'office.kumo'
+const modeButtons = document.querySelectorAll<HTMLButtonElement>('[data-mode]')
+const building = owner()
+const photos = owner()
+const selecting = owner()
+const measuring = owner()
+const exporting = owner()
+
+let scene: Scene | undefined
+let sceneError: Issue | null = null
+let file: Blob | undefined
+let filename = ''
 let opened: Opened | undefined
+let page: RoomPage | undefined
 let scan: Scan | undefined
 let loadError: Issue | null = null
-let points: Cloud | undefined
+let points: (RoomPoints & { count: number }) | undefined
+let cloud: RoomCloud | undefined
 let mesh: Surface | undefined
-let mode = 'points'
-let currentUrl = '',
-  photoTask = 0,
-  version = 0,
-  cursor = 0
+let allMesh: Surface | undefined
+let roomView: RoomView | undefined
+let cut: number | null = null
+let cutChosen = false
+let mode: 'points' | 'signal' | 'mesh' | 'image' = 'points'
+let cursor = 0
 let photoBytes: Uint8Array | undefined
 let photoBitmap: ImageBitmap | undefined
-let fileGen = 0,
-  selectGen = 0,
-  measureGen = 0
+let photoUrl = ''
 let requestText = ''
 let selected: Selection | null = null
 let selectionError: Failure | null = null
 let image: ImageState | null = null
 let measurement: Record<string, unknown> | null = null
-let worker: Worker | undefined
 let isPlaying = false
 let changing = false
 let timer = 0
-let mounted = false
 let className = ''
 let count = 0
-let limit = Infinity
 let shown = { count: 0, bounds: [0, 0, 0, 0, 0, 0] as Box }
-let selectedMesh: Surface | undefined
 let selectionTask = 0
-let step = 1
+let progressNow: number | null = null
+let showing: Load<Result> = newLoad('')
+let pending: Load<Result> | null = null
+const jobs = new Map<string, () => void>()
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
-function snapshot() {
+const answers = new Answers(
+  { lines: document.querySelector('#lines') as SVGElement, tags: byId('tags') },
+  byId('answer-list'),
+  {
+    scene: () => scene,
+    from: (frame) => pictureOf(frame)?.from ?? null,
+    shot: async (frame) => {
+      const meta = pictureOf(frame)
+      if (!meta) throw new Error('This page does not hold the picture for that frame.')
+      const s = scan
+      if (!s) return { blob: pagePicture(frame), meta }
+      const bytes = await photo(s, s.frames[frame])
+      return { blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), meta }
+    },
+    changed: () => {
+      hide('answers', answers.count === 0)
+      layout()
+    },
+  },
+)
+
+function pictureOf(frame: number) {
+  return scan?.frames[frame] ? roomPicture(scan, frame) : page?.pictures.find((p) => p.frame === frame)
+}
+function currentKind() {
+  if (page) return 'room'
+  if (!opened) return 'none'
+  return opened.format === 'KUMO' ? 'scan' : 'clip'
+}
+function layout() {
+  const kind = currentKind()
+  document.body.dataset.kind = kind
+  document.body.toggleAttribute('data-flat', !scene)
+  document.body.toggleAttribute('data-panel', kind === 'scan' || kind === 'clip' || answers.count > 0)
+}
+function describe(frame?: number) {
+  if (page) return page.description
+  return opened ? describeRecording(opened, frame) : null
+}
+
+function state() {
   const frame = selected?.sample.index ?? (opened?.frameTimes.length ? cursor : undefined)
+  const view = roomView
   return structuredClone({
-    file: opened ? { name: filename, format: opened.format, bytes: file.size } : null,
-    description: opened ? describeRecording(opened, frame) : null,
-    error: loadError,
+    file: page
+      ? { name: page.name, format: 'KUMO', bytes: page.bytes, page: true }
+      : opened && file
+        ? { name: filename, format: opened.format, bytes: file.size, page: false }
+        : null,
+    description: describe(frame),
     selection: selected,
     requestedTime: selected ? requestText : null,
     selectionError,
     image,
-    view: opened?.format === 'KUMO' ? mode : opened ? 'image' : null,
+    view: page || opened ? mode : null,
+    points: points?.count ?? null,
+    camera: scene && view ? scene.state : null,
+    height: view
+      ? {
+          metres: cut === null ? null : cut - view.floor,
+          cutY: cut,
+          chosen: cutChosen,
+          floorY: view.floor,
+          topY: view.top,
+          ceiling: view.ceiling,
+        }
+      : null,
+    ...answers.snapshot(),
     measurement,
     picked: scene?.measurement ?? [],
+    progress: progressNow,
     busy: changing,
   })
 }
 const fault = (code: string, message: string, kind: Issue['kind'] = 'request'): Failure => ({
   error: { kind, code, message },
 })
+const issueOf = (e: unknown, code: string, message: string): Issue =>
+  e instanceof RecordingError
+    ? e.issue
+    : { kind: 'invalid', code, message: e instanceof Error && e.message ? e.message : message }
 async function guarded(run: () => Promise<unknown>) {
   try {
     return structuredClone(await run())
   } catch (e) {
-    return e instanceof RecordingError
-      ? { error: e.issue }
-      : fault('internal_error', e instanceof Error ? e.message : String(e), 'invalid')
+    if (e instanceof Refusal) return { error: e.issue, ...e.details }
+    return { error: issueOf(e, 'internal_error', String(e)) }
   }
 }
 const supersededOpen = (name: string) => ({
   ...fault('superseded', 'A newer file was opened before this one finished loading.'),
   name,
 })
+const needsScan = () =>
+  fault(
+    'recording_needed',
+    'This page holds the room and its answers. Open the original scan to use every frame.',
+    'unavailable',
+  )
+const nothingOpen = () => fault('no_recording', 'Open a recording first.')
+const notReady = () =>
+  fault('not_ready', 'A file is still opening. Try again when kumo.busy is false.', 'unavailable')
+const noRoom = () => {
+  if (changing) return notReady()
+  return opened ? fault('no_room', 'This recording has no room to show in 3D.', 'unavailable') : nothingOpen()
+}
+const replacedAnswer = () =>
+  fault('superseded', 'A newer selection or file replaced this one before it was ready.')
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
 const api = {
   select: (time: unknown) =>
-    guarded(async () =>
-      typeof time === 'number' || typeof time === 'string'
-        ? choose(time)
-        : fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.'),
-    ),
-  measure: (request: unknown) => guarded(() => measureRequest(request)),
+    guarded(async () => {
+      if (typeof time !== 'number' && typeof time !== 'string')
+        return fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.')
+      if (reading()) return notReady()
+      stop()
+      return choose(time)
+    }),
+  measure: (request: unknown) => guarded(async () => (reading() ? notReady() : measureRequest(request))),
   pixels: (at: unknown) => guarded(async () => readPixels(at)),
   open: (blob: unknown, name: unknown = 'recording') =>
     guarded(async () => {
       if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
-      return (await load(blob, String(name))) ? snapshot() : supersededOpen(String(name))
+      if (isAnswerFile(String(name))) return openAnswer(answerIn(blob))
+      return load(blob, String(name))
     }),
-  openSample: () => guarded(async () => ((await sample()) ? snapshot() : supersededOpen('office.kumo'))),
+  openSample: () =>
+    guarded(async () => {
+      if (!hasSample())
+        return fault('no_sample', 'This page does not hold the synthetic office.', 'unavailable')
+      return sample()
+    }),
+  answer: (given: unknown) =>
+    guarded(async () => {
+      let reference: SizeReference
+      try {
+        reference = readSizeReference(given)
+      } catch (e) {
+        return refuseAnswer(e)
+      }
+      return openAnswer(reference)
+    }),
+  selectAnswer: (id: unknown, options: unknown) =>
+    guarded(async () => {
+      if (reading()) return notReady()
+      const { pick, focus, zoom } = (options ?? {}) as Record<string, unknown>
+      if (id !== null && !answers.snapshot().answers.some((a) => a.id === id))
+        return fault('answer_not_found', 'There is no answer with that id. Read kumo.answers.')
+      if (
+        pick !== undefined &&
+        !(
+          typeof id === 'number' &&
+          Number.isInteger(pick) &&
+          (pick as number) >= 0 &&
+          (pick as number) < answers.picks(id)
+        )
+      )
+        return fault('pick_not_found', 'This answer has no such pick. Count from 0 in its picks.')
+      const claim = answers.claim()
+      const done = await answers.select(id as number | null, {
+        pick: pick as number | undefined,
+        look: focus ? 'jump' : undefined,
+        zoom: typeof zoom === 'boolean' ? zoom : undefined,
+        claim,
+      })
+      return done && claim() ? state() : replacedAnswer()
+    }),
+  setCamera: (next: unknown) =>
+    guarded(async () => {
+      if (!scene || !roomView || changing) return sceneError ? { error: sceneError } : noRoom()
+      if (next === 'room' || next === 'top') {
+        scene.home(false, next === 'top')
+        return state()
+      }
+      const { azimuth, elevation, distance, target } = (next ?? {}) as Partial<CameraState>
+      const given = [azimuth, elevation, distance].filter((v) => v !== undefined)
+      if (
+        (!given.length && target === undefined) ||
+        !given.every(finite) ||
+        (distance !== undefined && distance <= 0) ||
+        (target !== undefined && !triple(target))
+      )
+        return fault(
+          'invalid_argument',
+          "Give 'room', 'top', or any of azimuth and elevation in degrees, distance in metres and target as [x, y, z].",
+        )
+      scene.move(
+        Object.fromEntries(
+          Object.entries({ azimuth, elevation, distance, target }).filter(([, v]) => v !== undefined),
+        ),
+      )
+      return state()
+    }),
+  setHeight: (metres: unknown) =>
+    guarded(async () => {
+      if (!roomView || changing) return noRoom()
+      if (metres !== null && metres !== 'auto' && !(finite(metres) && metres > 0))
+        return fault('invalid_argument', "Give metres above the floor, 'auto', or null for the full height.")
+      if (metres === 'auto') setCut(roomView.cut, false)
+      else setCut(metres === null ? null : roomView.floor + (metres as number))
+      return state()
+    }),
 }
 Object.defineProperty(window, 'kumo', {
   get() {
-    return Object.freeze({ ...snapshot(), ...api })
+    return Object.freeze({ ...state(), error: structuredClone(loadError ?? sceneError), ...api })
   },
 })
 
@@ -153,27 +324,49 @@ function progress(id: string) {
     `${(100 * (el.valueAsNumber - Number(el.min))) / Math.max(1e-9, Number(el.max) - Number(el.min))}%`,
   )
 }
+type Card = { state: 'loading' | 'empty' | 'failed'; title: string; detail?: string }
+function card(next: Card | null) {
+  hide('status', !next)
+  if (!next) return
+  byId('status').dataset.state = next.state
+  set('status-title', next.title)
+  set('status-detail', next.detail ?? '')
+  hide('status-bar', next.state !== 'loading')
+  hide('status-actions', next.state === 'loading')
+}
+function advance(fraction: number | null) {
+  progressNow = fraction
+  const bar = byId('status-bar') as HTMLProgressElement
+  if (fraction === null) bar.removeAttribute('value')
+  else bar.value = fraction
+}
+function idle() {
+  if (page || opened) card(null)
+  else if (loadError) card({ state: 'failed', title: 'This file did not open', detail: loadError.message })
+  else card({ state: 'empty', title: 'No room open', detail: 'Drop a .kumo scan here.' })
+}
+
 function imageAvailable() {
   return !!opened && opened.frameTimes.length > 0 && operationAvailability(opened, cursor).image.available
 }
-const readingNotice = 'Reading recording…'
-let reading = 0
+const reading = () => pending !== null && pending !== showing
+let constructing = false
 function refresh() {
-  state(reading !== 0 || worker !== undefined)
-}
-function state(busy: boolean) {
-  window.clearTimeout(selectionTask)
-  changing = busy
-  const video = opened && opened.format !== 'KUMO'
-  button('save').disabled = busy
+  changing = reading() || constructing
+  const busy = changing
+  const clip = currentKind() === 'clip'
+  button('save').disabled = busy || !roomView
   button('copy').disabled = busy
-  button('measure').disabled = busy
+  button('measure').disabled = busy || !scene || (!roomView && !clip)
   button('save-frame').disabled = busy || image?.status !== 'ready'
   button('play').disabled =
     busy || mode === 'mesh' || !imageAvailable() || (opened?.frameTimes.length ?? 0) < 2
-  player.disabled = video ? busy || !opened?.frameTimes.length : button('play').disabled
+  player.disabled = clip ? busy || !opened?.frameTimes.length : button('play').disabled
   slider('at').disabled = busy || !opened?.frameTimes.length
-  slider('cut').disabled = busy
+  slider('cut').disabled = busy || !roomView
+  hide('cutter', !roomView)
+  for (const b of modeButtons) b.disabled = busy || !(b.dataset.mode === 'mesh' ? allMesh : cloud)
+  for (const id of ['home', 'top']) button(id).disabled = busy || !roomView
 }
 function stop() {
   isPlaying = false
@@ -182,31 +375,42 @@ function stop() {
   button('play').innerHTML =
     '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor"/></svg>'
 }
+
+function clearPhoto() {
+  photoBitmap?.close()
+  photoBitmap = undefined
+  photoBytes = undefined
+  if (photoUrl) URL.revokeObjectURL(photoUrl)
+  photoUrl = ''
+  byId('photo').replaceChildren()
+}
 async function previewFrame(i: number) {
   const s = scan
-  const f = s?.frames[i],
-    n = ++photoTask
+  const f = s?.frames[i]
+  const current = photos.take()
   if (!s || !f) {
-    preview.removeAttribute('src')
+    clearPhoto()
     return true
   }
   image = { status: 'loading' }
   try {
     const data = await photo(s, f)
-    if (n !== photoTask) return false
+    if (!current()) return false
     const jpeg = new Blob([new Uint8Array(data)], { type: 'image/jpeg' })
-    const bitmap = await createImageBitmap(jpeg).catch(() => undefined)
-    if (n !== photoTask) {
+    const [bitmap, picture] = await Promise.all([
+      createImageBitmap(jpeg).catch(() => undefined),
+      loadPicture(jpeg, roomPicture(s, i)).catch(() => undefined),
+    ])
+    if (!current()) {
       bitmap?.close()
+      if (picture) URL.revokeObjectURL(picture.url)
       return false
     }
-    photoBitmap?.close()
+    clearPhoto()
     photoBitmap = bitmap
     photoBytes = data
-    if (currentUrl) URL.revokeObjectURL(currentUrl)
-    currentUrl = URL.createObjectURL(jpeg)
-    if (bitmap) preview.src = currentUrl
-    else preview.removeAttribute('src')
+    photoUrl = picture?.url ?? ''
+    if (picture) byId('photo').append(drawPicture(picture, [], false))
     set('time', `${f.time.toFixed(2)} s`)
     image = bitmap
       ? {
@@ -227,7 +431,7 @@ async function previewFrame(i: number) {
           },
         }
   } catch (e) {
-    if (n !== photoTask) return false
+    if (!current()) return false
     image = {
       status: 'error',
       error: {
@@ -242,7 +446,7 @@ async function previewFrame(i: number) {
 }
 
 async function videoFrame(o: OpenedVideo, blob: Blob, i: number) {
-  const n = ++photoTask
+  const current = photos.take()
   const figure = byId('still')
   const availability = operationAvailability(o, i).image
   if (!availability.available) {
@@ -263,14 +467,18 @@ async function videoFrame(o: OpenedVideo, blob: Blob, i: number) {
   image = { status: 'loading' }
   button('save-frame').disabled = true
   const slow = window.setTimeout(() => {
-    if (n !== photoTask) return
+    if (!current()) return
     figure.dataset.state = 'loading'
     set('still-note', 'Decoding frame…')
   }, 150)
-  const result = await decodeVideoSample(blob, o.video.movie, i)
+  const decoding = decodeVideoSample(blob, o.video.movie, i)
+  const result = await within(showing.signal, decoding).catch((e) => {
+    if (current()) throw e
+    return null
+  })
   window.clearTimeout(slow)
-  if (n !== photoTask) {
-    if (result.ok) result.bitmap.close()
+  if (!result || !current()) {
+    void decoding.then((late) => late.ok && late.bitmap.close()).catch(() => {})
     return false
   }
   if (!result.ok) {
@@ -320,11 +528,11 @@ function setTimeline(requested: number) {
   if (document.activeElement !== at) at.value = requestText
 }
 
-async function choose(time: number | string): Promise<ReturnType<typeof snapshot> | Failure> {
+async function choose(time: number | string): Promise<ReturnType<typeof state> | Failure> {
+  if (page) return needsScan()
   const o = opened
-  if (!o) return fault('no_recording', 'Open a recording first.')
-  const gen = fileGen
   const blob = file
+  if (!o || !blob) return nothingOpen()
   let selection: Selection
   try {
     selection = selectTime(o.timeline, time)
@@ -334,7 +542,7 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
     selectionHint(e.issue.message)
     return structuredClone(selectionError)
   }
-  const request = ++selectGen
+  const current = selecting.take()
   selected = selection
   requestText = typeof time === 'string' ? time.trim() : String(time)
   selectionError = null
@@ -343,12 +551,9 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
   cursor = selection.sample.index
   setTimeline(selection.requested)
   renderSelection()
-  let current: boolean
-  if (o.format === 'KUMO') {
-    display()
-    current = await previewFrame(cursor)
-  } else current = await videoFrame(o, blob, cursor)
-  if (!current || request !== selectGen || gen !== fileGen)
+  if (o.format === 'KUMO') display()
+  const drawn = o.format === 'KUMO' ? await previewFrame(cursor) : await videoFrame(o, blob, cursor)
+  if (!drawn || !current())
     return {
       ...fault('superseded', 'A newer request or file replaced this selection before its image was ready.'),
       requested: selection.requested,
@@ -356,7 +561,7 @@ async function choose(time: number | string): Promise<ReturnType<typeof snapshot
     }
   refresh()
   renderSelection()
-  return snapshot()
+  return state()
 }
 
 const operationNames: [string, string][] = [
@@ -369,14 +574,6 @@ const operationNames: [string, string][] = [
 ]
 function shortId(id: string) {
   return id.length > 22 ? `${id.slice(0, 14)}…${id.slice(-6)}` : id
-}
-function quoted(path: string) {
-  return /^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`
-}
-function inputPath() {
-  return opened?.format === 'KUMO' && !(file instanceof File) && scan && metadata(scan).source === 'synthetic'
-    ? 'dist/office.kumo'
-    : quoted(filename)
 }
 function renderSelection() {
   const o = opened
@@ -406,28 +603,48 @@ function renderSelection() {
       list.append(dt, dd)
     }
   }
+  const clip = o && o.format !== 'KUMO'
   set(
-    'equivalent',
-    o && s ? `./kumo describe ${inputPath()} --time ${requestText}` : './kumo describe dist/office.kumo',
+    'legend',
+    clip && s
+      ? `#${s.sample.index} · ${seconds(s.actual)}${s.gap ? ` · held until ${s.gap.end.toFixed(3)} s` : ''}`
+      : '',
   )
-  if (o && o.format !== 'KUMO')
-    set(
-      'legend',
-      s
-        ? `#${s.sample.index} · ${seconds(s.actual)}${s.gap ? ` · held until ${s.gap.end.toFixed(3)} s` : ''}`
-        : '',
-    )
   set('count', o && s ? `#${cursor} of ${cnt(o.frameTimes.length)}` : '—')
   if (o?.format === 'KUMO' && mode === 'mesh') set('count', 'Final mesh')
 }
 
+const limit = () => cut ?? Infinity
+const exportLimit = () => (cutChosen ? limit() : Infinity)
+function renderCut() {
+  const view = roomView
+  if (!view) return
+  const el = slider('cut')
+  const tall = view.top - view.floor
+  el.min = '0.05'
+  el.max = tall.toFixed(2)
+  el.step = '0.01'
+  el.value = String(cut === null ? tall : cut - view.floor)
+  const label = cut === null ? 'Full' : `${(cut - view.floor).toFixed(2)} m`
+  set('height', label)
+  el.setAttribute('aria-valuetext', cut === null ? 'Full height' : `${label} above the floor`)
+  progress('cut')
+  const below = exportLimit() === Infinity ? '' : ` below ${label}`
+  set('export', `Export ${mode === 'mesh' ? 'mesh' : 'points'}${below} · ${mode === 'mesh' ? 'GLB' : 'PLY'}`)
+}
+function setCut(y: number | null, chosen = true) {
+  const view = roomView
+  if (!view) return
+  cut = y === null || y >= view.top - 0.005 ? null : Math.max(view.floor + 0.05, y)
+  cutChosen = chosen && cut !== null
+  display(true)
+}
+
 function selection() {
   if (mode === 'mesh' && mesh) {
-    selectedMesh = cutMesh(mesh, limit)
-    shown = { count: selectedMesh.categories.length, bounds: selectedMesh.bounds }
-  } else if (points) {
-    shown = pointSelection(points, count, limit)
-  }
+    const seen = cutMesh(mesh, limit())
+    shown = { count: seen.categories.length, bounds: seen.bounds }
+  } else if (points) shown = pointSelection(points, count, limit())
   set('total', cnt(shown.count))
   set(
     'span',
@@ -437,36 +654,20 @@ function selection() {
           .join(' × ')
       : '—',
   )
-  button('save').disabled = changing || !shown.count || (mode !== 'mesh' && !!points?.stats.limited)
-  button('copy').disabled = changing
-  const empty = 'Nothing in this selection. Try another filter.'
-  if (!shown.count) hint(empty)
-  else if (byId('notice').textContent === empty) hint('')
 }
 
 function display(adjusting = false) {
   const shape = mode === 'mesh' ? mesh : points
-  const s = scan
-  if (!shape || !s) return
-  const b = shape.bounds
-  const cut = value('cut')
-  limit = cut === 100 ? Infinity : b[1] + ((b[4] - b[1]) * cut) / 100
-  set('height', cut === 100 ? 'Full' : `${(limit - b[1]).toFixed(2)} m`)
-  progress('cut')
+  if (!shape) return
+  renderCut()
   progress('frame')
-  count = mode === 'mesh' ? (mesh?.categories.length ?? 0) : (points?.reached[cursor] ?? 0)
+  count = mode === 'mesh' ? (mesh?.categories.length ?? 0) : (cloud?.reached[cursor] ?? points?.count ?? 0)
   set('entity', mode === 'mesh' ? 'Triangles' : 'Points')
-  set('count', mode === 'mesh' ? 'Final mesh' : `#${cursor} of ${cnt(s.frames.length)}`)
-  scene.show(count, limit)
+  scene?.show(count, limit())
+  if (page) return
   window.clearTimeout(selectionTask)
-  selectedMesh = undefined
-  if (adjusting && mode === 'mesh' && count > 30000) {
-    set('total', '…')
-    set('span', '…')
-    button('save').disabled = true
-    button('copy').disabled = true
-    selectionTask = window.setTimeout(selection, 120)
-  } else selection()
+  if (adjusting) selectionTask = window.setTimeout(selection, 120)
+  else selection()
 }
 
 function seek(i: number) {
@@ -506,138 +707,190 @@ function play() {
   next()
 }
 
-function render(refit = false) {
-  const s = scan
-  const o = opened
-  if (!s || !o) return
-  const showMesh = mode === 'mesh'
-  const shape = showMesh ? mesh : points
-  if (!shape) return
-  refresh()
-  hint('')
-  const warnings = []
-  const partial = o.issues.find((issue) => issue.kind === 'invalid' || issue.code === 'missing_end')
-  if (partial)
-    warnings.push(partial.kind === 'invalid' ? `Partial recording. ${partial.message}` : partial.message)
-  else if (s.end?.reason !== 'Complete') warnings.push('Recording ended early.')
-  if (!showMesh && step > 1)
-    warnings.push(`Preview sampled every ${step} pixels. Use the CLI for full detail.`)
-  if (!showMesh && points?.stats.limited) warnings.push('Point budget reached. Increase voxel size.')
-
-  hide('warning', warnings.length === 0)
-  set('warning', warnings.join(' '))
-  if (showMesh && mesh) scene.mesh(mesh, slider('wire').checked, refit || !mounted)
-  if (!showMesh && points) scene.points(points, mode, refit || !mounted)
-  mounted = true
-  const stats = points?.stats
-  set('quality', stats?.valid ? `${((stats.high / stats.valid) * 100).toFixed(1)}%` : '—')
-  set('export', showMesh ? 'Export mesh · GLB' : 'Export points · PLY')
-  if (selected) display()
-  else seek(Math.max(s.frames.length - 1, 0))
+function runJob(kind: string, job: Job, onProgress: (fraction: number) => void = () => {}) {
+  jobs.get(kind)?.()
+  return new Promise<Done>((resolve, reject) => {
+    const worker = new Worker(workerUrl)
+    const settle = () => {
+      worker.terminate()
+      if (jobs.get(kind) === cancel) jobs.delete(kind)
+    }
+    const cancel = () => {
+      settle()
+      reject(new Error('A newer request replaced this one.'))
+    }
+    jobs.set(kind, cancel)
+    worker.onmessage = ({ data }) => {
+      if (data.progress !== undefined) {
+        onProgress(data.progress)
+        return
+      }
+      settle()
+      if (data.done) resolve(data.done)
+      else reject(new Error(data.error))
+    }
+    worker.onerror = () => {
+      settle()
+      reject(new Error('Reading the scan failed. Close other tabs and try again.'))
+    }
+    worker.postMessage(job)
+  })
+}
+function endJobs() {
+  for (const cancel of [...jobs.values()]) cancel()
 }
 
-function rebuild(refit = false) {
-  const s = scan
-  const o = opened
-  if (!s || !o) return
+function draw() {
+  if (mode === 'mesh' && mesh) scene?.mesh(mesh, slider('wire').checked)
+  else if (points) scene?.points(points, mode === 'signal' ? cloud?.confidence : undefined)
+  for (const b of modeButtons) b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
+  hide('mesh-settings', mode !== 'mesh')
+  refresh()
+  display()
+  renderSelection()
+}
+
+async function setMode(next: 'points' | 'signal' | 'mesh') {
+  if (changing || mode === next) return
   stop()
-  if (pressed('measure')) {
-    setPressed('measure', false)
-    scene.toggle(false)
-  }
-  const showMesh = mode === 'mesh'
-  const operations = operationAvailability(o)
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
-    b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
-    b.disabled =
-      b.dataset.mode === 'mesh' ? !operations.meshExport.available : !operations.pointCloud.available
-  }
-  hide('point-settings', showMesh)
-  hide('mesh-settings', !showMesh)
-  set(
-    'legend',
-    mode === 'signal' ? ['Mint high', 'Amber mid', 'Red low'].slice(0, 3 - value('min')).join(' · ') : '',
-  )
-  worker?.terminate()
-  worker = undefined
-  if (showMesh ? !!mesh : !!points) {
-    render(refit)
-    return
-  }
-  const index = {
-    info: s.info,
-    frames: s.frames,
-    meshes: s.meshes,
-    end: s.end,
-    validBytes: s.validBytes,
-  }
-  const pixels = s.frames.reduce((n, f) => n + f.width * f.height, 0)
-  step = Math.max(1, Math.ceil(Math.sqrt(pixels / 8e6)))
-  const job: Job = {
-    file,
-    index,
-    mode: showMesh ? 'mesh' : 'points',
-    filter: className,
-    generation: fileGen,
-    options: { confidence: value('min'), voxel: value('voxel') / 1000, pixelStep: step, limit: 950000 },
-  }
-  const runner = new Worker(workerUrl)
-  worker = runner
-  refresh()
-  hint(showMesh ? 'Building mesh…' : 'Projecting depth…')
-  runner.onmessage = (e) => {
-    if (worker !== runner || e.data.generation !== fileGen) return
-    if (e.data.progress) {
-      const [n, total] = e.data.progress
-      hint(`Projecting depth · ${cnt(n)} / ${cnt(total)}`)
-      return
-    }
-    runner.terminate()
-    worker = undefined
-    if (e.data.error) {
-      refresh()
-      hint(e.data.error)
-      return
-    }
-    if (e.data.cloud) points = e.data.cloud
-    if (e.data.mesh) mesh = e.data.mesh
-    render(refit)
-  }
-  runner.onerror = () => {
-    if (worker !== runner) return
-    runner.terminate()
-    worker = undefined
-    refresh()
-    hint('Geometry worker failed. Try a smaller recording.')
-  }
-  runner.postMessage(job)
+  if (pressed('measure')) measure()
+  hint('')
+  mode = next
+  draw()
 }
 
+async function setClass(name: string) {
+  const blob = file
+  const o = opened
+  if (!blob || o?.format !== 'KUMO') return
+  className = name
+  const current = building.take()
+  constructing = true
+  refresh()
+  try {
+    const done = name
+      ? await runJob('build', { kind: 'mesh', file: blob, index: o.index, filter: name })
+      : { mesh: allMesh }
+    if (!current()) return
+    mesh = done.mesh ?? undefined
+    hint(mesh?.indices.length ? '' : 'Nothing in this scan has that class.')
+  } catch (e) {
+    if (!current()) return
+    hint((e as Error).message)
+  }
+  constructing = false
+  draw()
+}
+
+function show(view: RoomView, from: XYZ | null = null) {
+  roomView = view
+  cut = view.cut
+  cutChosen = false
+  let azimuth = view.azimuth
+  if (from) {
+    const [x, z] = [(view.box[0] + view.box[3]) / 2, (view.box[2] + view.box[5]) / 2]
+    if (Math.hypot(from[0] - x, from[2] - z) > 0.3)
+      azimuth = (Math.atan2(from[0] - x, from[2] - z) * 180) / Math.PI
+  }
+  scene?.frameRoom(view.box, azimuth, points?.positions ?? mesh?.positions ?? new Float32Array())
+}
+
+async function build(o: OpenedScan, blob: Blob) {
+  const current = building.take()
+  constructing = true
+  refresh()
+  card({ state: 'loading', title: 'Building the room' })
+  advance(0)
+  try {
+    const done = await runJob('build', { kind: 'room', file: blob, index: o.index }, (fraction) => {
+      if (current()) advance(fraction)
+    })
+    if (!current()) return false
+    cloud = done.room?.radii.length ? done.room : undefined
+    points = cloud && { ...cloud, count: cloud.radii.length }
+    allMesh = done.mesh?.categories.length ? done.mesh : undefined
+    mesh = allMesh
+    mode = points || !mesh ? 'points' : 'mesh'
+    constructing = false
+    advance(null)
+    if (!done.view) {
+      card({
+        state: 'failed',
+        title: 'Nothing to show in 3D',
+        detail: 'This scan has no usable depth. Its pictures are still here.',
+      })
+      loadError = { kind: 'missing', code: 'missing_depth', message: 'This scan has no usable depth.' }
+      refresh()
+      return true
+    }
+    show(done.view)
+    draw()
+    card(null)
+    if (cloud) {
+      const { high, valid, minConfidence } = cloud.stats
+      set('quality', valid ? `${((100 * high) / valid).toFixed(1)}%` : '—')
+      if (!minConfidence) warn('Only low confidence depth in this scan.')
+    }
+    noScene()
+    return true
+  } catch (e) {
+    if (!current()) return false
+    constructing = false
+    advance(null)
+    loadError = issueOf(e, 'build_failed', 'Could not build the room.')
+    card({ state: 'failed', title: 'The room could not be built', detail: loadError.message })
+    refresh()
+    return true
+  }
+}
+function noScene() {
+  if (sceneError) card({ state: 'failed', title: 'No 3D in this browser', detail: sceneError.message })
+}
+function warn(text: string) {
+  const el = byId('warning')
+  el.textContent = [el.hidden ? '' : el.textContent, text].filter(Boolean).join(' ')
+  el.hidden = false
+}
+
+function take(load: Load<Result>) {
+  showing.abort()
+  showing = load
+  forget()
+}
 function forget() {
   stop()
-  if (pressed('measure')) setPressed('measure', false)
-  scene.toggle(false)
-  scene.reset()
+  for (const each of [building, photos, selecting, measuring, exporting]) each.drop()
+  endJobs()
+  window.clearTimeout(selectionTask)
+  delete button('save').dataset.working
+  constructing = false
+  setPressed('measure', false)
+  scene?.measure(false)
+  scene?.reset()
+  answers.clear()
+  page = undefined
+  opened = undefined
+  file = undefined
   selected = null
   selectionError = null
   selectionHint('')
   image = null
   measurement = null
-  photoBytes = undefined
-  photoBitmap?.close()
-  photoBitmap = undefined
+  clearPhoto()
   requestText = ''
-  fileGen++
-  photoTask++
   cursor = 0
-  mesh = undefined
+  cloud = undefined
   points = undefined
+  mesh = undefined
+  allMesh = undefined
   scan = undefined
-  mounted = false
+  roomView = undefined
+  cut = null
+  cutChosen = false
   className = ''
   hide('warning', true)
+  set('warning', '')
   set('legend', '')
-  preview.removeAttribute('src')
   const ctx = still.getContext('2d') as CanvasRenderingContext2D
   ctx.clearRect(0, 0, still.width, still.height)
   byId('still').dataset.state = ''
@@ -656,153 +909,243 @@ function timeline(o: Opened) {
   }
 }
 
-async function load(blob: Blob, name: string, ticket = ++version) {
-  if (ticket !== version) return false
+function title(name: string, source: string, device: boolean) {
+  const plain = name.replace(/\.kumo$/i, '')
+  set('name', plain)
+  byId('name').title = plain
+  document.title = `${plain} · kumo`
+  set('source', source)
+  hide('source', !source)
+  byId('source').classList.toggle('device', device)
+}
+
+function begin(name: string, work: (load: Load<Result>) => Promise<void>) {
+  const load = newLoad<Result>(name)
+  const before = pending
+  pending = load
+  if (before) {
+    before.settle(supersededOpen(before.name))
+    if (before !== showing) before.abort()
+  }
   stop()
-  worker?.terminate()
-  worker = undefined
-  reading = ticket
-  state(true)
+  refresh()
+  const finish = () => {
+    if (pending !== load) return
+    pending = null
+    refresh()
+    load.settle(loadError ? { ...state(), error: loadError } : state())
+  }
+  void work(load).then(finish, finish)
+  return load.done
+}
+
+const isAnswerFile = (name: string) => /\.json$/i.test(name)
+async function answerIn(blob: Blob) {
+  let value: unknown
+  try {
+    value = JSON.parse(await blob.text())
+  } catch {
+    throw new Refusal('invalid_reference', 'This is not a size answer.', 'request')
+  }
+  return readSizeReference(value)
+}
+function openFile(f: File) {
+  if (isAnswerFile(f.name)) void openAnswer(answerIn(f))
+  else void load(f, f.name)
+}
+
+const load = (from: Blob | Promise<Blob>, name: string) =>
+  begin(name, (mine) => read(mine, Promise.resolve(from)))
+async function read(mine: Load<Result>, from: Promise<Blob>) {
   hint(readingNotice)
   try {
-    const source = asSource(blob)
+    const blob = await within(mine.signal, from)
+    const source = sourceWithin(mine.signal, blob)
     const incoming = await openRecording(source, { video: true })
-    if (ticket !== version) return false
-    forget()
+    if (mine.signal.aborted) return
+    take(mine)
     opened = incoming
     loadError = null
     file = blob
-    filename = name
+    filename = mine.name
     set('size', `${(blob.size / 1e6).toFixed(1)} MB`)
     timeline(incoming)
-    if (incoming.format === 'KUMO') await openScan(incoming, blob, name, source)
-    else await openVideo(incoming, name)
-    return ticket === version
+    hint('')
+    if (incoming.format === 'KUMO') await openScan(incoming, blob, mine.name, source)
+    else await openVideo(incoming, mine.name)
   } catch (e) {
-    if (ticket !== version) return false
-    loadError =
-      e instanceof RecordingError
-        ? e.issue
-        : {
-            kind: 'invalid',
-            code: 'read_failed',
-            message: e instanceof Error ? e.message : 'Could not read recording.',
-          }
-    hint(loadError.message)
-    if (scan && !mounted) rebuild(true)
-    else if (scan) render()
-    if (loadError) hint(loadError.message)
-    return true
-  } finally {
-    if (reading === ticket) reading = 0
-    if (ticket === version) {
-      if (byId('notice').textContent === readingNotice) hint('')
-      refresh()
+    if (pending !== mine) return
+    loadError = issueOf(e, 'read_failed', 'Could not read recording.')
+    if (page || opened) hint(loadError.message)
+    else {
+      hint('')
+      idle()
     }
   }
 }
+const readingNotice = 'Reading recording…'
 
-function view(video: boolean) {
-  byId('stage').classList.toggle('still', video)
-  hide('still', !video)
-  hide('geometry', video)
-  hide('save', video)
-  set('frame-export', video ? 'Save frame · PNG' : 'Save frame · JPG')
-  set('quality-label', video ? 'Frame size' : 'High confidence')
-  set('grid-label', video ? 'Time base' : 'Depth grid')
-  set('footnote', video ? 'Arrow keys step one frame' : 'Drag to orbit · Shift to pan · Scroll to zoom')
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
-    if (video) {
-      b.disabled = true
-      b.setAttribute('aria-pressed', 'false')
-    }
-  }
+function view(clip: boolean) {
+  layout()
+  byId('stage').classList.toggle('still', clip)
+  hide('still', !clip)
+  hide('mesh-settings', true)
+  set('frame-export', clip ? 'Save frame · PNG' : 'Save frame · JPG')
+  set('quality-label', clip ? 'Frame size' : 'High confidence')
+  set('grid-label', clip ? 'Time base' : 'Depth grid')
 }
 
-async function openScan(
-  o: Extract<Opened, { format: 'KUMO' }>,
-  blob: Blob,
-  name: string,
-  source: ReturnType<typeof asSource>,
-) {
-  const gen = fileGen
-  const { index } = o
-  const s: Scan = { ...index, source }
+async function openScan(o: OpenedScan, blob: Blob, name: string, source: Scan['source']) {
+  const s: Scan = { ...o.index, source }
   scan = s
   view(false)
-  mode = operationAvailability(o).pointCloud.available ? 'points' : 'mesh'
   const meta = metadata(s)
-  preview.classList.toggle('portrait', meta.source === 'arkit')
   const synthetic = meta.source === 'synthetic'
-  set('source', synthetic ? 'Synthetic' : 'LiDAR')
-  set('mobile-name', synthetic ? '' : name.replace(/\.kumo$/i, ''))
-  byId('source').classList.toggle('device', !synthetic)
-  set('name', synthetic ? 'Reference office' : name.replace(/\.kumo$/i, ''))
+  title(name, synthetic ? 'Synthetic' : 'LiDAR', !synthetic)
   set('duration', `${meta.seconds.toFixed(1)} s`)
   set('grid', meta.depth?.join(' × ') ?? '—')
   set('quality', '—')
   set('total', '—')
-  set('command', `./kumo inspect ${synthetic && !(blob instanceof File) ? 'dist/office.kumo' : quoted(name)}`)
-  slider('cut').value = '100'
-  slider('voxel').value = '20'
-  set('spacing', '20 mm')
-  progress('voxel')
-  select('min').value = '1'
   slider('wire').checked = false
   const selector = select('category')
   selector.replaceChildren(new Option('All classes', ''))
   for (const c of classes) selector.add(new Option(c[0].toUpperCase() + c.slice(1), c))
+  const partial = o.issues.find((issue) => issue.kind === 'invalid' || issue.code === 'missing_end')
+  if (partial) warn(partial.kind === 'invalid' ? `Partial recording. ${partial.message}` : partial.message)
+  else if (s.end?.reason !== 'Complete') warn('Recording ended early.')
   cursor = Math.max(0, s.frames.length - 1)
   hide('preview', s.frames.length === 0)
+  const built = build(o, blob)
   if (s.frames.length) await choose(o.frameTimes[cursor])
   else renderSelection()
-  if (gen !== fileGen) return
-  rebuild(true)
+  await built
 }
 
 async function openVideo(o: OpenedVideo, name: string) {
-  const gen = fileGen
-  view(true)
   mode = 'image'
+  view(true)
+  card(null)
   const stream = o.streams[0]
-  set('source', o.format)
-  byId('source').classList.remove('device')
-  set('name', name)
-  set('mobile-name', name)
+  title(name, o.format, false)
   set('duration', o.span ? `${(o.span[1] - o.span[0]).toFixed(1)} s` : '— s')
   set('entity', 'Frames')
   set('total', cnt(o.frameTimes.length))
   set('quality', stream.orientation ? `${stream.orientation.width} × ${stream.orientation.height}` : '—')
   set('grid', stream.timeBase ?? '—')
-  set('command', `./kumo describe ${quoted(name)}`)
   hide('preview', true)
   const notes = o.issues
     .filter((i) => i.kind !== 'missing' && i.code !== 'unsupported_codec')
     .map((i) => i.message)
   notes.push('No depth or scale. Measuring needs a scan of the same place or a known length.')
-  hide('warning', false)
-  set('warning', notes.join(' '))
-  set('export', 'Export points · PLY')
-  hint('')
+  warn(notes.join(' '))
   refresh()
   if (o.frameTimes.length) await choose(o.frameTimes[0])
   else renderSelection()
-  if (gen === fileGen) refresh()
 }
 
-async function sample() {
-  const ticket = ++version
-  const raw = atob(byId('fixture').textContent?.trim() ?? '')
-  const compressed = Uint8Array.from(raw, (c) => c.charCodeAt(0))
-  const file = await new Response(
-    new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')),
-  ).blob()
-  return load(file, 'office.kumo', ticket)
+async function openPage(mine: Load<Result>) {
+  const claim = answers.claim()
+  card({ state: 'loading', title: 'Opening the room' })
+  try {
+    const incoming = readPage()
+    title(incoming.name, incoming.source === 'synthetic' ? 'Synthetic' : 'LiDAR', incoming.source === 'arkit')
+    const cloudPoints = await within(mine.signal, pagePoints(incoming))
+    if (mine.signal.aborted) return
+    take(mine)
+    page = incoming
+    loadError = null
+    points = { ...cloudPoints, count: cloudPoints.radii.length }
+    mode = 'points'
+    view(false)
+    for (const answer of incoming.answers) answers.add(answer)
+    const first = incoming.answers[0]?.picks[0].a.frame
+    show(incoming.view, incoming.pictures.find((p) => p.frame === first)?.from ?? null)
+    draw()
+    card(null)
+    noScene()
+    if (answers.count) await answers.select(1, { claim })
+  } catch (e) {
+    if (pending !== mine) return
+    loadError = issueOf(e, 'page_damaged', 'This page is damaged.')
+    card({ state: 'failed', title: 'This room did not open', detail: loadError.message })
+  }
 }
+
+const sample = () => load(unzipped('fixture'), 'Reference office.kumo')
+
+async function openAnswer(given: SizeReference | Promise<SizeReference>): Promise<Result> {
+  const claim = answers.claim()
+  let still = scene?.hold()
+  const saved = Promise.resolve(given)
+  saved.catch(() => {})
+  const place = pending ?? showing
+  if (place === pending) {
+    const result = await place.done
+    if ('error' in result)
+      return result.error.code === 'superseded' ? replacedAnswer() : { error: result.error }
+    still = scene?.hold()
+  }
+  try {
+    const id = await answerId(await within(place.signal, saved), place.signal)
+    if (id === null || !claim()) return replacedAnswer()
+    if (answerNotice && byId('notice').textContent === answerNotice) hint('')
+    const done = await answers.select(id, { look: still?.() ? 'fly' : undefined, claim })
+    return done && claim() ? state() : replacedAnswer()
+  } catch (e) {
+    return place.signal.aborted || !claim() ? replacedAnswer() : refuseAnswer(e)
+  }
+}
+async function answerId(reference: SizeReference, signal: AbortSignal) {
+  if (page) {
+    requireRecording(reference, page.description.recordingId)
+    const known = answers.find(reference)
+    if (known === undefined) throw new Refusal('recording_needed', needsScan().error.message, 'unavailable')
+    return known
+  }
+  if (!opened) throw new Refusal('no_recording', nothingOpen().error.message, 'request')
+  if (opened.format !== 'KUMO' || !scan) throw unavailableFor(opened, 'measure')
+  const result = await reopenSize(opened, scan, reference)
+  return signal.aborted ? null : answers.add(result)
+}
+let answerNotice = ''
+function refuseAnswer(e: unknown): Failure {
+  const issue = issueOf(e, 'answer_failed', 'Could not open this answer.')
+  answerNotice = issue.message
+  hint(answerNotice)
+  return { error: issue, ...(e instanceof Refusal ? e.details : {}) }
+}
+
 let refusalNotice = ''
+function renderMeasured(ends: XYZ[], missed: boolean) {
+  if (ends.length === 2) {
+    const d = Math.hypot(...ends[0].map((v, k) => v - ends[1][k]))
+    hint(`${lengthText(d)} · ${imperialText(d)}`)
+  } else if (pressed('measure'))
+    hint(missed ? 'Pick a visible point' : ends.length ? 'Pick the second point' : 'Pick the first point')
+}
+function drawRuler(stage: Scene) {
+  const ends = stage.measurement
+  const segment = ends.length ? stage.segment(ends[0], ends[1] ?? ends[0]) : null
+  const ruler = document.querySelector('#ruler') as SVGElement
+  ruler.toggleAttribute('hidden', !segment)
+  if (!segment) return
+  for (const line of ruler.querySelectorAll('line'))
+    for (const [name, v] of Object.entries({
+      x1: segment[0].x,
+      y1: segment[0].y,
+      x2: segment[1].x,
+      y2: segment[1].y,
+    }))
+      line.setAttribute(name, v.toFixed(1))
+  for (const [i, dot] of [...ruler.querySelectorAll('circle')].entries()) {
+    dot.setAttribute('cx', segment[i].x.toFixed(1))
+    dot.setAttribute('cy', segment[i].y.toFixed(1))
+  }
+}
 function clearMarks() {
-  if (pressed('measure')) setPressed('measure', false)
-  scene.toggle(false)
+  setPressed('measure', false)
+  scene?.measure(false)
+  hint('')
 }
 function refuse(issue: Issue, details: Record<string, unknown> = {}) {
   measurement = { error: issue, ...details }
@@ -812,61 +1155,57 @@ function refuse(issue: Issue, details: Record<string, unknown> = {}) {
   return structuredClone(measurement)
 }
 function refuseMeasure() {
-  const o = opened
-  if (!o) return fault('no_recording', 'Open a recording first.')
-  const refusal = unavailableFor(o, 'measure')
+  if (!opened) return nothingOpen()
+  const refusal = unavailableFor(opened, 'measure')
   return refuse(refusal.issue, refusal.details)
 }
 function measure() {
-  if (!opened || changing) return
-  measureGen++
-  if (opened.format !== 'KUMO') {
+  if ((!opened && !page) || changing) return
+  measuring.drop()
+  if (opened && opened.format !== 'KUMO') {
     refuseMeasure()
     return
   }
   stop()
   measurement = null
-  setPressed('measure', !pressed('measure'))
-  scene.toggle(pressed('measure'))
+  if (pressed('measure')) {
+    clearMarks()
+    return
+  }
+  setPressed('measure', true)
+  scene?.measure(true)
+  renderMeasured([], false)
 }
-const triple = (v: unknown): v is number[] =>
-  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number')
+const triple = (v: unknown): v is number[] => Array.isArray(v) && v.length === 3 && v.every(finite)
 async function measureRequest(request: unknown) {
+  if (page) return needsScan()
   const o = opened
   const s = scan
-  const ticket = ++measureGen
-  if (!o) return fault('no_recording', 'Open a recording first.')
+  const current = measuring.take()
+  if (!o) return nothingOpen()
   if (o.format !== 'KUMO' || !s) return refuseMeasure()
   const r = (typeof request === 'object' && request ? request : {}) as Record<string, unknown>
   if (!triple(r.a) || !triple(r.b) || (r.known !== undefined && typeof r.known !== 'number'))
     return refuse(fault('invalid_argument', 'Give a and b as [frame, x, y] and known in metres.').error)
-  const gen = fileGen
-  const stale = () => gen !== fileGen || ticket !== measureGen
   const superseded = () =>
     fault('superseded', 'A newer request or file replaced this measurement before it finished.')
   try {
     const a = await pickPoint(s, r.a)
-    if (stale()) return superseded()
+    if (!current()) return superseded()
     const b = await pickPoint(s, r.b)
-    if (stale()) return superseded()
+    if (!current()) return superseded()
     const known = r.known as number | undefined
     if (known !== undefined && !(known > 0))
       throw new RecordingError('invalid_argument', 'Known length must be positive.', 'request')
     measurement = lengthReport(metadata(s).source, a, b, known)
     clearMarks()
-    scene.mark(a.world as XYZ, b.world as XYZ)
+    const ends = [a.world as XYZ, b.world as XYZ]
+    scene?.mark(ends)
+    renderMeasured(ends, false)
     return structuredClone(measurement)
   } catch (e) {
-    if (stale()) return superseded()
-    return refuse(
-      e instanceof RecordingError
-        ? e.issue
-        : {
-            kind: 'invalid',
-            code: 'measure_failed',
-            message: e instanceof Error ? e.message : 'Could not measure.',
-          },
-    )
+    if (!current()) return superseded()
+    return refuse(issueOf(e, 'measure_failed', 'Could not measure.'))
   }
 }
 function readPixels(at: unknown) {
@@ -892,30 +1231,57 @@ function readPixels(at: unknown) {
       : null,
   )
 }
-function download() {
-  const s = scan
-  if (!s || changing) return
+
+async function download() {
+  const blob = file
+  const o = opened
+  if (!blob || o?.format !== 'KUMO' || changing) return
   const name = filename.replace(/\.kumo$/i, '')
-  let data: Uint8Array
+  const height = exportLimit()
+  const nothing =
+    height === Infinity ? 'There is nothing to export.' : 'There is nothing below this height to export.'
   if (mode === 'mesh' && mesh) {
-    const cropped = selectedMesh ?? cutMesh(mesh, limit)
-    if (!cropped.indices.length) {
-      hint('No triangles below this height.')
+    const cropped = cutMesh(mesh, height)
+    if (!cropped.indices.length) hint(nothing)
+    else
+      offer(
+        new Blob([new Uint8Array(glb(cropped))], { type: 'application/octet-stream' }),
+        `${name}-${className || 'mesh'}.glb`,
+      )
+    return
+  }
+  const current = exporting.take()
+  const confidence = cloud?.stats.minConfidence ?? 1
+  const save = button('save')
+  save.dataset.working = ''
+  try {
+    const job: Job = { kind: 'export', file: blob, index: o.index, confidence }
+    const { cloud: exact } = await runJob('export', job, (n) => {
+      if (current()) set('export', `Preparing ${Math.round(100 * n)}%`)
+    })
+    if (!current() || !exact) return
+    if (exact.stats.limited) {
+      hint('Too many points for one file here. Use ./kumo points with a larger --voxel.')
       return
     }
-    data = glb(cropped)
-  } else if (points) {
-    const cropped = cutCloud(points, count, limit)
+    const cropped = cutCloud(exact as Cloud, exact.hits.length, height)
     if (!cropped.hits.length) {
-      hint('No points below this height.')
+      hint(nothing)
       return
     }
-    data = ply(cropped)
-  } else return
-  offer(
-    new Blob([new Uint8Array(data)], { type: 'application/octet-stream' }),
-    name + (mode === 'mesh' ? `-${className || 'mesh'}.glb` : '-points.ply'),
-  )
+    offer(
+      new Blob([new Uint8Array(ply(cropped))], { type: 'application/octet-stream' }),
+      `${name}-points.ply`,
+    )
+    if (!confidence) hint('Exported low confidence points. This scan has no better depth.')
+  } catch (e) {
+    if (current()) hint((e as Error).message)
+  } finally {
+    if (current()) {
+      delete save.dataset.working
+      renderCut()
+    }
+  }
 }
 function offer(blob: Blob, name: string) {
   const a = document.createElement('a')
@@ -935,6 +1301,7 @@ function saveFrame() {
     if (blob) offer(blob, `${base}.png`)
   }, 'image/png')
 }
+
 async function copy(id: string, text: string) {
   const old = byId(id).textContent ?? 'Copy'
   try {
@@ -942,7 +1309,7 @@ async function copy(id: string, text: string) {
   } catch {
     const field = document.createElement('textarea')
     field.value = text
-    ;(support.open ? support : document.body).appendChild(field)
+    document.body.appendChild(field)
     field.select()
     const ok = document.execCommand('copy')
     field.remove()
@@ -961,7 +1328,7 @@ async function copy(id: string, text: string) {
 function report() {
   const s = scan
   if (!s) {
-    const { file: f, description, selection, image: img, measurement: m } = snapshot()
+    const { file: f, description, selection, image: img, measurement: m } = state()
     return { file: f, description, selection, image: img, measurement: m }
   }
   return {
@@ -970,17 +1337,13 @@ function report() {
     view: mode,
     frame: cursor,
     selection: selected,
-    limits: {
-      heightY: Number.isFinite(limit) ? limit : null,
-      minConfidence: value('min'),
-      pixelStep: step,
-      voxelMillimetres: value('voxel'),
-    },
+    limits: { heightY: cut, floorY: roomView?.floor ?? null },
     geometry:
       mode === 'mesh'
         ? { class: className || 'all', triangles: shown.count, bounds: shown.bounds }
-        : { points: shown.count, bounds: shown.bounds, sourceObservations: points?.stats },
-    pickedMetres: scene.measurement,
+        : { points: shown.count, bounds: shown.bounds, sampling: cloud?.stats },
+    pickedMetres: scene?.measurement ?? [],
+    answers: answers.snapshot().answers,
   }
 }
 function step1(delta: number) {
@@ -991,18 +1354,52 @@ function step1(delta: number) {
   if (pressed('measure')) measure()
   void choose(o.frameTimes[i])
 }
-function start() {
-  scene = new Scene(byId('canvas'))
-  scene.onMeasure = hint
-  scene.onTop = (active) => setPressed('top', active)
-  scene.onScale = (s, n) => {
-    set('scale', s)
-    byId('scale').style.setProperty('--width', `${n}px`)
+function overlay(stage: Scene) {
+  const box = byId('canvas')
+  const w = box.clientWidth,
+    h = box.clientHeight
+  const small = w < 560
+  answers.update(stage, [small ? 48 : 84, 64, w - 12, h - (currentKind() === 'scan' ? 76 : 14)])
+  drawRuler(stage)
+  setPressed('top', stage.state.elevation > 89)
+}
+function startScene() {
+  try {
+    const stage = new Scene(byId('canvas'))
+    scene = stage
+    stage.onMeasure = (ends, missed) => {
+      measuring.drop()
+      renderMeasured(ends, missed)
+    }
+    stage.onFrame = () => overlay(stage)
+    stage.onLost = (lost) => {
+      sceneError = lost
+        ? {
+            kind: 'unavailable',
+            code: 'graphics_lost',
+            message: 'The browser stopped the 3D view. Reload the page.',
+          }
+        : null
+      if (lost) noScene()
+      else idle()
+    }
+  } catch {
+    sceneError = {
+      kind: 'unavailable',
+      code: 'no_webgl',
+      message: 'Turn on graphics acceleration in the browser settings, or open this page in another browser.',
+    }
   }
-  button('open').onclick = () => slider('file').click()
+}
+function start() {
+  startScene()
+  layout()
+  hide('sample', !hasSample())
+  hide('status-sample', !hasSample())
+  for (const id of ['open', 'status-open']) button(id).onclick = () => slider('file').click()
   slider('file').onchange = () => {
     const f = slider('file').files?.[0]
-    if (f) void load(f, f.name)
+    if (f) openFile(f)
     slider('file').value = ''
   }
   document.addEventListener('dragover', (e) => {
@@ -1016,33 +1413,15 @@ function start() {
     e.preventDefault()
     byId('stage').classList.remove('drag')
     const f = e.dataTransfer?.files[0]
-    if (f) void load(f, f.name)
+    if (f) openFile(f)
   })
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))
-    b.onclick = () => {
-      const prior = mode
-      mode = b.dataset.mode ?? 'points'
-      slider('cut').value = '100'
-      rebuild(!!className && (prior === 'mesh' || mode === 'mesh'))
-    }
-  slider('voxel').oninput = () => {
-    progress('voxel')
-    set('spacing', `${value('voxel')} mm`)
-  }
-  slider('voxel').onchange = select('min').onchange = () => {
-    points = undefined
-    rebuild()
-  }
+  for (const b of modeButtons) b.onclick = () => void setMode(b.dataset.mode as 'points' | 'signal' | 'mesh')
   slider('cut').oninput = () => {
-    if (pressed('measure')) measure()
-    display(true)
+    const view = roomView
+    if (view) setCut(view.floor + slider('cut').valueAsNumber)
   }
-  select('category').onchange = () => {
-    className = select('category').value
-    mesh = undefined
-    rebuild(true)
-  }
-  slider('wire').onchange = () => render()
+  select('category').onchange = () => void setClass(select('category').value)
+  slider('wire').onchange = draw
   player.oninput = () => {
     stop()
     if (pressed('measure')) measure()
@@ -1076,18 +1455,17 @@ function start() {
   }
   button('play').onclick = play
   button('measure').onclick = measure
-  button('home').onclick = () => scene.fit()
-  button('top').onclick = () => scene.fit(!pressed('top'))
+  button('home').onclick = () => scene?.home()
+  button('top').onclick = () => scene?.home(true, !pressed('top'))
   button('guide').onclick = () => support.showModal()
   button('close').onclick = () => support.close()
-  button('sample').onclick = () => {
-    support.close()
-    void sample()
-  }
-  button('save').onclick = download
+  for (const id of ['sample', 'status-sample'])
+    button(id).onclick = () => {
+      support.close()
+      void sample()
+    }
+  button('save').onclick = () => void download()
   button('save-frame').onclick = saveFrame
-  button('copy-command').onclick = () => void copy('copy-command', byId('command').textContent ?? '')
-  button('copy-equivalent').onclick = () => void copy('copy-equivalent', byId('equivalent').textContent ?? '')
   button('copy').onclick = () => void copy('copy', JSON.stringify(report(), null, 2))
   document.addEventListener('keydown', (e) => {
     if (
@@ -1095,29 +1473,31 @@ function start() {
       e.metaKey ||
       e.ctrlKey ||
       support.open ||
-      e.target instanceof HTMLInputElement ||
+      (e.target instanceof HTMLInputElement && e.target.type !== 'range') ||
       e.target instanceof HTMLSelectElement
     )
       return
-    const video = opened && opened.format !== 'KUMO'
+    const clip = currentKind() === 'clip'
+    const range = e.target instanceof HTMLInputElement
     switch (e.key.toLowerCase()) {
       case 'f':
-        if (!video) scene.fit()
+        if (!clip) scene?.home(false)
         break
       case 't':
-        if (!video) scene.fit(!pressed('top'))
+        if (!clip) scene?.home(false, !pressed('top'))
         break
       case 'm':
         measure()
         break
       case 'arrowleft':
-        if (video) step1(-1)
+        if (clip && !range) step1(-1)
         break
       case 'arrowright':
-        if (video) step1(1)
+        if (clip && !range) step1(1)
         break
       case 'escape':
         if (pressed('measure')) measure()
+        else if (answers.selected !== null) void answers.select(null)
         break
       case '?':
         support.showModal()
@@ -1127,11 +1507,7 @@ function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stop()
   })
-  void sample().catch(() => hint('Could not load the sample. Open a .kumo recording or a video.'))
+  if (hasRoom()) void begin('', openPage)
+  else void sample()
 }
-try {
-  start()
-} catch (e) {
-  hint('WebGL 2 is required to view this scan.')
-  console.error(e)
-}
+start()

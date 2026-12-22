@@ -11,6 +11,7 @@ const manifest = [
   'docs/recording.md',
   'docs/field.md',
   'docs/ask.md',
+  'docs/view.md',
   'kumo',
   'dist/cli.mjs',
   'dist/kumo-frame',

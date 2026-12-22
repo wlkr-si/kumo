@@ -1,7 +1,7 @@
 import { metadata, type Scan } from './capture.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
-import { type Along, axes, measureSize, type PickAt } from './size.ts'
+import { type Along, axes, measureSize, type PickAt, samePick } from './size.ts'
 
 export type SizeRequest = { along: Along; a: PickAt[]; b: PickAt[]; fit?: number }
 export type SizeReference = SizeRequest & { kind: 'size'; recordingId: string }
@@ -39,6 +39,29 @@ export function readSizeReference(value: unknown): SizeReference {
   return { kind: 'size', recordingId, along: along as Along, a, b, ...(fit === undefined ? {} : { fit }) }
 }
 
+const samePicks = (a: PickAt[], b: PickAt[]) =>
+  a.length === b.length && a.every((pick, i) => samePick(pick, b[i]))
+
+export function sameSizeReference(a: SizeReference, b: SizeReference) {
+  return (
+    a.recordingId === b.recordingId &&
+    a.along === b.along &&
+    a.fit === b.fit &&
+    samePicks(a.a, b.a) &&
+    samePicks(a.b, b.b)
+  )
+}
+
+export function requireRecording(reference: SizeReference, recordingId: string) {
+  if (reference.recordingId !== recordingId)
+    throw new Refusal(
+      'wrong_recording',
+      'This answer belongs to another recording. Open its original scan.',
+      'request',
+      { expected: reference.recordingId, actual: recordingId },
+    )
+}
+
 export async function answerSize(opened: OpenedScan, scan: Scan, { a, b, along, fit }: SizeRequest) {
   const result = await measureSize(scan, { a, b, along, fit })
   const reference: SizeReference = {
@@ -56,15 +79,6 @@ export type SizeAnswer = Awaited<ReturnType<typeof answerSize>>
 
 export async function reopenSize(opened: OpenedScan, scan: Scan, value: unknown): Promise<SizeAnswer> {
   const reference = readSizeReference(value)
-  if (reference.recordingId !== opened.recordingId)
-    throw new Refusal(
-      'wrong_recording',
-      'This answer belongs to another recording. Open its original scan.',
-      'request',
-      {
-        expected: reference.recordingId,
-        actual: opened.recordingId,
-      },
-    )
+  requireRecording(reference, opened.recordingId)
   return answerSize(opened, scan, reference)
 }

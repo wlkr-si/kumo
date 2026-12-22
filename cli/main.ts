@@ -37,6 +37,7 @@ import {
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
+import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
 import { resolveInput, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
@@ -79,6 +80,9 @@ const usage = [
   '          cover both surfaces, and range.plusMinus is left out because the range is lopsided.',
   '  ./kumo size SCAN --ref JSON_OR_FILE [--picture NEW.png]  Measure a saved answer again from its reference',
   '  ./kumo blend SCAN NEW_DIRECTORY [--class floor] [--crop BOX]',
+  '  ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html]  See the room in 3D in the browser',
+  '          Each answer is a reference or a whole size result, drawn where it was measured. The offline page',
+  '          is kept in ~/Library/Caches/Kumo and replaced each time. --page writes it and opens nothing.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
@@ -838,7 +842,14 @@ async function mcp(argv: string[]) {
   const { serve } = await import('../mcp/server.ts')
   serve()
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, rooms, sheet, size, mcp }
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
+  open: openRoom,
+  picture,
+  rooms,
+  sheet,
+  size,
+  mcp,
+}
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()
