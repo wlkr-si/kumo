@@ -2,9 +2,9 @@
 
 Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
 
-**Current goal** — Scan a room once, ask how big something is, whether something fits or where something was last seen, and get an answer with the picture behind it.
+**Current goal** — Connect recordings of the same place, so an old sighting stays tied to the view it came from.
 
-Start with [#8, the picture behind every answer](https://github.com/wlkr-si/kumo/issues/8), then [#10, the questions](https://github.com/wlkr-si/kumo/issues/10) and [#9, a short tape check](https://github.com/wlkr-si/kumo/issues/9). Keep the owner's part to one ordinary scan and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+To answer a question from a scan, follow [docs/ask.md](docs/ask.md). To build, start with [#12, linking recordings to a place](https://github.com/wlkr-si/kumo/issues/12). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
 
 ## Pick up a task
 
@@ -24,7 +24,7 @@ Start with [#8, the picture behind every answer](https://github.com/wlkr-si/kumo
 | Area | Start here |
 | --- | --- |
 | iPhone capture | `ios/Kumo/Scanner.swift`, `ios/Kumo/Sensors.swift`, `shared/Recording.swift` |
-| Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, [KUMO/1](docs/recording.md) |
+| Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, `core/size.ts`, `core/picture.ts`, [KUMO/1](docs/recording.md) |
 | Clients | `cli/main.ts`, `cli/sheet.ts`, `web/main.ts`, `web/worker.ts`, [ask guide](docs/ask.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 

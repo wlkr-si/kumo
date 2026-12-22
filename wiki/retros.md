@@ -35,3 +35,13 @@ One section per closed issue: where a human stepped in, what was slow, what went
   - The rule went into the run's briefs: one parser (the core) owns completeness, and tooling asks it.
   - Media briefs now require decoding through AVFoundation as well as ffmpeg.
 - **Still open:** pulls of multi-gigabyte recordings need a resumable copy or a cable, and long recordings need a reusable index (#36).
+
+## Milestone 03 (closed 2026-12-22, #40–#44)
+
+- **Human step-in:** none during the run. The owner filmed one ordinary scan and took four tape photos beforehand.
+- **Faster:** a small merged seam and a written contract let three pieces start together. `size` was ready before `picture` had finished review.
+- **Slow:** `size` needed three fix rounds, all about picks near an edge between two surfaces.
+- **Wrong:** the builder's own sweep looked good because its picks were jittered around true corners. A fresh agent picks with a habit, always inside the edge, and the range missed. One review was discarded because the reviewer had not built the two branches together.
+- **Fix:** `size` now carries the angle of the surface and shares picking error across views, and it flags end-on and two-surface picks itself, so an agent does not need to know the rule.
+- **Keep:** let a fresh agent use a new command on known sizes before trusting its numbers. It found what two code reviews and a sweep did not.
+- **Still open:** #45.
