@@ -37,6 +37,7 @@ import {
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
+import { picture } from './picture.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
@@ -52,6 +53,11 @@ const usage = [
   '  ./kumo points SCAN OUT.ply [filters]',
   '  ./kumo mesh SCAN OUT.glb|OUT.obj [--class wall] [--crop BOX]',
   '  ./kumo extract SCAN NEW_DIRECTORY [--frame N]',
+  '  ./kumo picture SCAN NEW.png [--frame N | --time S] [--a frame,x,y --b frame,x,y]',
+  '          [--box x0,y0,x1,y1] [--zoom x0,y0,x1,y1] [--grid]',
+  '  ./kumo picture SCAN NEW.png --ref JSON_OR_FILE',
+  '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
+  '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo measure SCAN --a frame,x,y --b frame,x,y [--known metres]',
   '  ./kumo blend SCAN NEW_DIRECTORY [--class floor] [--crop BOX]',
   '  ./kumo viewer',
@@ -798,7 +804,7 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = {}
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()
