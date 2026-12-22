@@ -40,7 +40,6 @@ import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, sav
 import { picture } from './picture.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
-||||||| parent of c0eaca9 (Add kumo sheet and the question guide)
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
@@ -817,8 +816,6 @@ function fail(error: unknown) {
   process.exitCode = 1
 }
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, sheet, size }
-||||||| parent of c0eaca9 (Add kumo sheet and the question guide)
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()

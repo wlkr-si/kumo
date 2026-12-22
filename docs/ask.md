@@ -34,12 +34,12 @@ Then save a full picture with a coordinate grid, and zoom in to read exact edges
 
 ## 2. How big
 
-Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick a few pixels inside the object's edge, not on the background beside it. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
+Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick just inside the object's edge, not on the background beside it. A pick right on an edge can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
 
 ```sh
 ./kumo size "$scan" \
   --a 1,12,64 --b 1,86,56 \
-  --a 4,22,59 --b 4,93,56 \
+  --a 4,22,59 --b 4,93,57 \
   --along level --picture "$out/desk-size.png"
 ```
 
@@ -64,7 +64,7 @@ Pass the target opening or object size in metres with `--fit`:
 ```sh
 ./kumo size "$scan" \
   --a 1,12,64 --b 1,86,56 \
-  --a 4,22,59 --b 4,93,56 \
+  --a 4,22,59 --b 4,93,57 \
   --along level --fit 1.8 --picture "$out/desk-fit.png"
 ```
 
@@ -79,11 +79,11 @@ For a box checked in several directions (width, depth, height), measure each dir
 
 1. Start with a `sheet` over the whole recording.
 2. Check every sheet after a sighting too, because an object can leave view and come back into view later.
-3. Narrow `--from` and `--to` around the latest sighting, then step through the final frames individually with `picture --frame N` until the object leaves view.
+3. Narrow `--from` and `--to` around the latest sighting, then step through the final frames individually with `picture --frame N` until the object leaves view. In the office the monitor is still in the final frame, 17.
 4. Save a marked picture of the last frame that shows it, with `--box` around the object:
 
 ```sh
-./kumo picture "$scan" "$out/monitor-last.png" --frame 4 --box 32,24,77,46
+./kumo picture "$scan" "$out/monitor-last.png" --frame 17 --box 95,0,120,33
 ```
 
 Give the frame time (`time`) and the full `reference` from the JSON output. A sighting only says where the object was visible **then**, not where it is now.
