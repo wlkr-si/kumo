@@ -334,7 +334,7 @@ function describeEnd(end: End) {
   }
 }
 
-function samePick(a: PickAt, b: PickAt) {
+export function samePick(a: PickAt, b: PickAt) {
   return a.frame === b.frame && a.x === b.x && a.y === b.y
 }
 

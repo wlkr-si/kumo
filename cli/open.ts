@@ -6,7 +6,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { gzip } from 'node:zlib'
-import { reopenSize, type SizeAnswer } from '../core/answer.ts'
+import { reopenSize, sameSizeReference, type SizeAnswer } from '../core/answer.ts'
 import { metadata, photo } from '../core/capture.ts'
 import { surface } from '../core/geometry.ts'
 import { describeRecording, type OpenedScan, Refusal } from '../core/recording.ts'
@@ -56,8 +56,7 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
   const answers: SizeAnswer[] = []
   for (const reference of saved) {
     const answer = await reopenSize(opened, scan, reference)
-    const key = JSON.stringify(answer.reference)
-    if (!answers.some((other) => JSON.stringify(other.reference) === key)) answers.push(answer)
+    if (!answers.some((other) => sameSizeReference(other.reference, answer.reference))) answers.push(answer)
   }
   const cloud = scan.frames.length ? await roomCloud(scan) : null
   if (!cloud?.radii.length)

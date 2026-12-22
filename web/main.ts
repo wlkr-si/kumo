@@ -1,4 +1,4 @@
-import { reopenSize } from '../core/answer.ts'
+import { readSizeReference, reopenSize, requireRecording, type SizeReference } from '../core/answer.ts'
 import { asSource, classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
 import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
@@ -66,7 +66,6 @@ const building = owner()
 const photos = owner()
 const selecting = owner()
 const measuring = owner()
-const answering = owner()
 const exporting = owner()
 
 let scene: Scene | undefined
@@ -83,6 +82,7 @@ let mesh: Surface | undefined
 let allMesh: Surface | undefined
 let roomView: RoomView | undefined
 let cut: number | null = null
+let cutChosen = false
 let mode: 'points' | 'signal' | 'mesh' | 'image' = 'points'
 let cursor = 0
 let photoBytes: Uint8Array | undefined
@@ -99,10 +99,10 @@ let timer = 0
 let className = ''
 let count = 0
 let shown = { count: 0, bounds: [0, 0, 0, 0, 0, 0] as Box }
-let selectedMesh: Surface | undefined
 let selectionTask = 0
 let progressNow: number | null = null
-const jobs = new Map<string, Worker>()
+let loading: Promise<unknown> | null = null
+const jobs = new Map<string, () => void>()
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
 const answers = new Answers(
@@ -110,13 +110,14 @@ const answers = new Answers(
   byId('answer-list'),
   {
     scene: () => scene,
+    from: (frame) => pictureOf(frame)?.from ?? null,
     shot: async (frame) => {
-      const known = page?.pictures.find((p) => p.frame === frame)
-      if (known) return { blob: pagePicture(frame), meta: known }
+      const meta = pictureOf(frame)
+      if (!meta) throw new Error('This page does not hold the picture for that frame.')
       const s = scan
-      if (!s?.frames[frame]) throw new Error('This page does not hold the picture for that frame.')
+      if (!s) return { blob: pagePicture(frame), meta }
       const bytes = await photo(s, s.frames[frame])
-      return { blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), meta: roomPicture(s, frame) }
+      return { blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), meta }
     },
     changed: () => {
       hide('answers', answers.count === 0)
@@ -125,6 +126,9 @@ const answers = new Answers(
   },
 )
 
+function pictureOf(frame: number) {
+  return scan?.frames[frame] ? roomPicture(scan, frame) : page?.pictures.find((p) => p.frame === frame)
+}
 function currentKind() {
   if (page) return 'room'
   if (!opened) return 'none'
@@ -163,6 +167,7 @@ function snapshot() {
       ? {
           metres: cut === null ? null : cut - view.floor,
           cutY: cut,
+          chosen: cutChosen,
           floorY: view.floor,
           topY: view.top,
           ceiling: view.ceiling,
@@ -201,20 +206,31 @@ const needsScan = () =>
     'unavailable',
   )
 const nothingOpen = () => fault('no_recording', 'Open a recording first.')
+const notReady = () =>
+  fault('not_ready', 'A file is still opening. Try again when kumo.busy is false.', 'unavailable')
+const noRoom = () => {
+  if (changing) return notReady()
+  return opened ? fault('no_room', 'This recording has no room to show in 3D.', 'unavailable') : nothingOpen()
+}
+const replacedAnswer = () =>
+  fault('superseded', 'A newer selection or file replaced this one before it was ready.')
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 const api = {
   select: (time: unknown) =>
-    guarded(async () =>
-      typeof time === 'number' || typeof time === 'string'
-        ? choose(time)
-        : fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.'),
-    ),
-  measure: (request: unknown) => guarded(() => measureRequest(request)),
+    guarded(async () => {
+      if (typeof time !== 'number' && typeof time !== 'string')
+        return fault('invalid_argument', 'Give the time as a number of seconds or a decimal string.')
+      if (reading) return notReady()
+      stop()
+      return choose(time)
+    }),
+  measure: (request: unknown) => guarded(async () => (reading ? notReady() : measureRequest(request))),
   pixels: (at: unknown) => guarded(async () => readPixels(at)),
   open: (blob: unknown, name: unknown = 'recording') =>
     guarded(async () => {
       if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
+      if (isAnswerFile(String(name))) return openAnswer(answerIn(blob))
       return (await load(blob, String(name))) ? snapshot() : supersededOpen(String(name))
     }),
   openSample: () =>
@@ -223,9 +239,19 @@ const api = {
         return fault('no_sample', 'This page does not hold the synthetic office.', 'unavailable')
       return (await sample()) ? snapshot() : supersededOpen('office.kumo')
     }),
-  answer: (reference: unknown) => guarded(() => openAnswer(reference)),
+  answer: (given: unknown) =>
+    guarded(async () => {
+      let reference: SizeReference
+      try {
+        reference = readSizeReference(given)
+      } catch (e) {
+        return refuseAnswer(e)
+      }
+      return openAnswer(reference)
+    }),
   selectAnswer: (id: unknown, options: unknown) =>
     guarded(async () => {
+      if (reading) return notReady()
       const { pick, focus, zoom } = (options ?? {}) as Record<string, unknown>
       if (id !== null && !answers.snapshot().answers.some((a) => a.id === id))
         return fault('answer_not_found', 'There is no answer with that id. Read kumo.answers.')
@@ -239,15 +265,18 @@ const api = {
         )
       )
         return fault('pick_not_found', 'This answer has no such pick. Count from 0 in its picks.')
-      if (!(await answers.select(id as number | null, { pick: pick as number | undefined })))
-        return fault('superseded', 'A newer answer or file replaced this one before its picture was ready.')
-      if (focus) answers.look(undefined, answers.from(), false)
-      if (typeof zoom === 'boolean') answers.zoom(zoom)
-      return snapshot()
+      const claim = answers.claim()
+      const done = await answers.select(id as number | null, {
+        pick: pick as number | undefined,
+        look: focus ? 'jump' : undefined,
+        zoom: typeof zoom === 'boolean' ? zoom : undefined,
+        claim,
+      })
+      return done && claim() ? snapshot() : replacedAnswer()
     }),
   setCamera: (next: unknown) =>
     guarded(async () => {
-      if (!scene || !roomView) return sceneError ? { error: sceneError } : nothingOpen()
+      if (!scene || !roomView || changing) return sceneError ? { error: sceneError } : noRoom()
       if (next === 'room' || next === 'top') {
         scene.home(false, next === 'top')
         return snapshot()
@@ -273,10 +302,11 @@ const api = {
     }),
   setHeight: (metres: unknown) =>
     guarded(async () => {
-      if (!roomView) return nothingOpen()
+      if (!roomView || changing) return noRoom()
       if (metres !== null && metres !== 'auto' && !(finite(metres) && metres > 0))
         return fault('invalid_argument', "Give metres above the floor, 'auto', or null for the full height.")
-      setCut(metres === 'auto' ? roomView.cut : metres === null ? null : roomView.floor + (metres as number))
+      if (metres === 'auto') setCut(roomView.cut, false)
+      else setCut(metres === null ? null : roomView.floor + (metres as number))
       return snapshot()
     }),
 }
@@ -321,7 +351,6 @@ function imageAvailable() {
 let reading = false
 let constructing = false
 function refresh() {
-  window.clearTimeout(selectionTask)
   changing = reading || constructing
   const busy = changing
   const clip = currentKind() === 'clip'
@@ -581,6 +610,7 @@ function renderSelection() {
 }
 
 const limit = () => cut ?? Infinity
+const exportLimit = () => (cutChosen ? limit() : Infinity)
 function renderCut() {
   const view = roomView
   if (!view) return
@@ -594,20 +624,21 @@ function renderCut() {
   set('height', label)
   el.setAttribute('aria-valuetext', cut === null ? 'Full height' : `${label} above the floor`)
   progress('cut')
-  const below = cut === null ? '' : ` below ${label}`
+  const below = exportLimit() === Infinity ? '' : ` below ${label}`
   set('export', `Export ${mode === 'mesh' ? 'mesh' : 'points'}${below} · ${mode === 'mesh' ? 'GLB' : 'PLY'}`)
 }
-function setCut(y: number | null) {
+function setCut(y: number | null, chosen = true) {
   const view = roomView
   if (!view) return
   cut = y === null || y >= view.top - 0.005 ? null : Math.max(view.floor + 0.05, y)
+  cutChosen = chosen && cut !== null
   display(true)
 }
 
 function selection() {
   if (mode === 'mesh' && mesh) {
-    selectedMesh = cutMesh(mesh, limit())
-    shown = { count: selectedMesh.categories.length, bounds: selectedMesh.bounds }
+    const seen = cutMesh(mesh, limit())
+    shown = { count: seen.categories.length, bounds: seen.bounds }
   } else if (points) shown = pointSelection(points, count, limit())
   set('total', cnt(shown.count))
   set(
@@ -618,8 +649,6 @@ function selection() {
           .join(' × ')
       : '—',
   )
-  button('save').disabled = changing || !shown.count
-  button('copy').disabled = changing
 }
 
 function display(adjusting = false) {
@@ -632,7 +661,6 @@ function display(adjusting = false) {
   scene?.show(count, limit())
   if (page) return
   window.clearTimeout(selectionTask)
-  selectedMesh = undefined
   if (adjusting) selectionTask = window.setTimeout(selection, 120)
   else selection()
 }
@@ -675,14 +703,18 @@ function play() {
 }
 
 function runJob(kind: string, job: Job, onProgress: (fraction: number) => void = () => {}) {
-  jobs.get(kind)?.terminate()
-  const worker = new Worker(workerUrl)
-  jobs.set(kind, worker)
+  jobs.get(kind)?.()
   return new Promise<Done>((resolve, reject) => {
+    const worker = new Worker(workerUrl)
     const settle = () => {
       worker.terminate()
-      if (jobs.get(kind) === worker) jobs.delete(kind)
+      if (jobs.get(kind) === cancel) jobs.delete(kind)
     }
+    const cancel = () => {
+      settle()
+      reject(new Error('A newer request replaced this one.'))
+    }
+    jobs.set(kind, cancel)
     worker.onmessage = ({ data }) => {
       if (data.progress !== undefined) {
         onProgress(data.progress)
@@ -700,8 +732,7 @@ function runJob(kind: string, job: Job, onProgress: (fraction: number) => void =
   })
 }
 function endJobs() {
-  for (const worker of jobs.values()) worker.terminate()
-  jobs.clear()
+  for (const cancel of [...jobs.values()]) cancel()
 }
 
 function draw() {
@@ -749,6 +780,7 @@ async function setClass(name: string) {
 function show(view: RoomView, from: XYZ | null = null) {
   roomView = view
   cut = view.cut
+  cutChosen = false
   let azimuth = view.azimuth
   if (from) {
     const [x, z] = [(view.box[0] + view.box[3]) / 2, (view.box[2] + view.box[5]) / 2]
@@ -817,8 +849,10 @@ function warn(text: string) {
 
 function forget() {
   stop()
-  for (const each of [building, photos, selecting, measuring, answering, exporting]) each.drop()
+  for (const each of [building, photos, selecting, measuring, exporting]) each.drop()
   endJobs()
+  window.clearTimeout(selectionTask)
+  delete button('save').dataset.working
   constructing = false
   setPressed('measure', false)
   scene?.measure(false)
@@ -842,6 +876,7 @@ function forget() {
   scan = undefined
   roomView = undefined
   cut = null
+  cutChosen = false
   className = ''
   hide('warning', true)
   set('warning', '')
@@ -874,23 +909,41 @@ function title(name: string, source: string, device: boolean) {
   byId('source').classList.toggle('device', device)
 }
 
-async function load(blob: Blob, name: string, current = opening.take()): Promise<boolean> {
-  if (!current()) return false
-  if (/\.json$/i.test(name)) {
-    const text = await blob.text()
-    if (!current()) return false
-    try {
-      await openAnswer(JSON.parse(text))
-    } catch (e) {
-      hint(e instanceof RecordingError ? e.issue.message : 'This is not a size answer.')
-    }
-    return true
+function track<T>(run: Promise<T>) {
+  loading = run
+  void run.finally(() => {
+    if (loading === run) loading = null
+  })
+  return run
+}
+async function settled() {
+  while (loading) await loading
+}
+
+const isAnswerFile = (name: string) => /\.json$/i.test(name)
+async function answerIn(blob: Blob) {
+  let value: unknown
+  try {
+    value = JSON.parse(await blob.text())
+  } catch {
+    throw new Refusal('invalid_reference', 'This is not a size answer.', 'request')
   }
+  return readSizeReference(value)
+}
+function openFile(f: File) {
+  if (isAnswerFile(f.name)) void openAnswer(answerIn(f))
+  else void load(f, f.name)
+}
+
+const load = (from: Blob | Promise<Blob>, name: string) => track(read(from, name, opening.take()))
+async function read(from: Blob | Promise<Blob>, name: string, current: () => boolean): Promise<boolean> {
   stop()
   reading = true
   refresh()
   hint(readingNotice)
   try {
+    const blob = await from
+    if (!current()) return false
     const source = asSource(blob)
     const incoming = await openRecording(source, { video: true })
     if (!current()) return false
@@ -905,7 +958,7 @@ async function load(blob: Blob, name: string, current = opening.take()): Promise
     reading = false
     if (incoming.format === 'KUMO') await openScan(incoming, blob, name, source)
     else await openVideo(incoming, name)
-    return current()
+    return opened === incoming
   } catch (e) {
     if (!current()) return false
     loadError = issueOf(e, 'read_failed', 'Could not read recording.')
@@ -984,6 +1037,9 @@ async function openVideo(o: OpenedVideo, name: string) {
 
 async function openPage() {
   const current = opening.take()
+  const claim = answers.claim()
+  reading = true
+  refresh()
   card({ state: 'loading', title: 'Opening the room' })
   try {
     const incoming = readPage()
@@ -994,6 +1050,7 @@ async function openPage() {
     loadError = null
     points = { ...cloudPoints, count: cloudPoints.radii.length }
     mode = 'points'
+    reading = false
     view(false)
     for (const answer of incoming.answers) answers.add(answer)
     const first = incoming.answers[0]?.picks[0].a.frame
@@ -1001,53 +1058,62 @@ async function openPage() {
     draw()
     card(null)
     noScene()
-    if (answers.count) await answers.select(1)
+    if (answers.count) await answers.select(1, { claim })
   } catch (e) {
     if (!current()) return
     loadError = issueOf(e, 'page_damaged', 'This page is damaged.')
     card({ state: 'failed', title: 'This room did not open', detail: loadError.message })
+  } finally {
+    if (current()) {
+      reading = false
+      refresh()
+    }
   }
-  refresh()
 }
 
-async function sample() {
-  const current = opening.take()
-  return load(await unzipped('fixture'), 'Reference office.kumo', current)
-}
+const sample = () => load(unzipped('fixture'), 'Reference office.kumo')
 
-async function openAnswer(reference: unknown) {
-  if (page) {
-    const saved = JSON.stringify((reference as { reference?: unknown })?.reference ?? reference)
-    const known = answers.snapshot().answers.find((a) => JSON.stringify(a.reference) === saved)
-    if (!known) return refuseAnswer(needsScan())
-    await answers.select(known.id)
-    return snapshot()
+async function openAnswer(given: SizeReference | Promise<SizeReference>) {
+  const claim = answers.claim()
+  let still = scene?.hold()
+  const saved = Promise.resolve(given)
+  saved.catch(() => {})
+  if (loading) {
+    await settled()
+    still = scene?.hold()
   }
-  const o = opened
-  const s = scan
-  if (!o || (o.format === 'KUMO' && !s)) return refuseAnswer(nothingOpen())
-  if (o.format !== 'KUMO' || !s) {
-    const refusal = unavailableFor(o, 'measure')
-    return refuseAnswer({ error: refusal.issue, ...refusal.details })
-  }
-  const current = answering.take()
-  const superseded = () =>
-    fault('superseded', 'A newer answer or file replaced this one before it was measured.')
+  const place = page ?? opened
+  const replaced = () => (page ?? opened) !== place
   try {
-    const result = await reopenSize(o, s, reference)
-    if (!current()) return superseded()
-    hint('')
-    if (!(await answers.select(answers.add(result), { fly: true }))) return superseded()
-    return snapshot()
+    const reference = await saved
+    if (replaced()) return replacedAnswer()
+    const id = await answerId(reference, replaced)
+    if (id === null || !claim()) return replacedAnswer()
+    if (answerNotice && byId('notice').textContent === answerNotice) hint('')
+    const done = await answers.select(id, { look: still?.() ? 'fly' : undefined, claim })
+    return done && claim() ? snapshot() : replacedAnswer()
   } catch (e) {
-    if (!current()) return superseded()
-    const issue = issueOf(e, 'answer_failed', 'Could not open this answer.')
-    return refuseAnswer({ error: issue, ...(e instanceof Refusal ? e.details : {}) })
+    return replaced() || !claim() ? replacedAnswer() : refuseAnswer(e)
   }
 }
-function refuseAnswer(failure: Failure) {
-  hint(failure.error.message)
-  return failure
+async function answerId(reference: SizeReference, replaced: () => boolean) {
+  if (page) {
+    requireRecording(reference, page.description.recordingId)
+    const known = answers.find(reference)
+    if (known === undefined) throw new Refusal('recording_needed', needsScan().error.message, 'unavailable')
+    return known
+  }
+  if (!opened) throw new Refusal('no_recording', nothingOpen().error.message, 'request')
+  if (opened.format !== 'KUMO' || !scan) throw unavailableFor(opened, 'measure')
+  const result = await reopenSize(opened, scan, reference)
+  return replaced() ? null : answers.add(result)
+}
+let answerNotice = ''
+function refuseAnswer(e: unknown): Failure {
+  const issue = issueOf(e, 'answer_failed', 'Could not open this answer.')
+  answerNotice = issue.message
+  hint(answerNotice)
+  return { error: issue, ...(e instanceof Refusal ? e.details : {}) }
 }
 
 let refusalNotice = ''
@@ -1172,21 +1238,26 @@ async function download() {
   const o = opened
   if (!blob || o?.format !== 'KUMO' || changing) return
   const name = filename.replace(/\.kumo$/i, '')
-  const height = limit()
+  const height = exportLimit()
+  const nothing =
+    height === Infinity ? 'There is nothing to export.' : 'There is nothing below this height to export.'
   if (mode === 'mesh' && mesh) {
-    const cropped = selectedMesh ?? cutMesh(mesh, height)
-    offer(
-      new Blob([new Uint8Array(glb(cropped))], { type: 'application/octet-stream' }),
-      `${name}-${className || 'mesh'}.glb`,
-    )
+    const cropped = cutMesh(mesh, height)
+    if (!cropped.indices.length) hint(nothing)
+    else
+      offer(
+        new Blob([new Uint8Array(glb(cropped))], { type: 'application/octet-stream' }),
+        `${name}-${className || 'mesh'}.glb`,
+      )
     return
   }
   const current = exporting.take()
-  const frame = cursor
+  const confidence = cloud?.stats.minConfidence ?? 1
   const save = button('save')
   save.dataset.working = ''
   try {
-    const { cloud: exact } = await runJob('export', { kind: 'export', file: blob, index: o.index }, (n) => {
+    const job: Job = { kind: 'export', file: blob, index: o.index, confidence }
+    const { cloud: exact } = await runJob('export', job, (n) => {
       if (current()) set('export', `Preparing ${Math.round(100 * n)}%`)
     })
     if (!current() || !exact) return
@@ -1194,16 +1265,23 @@ async function download() {
       hint('Too many points for one file here. Use ./kumo points with a larger --voxel.')
       return
     }
-    const cropped = cutCloud(exact as Cloud, exact.reached[frame], height)
+    const cropped = cutCloud(exact as Cloud, exact.hits.length, height)
+    if (!cropped.hits.length) {
+      hint(nothing)
+      return
+    }
     offer(
       new Blob([new Uint8Array(ply(cropped))], { type: 'application/octet-stream' }),
       `${name}-points.ply`,
     )
+    if (!confidence) hint('Exported low confidence points. This scan has no better depth.')
   } catch (e) {
     if (current()) hint((e as Error).message)
   } finally {
-    delete save.dataset.working
-    renderCut()
+    if (current()) {
+      delete save.dataset.working
+      renderCut()
+    }
   }
 }
 function offer(blob: Blob, name: string) {
@@ -1290,7 +1368,10 @@ function startScene() {
   try {
     const stage = new Scene(byId('canvas'))
     scene = stage
-    stage.onMeasure = renderMeasured
+    stage.onMeasure = (ends, missed) => {
+      measuring.drop()
+      renderMeasured(ends, missed)
+    }
     stage.onFrame = () => overlay(stage)
     stage.onLost = (lost) => {
       sceneError = lost
@@ -1319,7 +1400,7 @@ function start() {
   for (const id of ['open', 'status-open']) button(id).onclick = () => slider('file').click()
   slider('file').onchange = () => {
     const f = slider('file').files?.[0]
-    if (f) void load(f, f.name)
+    if (f) openFile(f)
     slider('file').value = ''
   }
   document.addEventListener('dragover', (e) => {
@@ -1333,7 +1414,7 @@ function start() {
     e.preventDefault()
     byId('stage').classList.remove('drag')
     const f = e.dataTransfer?.files[0]
-    if (f) void load(f, f.name)
+    if (f) openFile(f)
   })
   for (const b of modeButtons) b.onclick = () => void setMode(b.dataset.mode as 'points' | 'signal' | 'mesh')
   slider('cut').oninput = () => {
@@ -1427,7 +1508,7 @@ function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stop()
   })
-  if (hasRoom()) void openPage()
+  if (hasRoom()) void track(openPage())
   else void sample().catch(idle)
 }
 start()

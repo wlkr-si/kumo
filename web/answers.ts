@@ -1,4 +1,4 @@
-import type { SizeAnswer } from '../core/answer.ts'
+import { type SizeAnswer, sameSizeReference } from '../core/answer.ts'
 import type { XYZ } from '../core/capture.ts'
 import { drawnPick, type RoomPicture } from '../core/view.ts'
 import { owner } from './owner.ts'
@@ -8,7 +8,6 @@ import type { Scene, Screen } from './scene.ts'
 export type Shot = { blob: Blob; meta: RoomPicture }
 type Item = {
   id: number
-  key: string
   result: SizeAnswer
   pick: number
   lines: { a: XYZ; b: XYZ; role: 'span' | 'measured' | 'guide'; el: Element[] }[]
@@ -101,7 +100,7 @@ export class Answers {
   private items: Item[] = []
   private chosen: Item | null = null
   private evidence: Evidence | null = null
-  private loading = owner()
+  private selecting = owner()
   private close = false
   private next = 1
 
@@ -111,6 +110,7 @@ export class Answers {
     private hooks: {
       scene: () => Scene | undefined
       shot: (frame: number) => Promise<Shot>
+      from: (frame: number) => XYZ | null
       changed: () => void
     },
   ) {}
@@ -122,18 +122,24 @@ export class Answers {
     return this.chosen?.id ?? null
   }
 
+  claim() {
+    return this.selecting.take()
+  }
+
+  find(reference: SizeAnswer['reference']) {
+    return this.items.find((item) => sameSizeReference(item.result.reference, reference))?.id
+  }
+
   add(result: SizeAnswer) {
-    const key = JSON.stringify(result.reference)
-    const known = this.items.find((item) => item.key === key)
-    if (known) return known.id
-    const item = this.build(this.next++, key, result)
+    const known = this.find(result.reference)
+    if (known !== undefined) return known
+    const item = this.build(this.next++, result)
     this.items.push(item)
     this.render()
     return item.id
   }
 
   clear() {
-    this.loading.drop()
     this.items = []
     this.chosen = null
     this.next = 1
@@ -149,7 +155,7 @@ export class Answers {
     this.evidence = next
   }
 
-  private build(id: number, key: string, result: SizeAnswer): Item {
+  private build(id: number, result: SizeAnswer): Item {
     const group = shape('g')
     const tag = element('button', 'tag')
     tag.type = 'button'
@@ -159,7 +165,7 @@ export class Answers {
     if (result.fit) tag.append(element('span', 'tag-fit', verdictText(result)))
     if (result.confidence === 'low') tag.append(element('span', 'tag-low', 'Low confidence'))
     tag.onclick = () => {
-      void this.select(this.chosen?.id === id ? null : id, { fly: true })
+      void this.select(this.chosen?.id === id ? null : id, { look: 'fly' })
       this.list.querySelector('[data-selected]')?.scrollIntoView({ block: 'start' })
     }
     for (const el of [group, tag]) el.setAttribute('data-confidence', result.confidence)
@@ -167,7 +173,6 @@ export class Answers {
     this.stage.tags.append(tag)
     const item: Item = {
       id,
-      key,
       result,
       pick: 0,
       lines: [],
@@ -224,10 +229,18 @@ export class Answers {
     Object.assign(item, { pick, lines: drawn, rings, leader })
   }
 
-  async select(id: number | null, { pick, fly = false }: { pick?: number; fly?: boolean } = {}) {
+  async select(
+    id: number | null,
+    {
+      pick,
+      look,
+      zoom,
+      claim = this.claim(),
+    }: { pick?: number; look?: 'fly' | 'jump'; zoom?: boolean; claim?: () => boolean } = {},
+  ) {
+    if (!claim()) return false
     const item = this.items.find((entry) => entry.id === id) ?? null
-    const current = this.loading.take()
-    if (item !== this.chosen) this.close = false
+    this.close = zoom ?? (item === this.chosen && this.close)
     this.chosen = item
     if (!item) {
       this.keep(null)
@@ -235,17 +248,19 @@ export class Answers {
       return true
     }
     const wanted = pick ?? drawnPick(item.result)
-    this.trace(item, wanted)
-    this.keep({ status: 'loading', pick: wanted })
-    this.render()
     const { a, b } = item.result.picks[wanted]
+    const mine: Evidence = { status: 'loading', pick: wanted }
+    this.trace(item, wanted)
+    this.keep(mine)
+    this.render()
+    if (look)
+      this.hooks.scene()?.focus([a.world as XYZ, b.world as XYZ], this.hooks.from(a.frame), look === 'fly')
     const pictures: Loaded[] = []
     let failure = ''
     try {
       for (const frame of new Set([a.frame, b.frame])) {
         const { blob, meta } = await this.hooks.shot(frame)
-        if (!current()) break
-        if (fly && !pictures.length) this.look(item, meta.from)
+        if (this.evidence !== mine) break
         const shown = await loadPicture(blob, meta)
         const marks = [
           { ...a, name: 'A' },
@@ -256,29 +271,20 @@ export class Answers {
     } catch (e) {
       failure = e instanceof Error ? e.message : 'Could not read the picture.'
     }
-    if (failure || !current()) for (const { shown } of pictures) URL.revokeObjectURL(shown.url)
-    if (!current()) return false
+    const showing = this.evidence === mine
+    if (failure || !showing) for (const { shown } of pictures) URL.revokeObjectURL(shown.url)
+    if (!showing) return false
     this.keep(
       failure
         ? { status: 'error', pick: wanted, message: failure }
         : { status: 'ready', pick: wanted, pictures },
     )
     this.render()
-    return true
-  }
-
-  look(item = this.chosen, from: XYZ | null = null, animate = true) {
-    if (!item) return
-    const { a, b } = item.result.picks[item.pick]
-    this.hooks.scene()?.focus([a.world as XYZ, b.world as XYZ], from, animate)
+    return claim()
   }
 
   picks(id: number) {
     return this.items.find((entry) => entry.id === id)?.result.picks.length ?? 0
-  }
-
-  from() {
-    return this.evidence?.status === 'ready' ? this.evidence.pictures[0].shown.meta.from : null
   }
 
   snapshot() {
@@ -359,7 +365,7 @@ export class Answers {
     }
     if (result.confidence === 'low')
       head.append(element('span', 'low', `Low confidence: ${reasonText(result)}`))
-    head.onclick = () => void this.select(on ? null : id, { fly: true })
+    head.onclick = () => void this.select(on ? null : id, { look: 'fly' })
     card.append(head)
     if (on) card.append(this.figure(item))
     return card

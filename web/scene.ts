@@ -371,6 +371,10 @@ export class Scene {
     }
     requestAnimationFrame(step)
   }
+  hold() {
+    const flight = this.flight
+    return () => flight === this.flight
+  }
   segment(a: XYZ, b: XYZ): [Screen, Screen] | null {
     const ends = [a, b].map((p) => new T.Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse))
     const near = -this.camera.near * 1.01

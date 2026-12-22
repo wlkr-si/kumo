@@ -5,13 +5,13 @@ import { meshView, roomCloud, roomView } from '../core/view.ts'
 export type Job = { file: Blob; index: Omit<Scan, 'source'> } & (
   | { kind: 'room' }
   | { kind: 'mesh'; filter: string }
-  | { kind: 'export' }
+  | { kind: 'export'; confidence: number }
 )
 
 async function run(job: Job, progress: (n: number, total: number) => void) {
   const scan: Scan = { ...job.index, source: asSource(job.file) }
   if (job.kind === 'mesh') return { mesh: await surface(scan, job.filter) }
-  if (job.kind === 'export') return { cloud: await cloud(scan, { progress }) }
+  if (job.kind === 'export') return { cloud: await cloud(scan, { confidence: job.confidence, progress }) }
   const room = scan.frames.length ? await roomCloud(scan, { progress }) : null
   const mesh = scan.meshes.length ? await surface(scan) : null
   const view = room?.radii.length ? roomView(room, mesh) : mesh?.categories.length ? meshView(mesh) : null
