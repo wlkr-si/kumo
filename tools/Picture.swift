@@ -35,7 +35,7 @@ struct Panel: Decodable {
 
 struct Spec: Decodable {
   let input: String
-  let out: String
+  let out: String?
   let columns: Int
   let panelWidth: Int
   let panels: [Panel]
@@ -52,6 +52,7 @@ struct Output: Encodable {
   let width: Int
   let height: Int
   let panels: [PanelRect]
+  let jpeg: Data?
 }
 
 struct ErrorOutput: Encodable {
@@ -133,11 +134,15 @@ func drawLabel(_ line: CTLine, in rect: CGRect, on context: CGContext) {
 
 func textLabel(_ string: String, at point: CGPoint, in bounds: CGRect, on context: CGContext) {
   let label = makeLabel(string)
-  guard label.width <= bounds.width, bounds.height >= 22 else { return }
-  let rect = CGRect(
-    x: max(bounds.minX, min(point.x, bounds.maxX - label.width)),
-    y: max(bounds.minY, min(point.y, bounds.maxY - 22)), width: label.width, height: 22)
-  drawLabel(label.line, in: rect, on: context)
+  let scale = min(1, bounds.width / label.width, bounds.height / 22)
+  let size = CGSize(width: label.width * scale, height: 22 * scale)
+  context.saveGState()
+  context.translateBy(
+    x: max(bounds.minX, min(point.x, bounds.maxX - size.width)),
+    y: max(bounds.minY, min(point.y, bounds.maxY - size.height)))
+  context.scaleBy(x: scale, y: scale)
+  drawLabel(label.line, in: CGRect(x: 0, y: 0, width: label.width, height: 22), on: context)
+  context.restoreGState()
 }
 
 func stroke(_ path: CGPath, on context: CGContext, color: CGColor, width: CGFloat) {
@@ -286,7 +291,7 @@ func writeExclusive(_ data: Data, to path: String) throws {
 
 func render(_ spec: Spec) throws -> Output {
   var existing = stat()
-  if lstat(spec.out, &existing) == 0 {
+  if let out = spec.out, lstat(out, &existing) == 0 {
     throw PictureFailure("Output already exists. Choose a new path.", code: "output_exists")
   }
   guard
@@ -321,17 +326,38 @@ func render(_ spec: Spec) throws -> Output {
   context.translateBy(x: 0, y: CGFloat(height))
   context.scaleBy(x: 1, y: -1)
   for (tile, rect) in zip(tiles, rects) { draw(tile, at: rect, on: context) }
+  guard let image = context.makeImage() else {
+    throw PictureFailure("Could not render the picture")
+  }
+  if spec.out == nil {
+    for quality in [0.88, 0.7, 0.5, 0.32, 0.18, 0.08] {
+      let data = NSMutableData()
+      guard
+        let encoder = CGImageDestinationCreateWithData(
+          data, UTType.jpeg.identifier as CFString, 1, nil)
+      else { throw PictureFailure("Could not create the JPEG encoder") }
+      let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+      CGImageDestinationAddImage(encoder, image, options)
+      guard CGImageDestinationFinalize(encoder) else {
+        throw PictureFailure("Could not encode the JPEG")
+      }
+      if data.length <= 650_000 {
+        return Output(width: width, height: height, panels: rects, jpeg: data as Data)
+      }
+    }
+    throw PictureFailure("Picture too large. Zoom in or request fewer panels.")
+  }
   let png = NSMutableData()
   guard
-    let image = context.makeImage(),
+    let out = spec.out,
     let encoder = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
   else { throw PictureFailure("Could not create the PNG encoder") }
   CGImageDestinationAddImage(encoder, image, nil)
   guard CGImageDestinationFinalize(encoder) else {
     throw PictureFailure("Could not encode the PNG")
   }
-  try writeExclusive(png as Data, to: spec.out)
-  return Output(width: width, height: height, panels: rects)
+  try writeExclusive(png as Data, to: out)
+  return Output(width: width, height: height, panels: rects, jpeg: nil)
 }
 
 do {

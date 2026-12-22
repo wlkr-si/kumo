@@ -5,9 +5,10 @@ import { Refusal, span as recordingSpan } from './select.ts'
 import { type Pixel, uprightSize, uprightTurn } from './upright.ts'
 
 export type SheetOptions = {
-  from?: string
-  to?: string
+  from?: string | number
+  to?: string | number
   count?: string
+  page?: string
 }
 
 const defaultCount = 40
@@ -19,11 +20,10 @@ function invalid(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
 
-function parseSeconds(text: string, flag: string): number {
-  const trimmed = text.trim()
-  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))
+function parseSeconds(text: string | number, flag: string): number {
+  const value = Number(text)
+  if (value < 0 || (typeof text === 'string' && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text.trim())))
     invalid(`Give ${flag} as non-negative decimal seconds, not "${text}".`)
-  const value = Number(trimmed)
   if (!Number.isFinite(value)) invalid(`Give ${flag} as a finite number of seconds, not "${text}".`)
   return value
 }
@@ -122,7 +122,12 @@ export function planSheet(opened: OpenedScan, options: SheetOptions) {
       'No frames in this span have stored images. Choose another span.',
       'unavailable',
     )
-  const chosen = pickFrames(candidates, count)
+  const pages = Math.ceil(candidates.length / count)
+  const page = options.page === undefined ? undefined : Number(options.page)
+  if (page !== undefined && (!/^\d+$/.test(options.page?.trim() ?? '') || page < 1 || page > pages))
+    invalid(`Choose --page from 1 to ${pages} for this span and count.`)
+  const chosen =
+    page === undefined ? pickFrames(candidates, count) : candidates.slice((page - 1) * count, page * count)
   const panels: PicturePanel[] = []
   const sizes: Pixel[] = []
   const frames = chosen.map(({ index, frame }) => {
@@ -153,6 +158,8 @@ export function planSheet(opened: OpenedScan, options: SheetOptions) {
       panelWidth,
       totalInSpan: inSpan.length,
       missingImages: inSpan.length - candidates.length,
+      pages,
+      page: page ?? null,
       notShown: candidates.length - chosen.length,
       largestStepSeconds: largestStepSeconds === null ? null : round(largestStepSeconds),
       frames,

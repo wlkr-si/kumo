@@ -1,6 +1,6 @@
 # Answer questions from one scan
 
-Start with a KUMO/1 scan and a plain question. Every command returns JSON and refuses to overwrite an existing output file. All pictures are upright, with `x,y` counted in whole pixels from the top left of the full-resolution image.
+[Connect an AI app](connect.md) or use the commands below. Start with a KUMO/1 scan and a plain question. Every command returns JSON and refuses to overwrite an existing output file. All pictures are upright, with `x,y` counted in whole pixels from the top left of the full-resolution image.
 
 Every command below runs on `dist/office.kumo` from the repo root after `npm run build`:
 
@@ -17,7 +17,14 @@ Make a contact sheet of the whole recording first so you do not open every frame
 ./kumo sheet "$scan" "$out/sheet.png"
 ```
 
-The JSON reports `span`, `frames` (`index`, `sampleId`, `time`), `notShown`, and `largestStepSeconds`. Up to 60 thumbnails fit on one sheet (default 40), with the first and last frame of the span always included. Narrow the span to inspect a moment more closely with larger thumbnails:
+The JSON reports `span`, `frames` (`index`, `sampleId`, `time`), `notShown`, and `largestStepSeconds`. Up to 60 thumbnails fit on one sheet (default 40), with the first and last stored frame of the span included in the overview. For consecutive frames, start with `--page 1` and continue through `pages` with the same count and span. Without a page, the sheet samples the whole span. On each page `notShown` counts the stored images elsewhere in the span. Check `missingImages` separately.
+
+```sh
+./kumo sheet "$scan" "$out/page1.png" --count 10 --page 1
+./kumo sheet "$scan" "$out/page2.png" --count 10 --page 2
+```
+
+Narrow the span to inspect a moment more closely with larger thumbnails:
 
 ```sh
 ./kumo sheet "$scan" "$out/desk-span.png" --from 0.6 --to 1.2
@@ -43,7 +50,7 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
   --along level --picture "$out/desk-size.png"
 ```
 
-- **More than one view.** A single frame gives `confidence: "low"` with reason `"single view"`, and neighbouring frames may not separate views enough. Check `otherViews` in the JSON result for frames from different positions that also see both ends, zoom in on them with `picture --grid --zoom`, and add another `--a`/`--b` pair until `views` is 2 or more.
+- **More than one view.** A single frame gives `confidence: "low"` with reason `"single view"`, and neighbouring frames may not separate views enough. In `otherViews`, `shows` says which ends have matching depth. Prefer `addsView: true` for a pair that would increase `views`. Check the projected points with `picture --grid --zoom` and add a pair until `views` is at least 2.
 - **Which axis (`--along`).** Default `line` is the straight-line distance between the two points. Use `--along up` for a vertical height and `--along level` for a horizontal span (such as a width across a desk or doorway even if the two points sit at slightly different heights).
 - **Height to the floor.** Pick a visible floor point in front of the object (not straight underneath it where it is hidden). Use `--along up` so horizontal offset does not inflate the height, and repeat from a second frame (two view or floor picks) so `views` is 2 or more:
 
@@ -56,8 +63,8 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
 
 - **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
 - **Hidden ends.** Kumo cannot tell that something in front covers an end. Look for a view that shows it. If none does, say the end is hidden and what you marked instead, and do not call the answer good.
-- **Wrong surface.** A mark can land on something behind the object without a warning. Compare `depthMetres` for both ends and the length of each pair in `picks`. A pair far from the others usually has a mark on something else. For something level, `up` in each pair should be close to zero.
-- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. It has a panel for every pick.
+- **Wrong surface.** A mark can land on something behind the object without a warning. Compare `depthMetres` for both ends and the length of each pair in `picks`. A pair far from the others usually has a mark on something else. For `level`, a height difference over 8 cm triggers a warning. Smaller differences can still matter. An `edgeReason` explains when nearby pixels have different depths. Check the mark even if the closer surface has good support.
+- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. The image includes a close-up of every marked end.
 
 ## 3. Will it fit
 
@@ -80,7 +87,7 @@ For a box checked in several directions (width, depth, height), measure each dir
 ## 4. Where was it last seen
 
 1. Start with a `sheet` over the whole recording.
-2. Take the latest sighting and make narrower sheets of everything after it until `notShown` is 0 in each. An object can leave view and come back for only a frame or two.
+2. If the overview skipped frames, work backwards from the final page through every frame after the latest apparent sighting. An object can leave view and come back for only a frame or two.
 3. Open the last few frames that may show it with `picture --frame N`, zooming in, to settle which is the last. In the office the monitor is still in the final frame, 17.
 4. Save a marked picture of the last frame that shows it, with `--box` around the object:
 
@@ -91,7 +98,7 @@ For a box checked in several directions (width, depth, height), measure each dir
 Give the frame time (`time`) and the full `reference` from the JSON output. A sighting only says where the object was visible **then**, not where it is now.
 
 Before saying an object was **not seen in this recording**:
-- Cover the whole recording with narrower sheets until `notShown` is 0 in each, and zoom into any lookalike with `picture --zoom`. A sheet holds up to 60 frames, about 12 seconds of an ordinary scan.
+- Cover all pages of the whole recording, and zoom into any lookalike with `picture --zoom`. A sheet holds up to 60 frames, about 12 seconds of an ordinary scan.
 - State what you looked over: how many frames, and any you did not see. Small objects can be hard to make out in a thumbnail, so say if that applies.
 - Do not guess where it might be or claim it is absent from spans you did not inspect.
 

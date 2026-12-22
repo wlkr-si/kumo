@@ -1,0 +1,201 @@
+import { fileURLToPath } from 'node:url'
+import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
+import { serveStdio } from '@modelcontextprotocol/server/stdio'
+import { z } from 'zod'
+import { renderPicture } from '../cli/picture.ts'
+import { findRoom, listRooms } from '../cli/rooms.ts'
+import { renderSheet } from '../cli/sheet.ts'
+import { renderSize } from '../cli/size.ts'
+import { RecordingError, Refusal } from '../core/recording.ts'
+import { axes } from '../core/size.ts'
+
+const instructions = [
+  'List rooms, then look over the room before looking closer. Read the grid in full-resolution upright pixels from the top left, even when zoomed.',
+  'Measure just inside visible edges from two different viewpoints. Check each marked crop. If an end is hidden, find another view or say what is hidden. Never guess.',
+  'Use up for heights to a visible floor point. Report the range and low-confidence reasons. Use fit.answer and the clearance range. too_close means undecided, never probably fits. Check with tape.',
+  'For last seen, check every later stored frame, zoom into likely matches and box the last sighting. Cite frame, time and region. Never claim absence from unseen frames or infer a current location.',
+].join(' ')
+const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+const room = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^[^/\\]+$/, 'Choose a room name or ID from list_rooms, not a path.')
+  .describe('Room name or ID from list_rooms, never a path.')
+const box = z
+  .array(z.int())
+  .length(4)
+  .describe('Inclusive [left, top, right, bottom] in upright original pixels.')
+const picks = z
+  .array(z.strictObject({ frame: z.int(), x: z.int(), y: z.int() }))
+  .min(1)
+  .max(6)
+const along = z.enum(axes)
+const fit = z.number().positive().describe('Length to fit, in metres.')
+const measurement = { a: picks, b: picks, along, fit: fit.optional() }
+
+function reply(data: Record<string, unknown>, jpeg?: string, summary = data): CallToolResult {
+  const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify(summary) }]
+  if (jpeg) content.push({ type: 'image', mimeType: 'image/jpeg', data: jpeg })
+  return { content, structuredContent: data }
+}
+
+async function attempt(operation: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (error instanceof Refusal && error.issue.code === 'room_not_found') {
+      const issue = { ...error.issue, message: 'No room matches. Choose a name or ID from list_rooms.' }
+      return { ...reply({ error: issue, rooms: error.details.rooms }), isError: true }
+    }
+    const issue =
+      error instanceof RecordingError
+        ? error.issue
+        : {
+            code: 'room_unavailable',
+            message: 'Cannot read this room. List rooms again and choose a readable scan.',
+          }
+    return { ...reply({ error: issue, ...(error instanceof Refusal ? error.details : {}) }), isError: true }
+  }
+}
+
+const script = fileURLToPath(new URL('../kumo', import.meta.url))
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+async function measure(key: string, request: Parameters<typeof renderSize>[1]) {
+  const { path } = await findRoom(key)
+  const { picture, ...answer } = await renderSize(path, request)
+  const { jpeg, ...details } = picture ?? {}
+  const open = `${quote(script)} open ${answer.recordingId} --answer ${quote(JSON.stringify(answer.reference))}`
+  const { metres, inches, range, confidence, reasons, views, fit, picks, otherViews, reference } = answer
+  return reply({ ...answer, picture: details, open }, jpeg, {
+    ...(fit?.answer === 'too_close'
+      ? {
+          guidance:
+            'Too close to call. The range spans both outcomes. Recheck the marks from nearer, face-on views or use a tape.',
+        }
+      : {}),
+    metres,
+    inches,
+    range,
+    confidence,
+    reasons,
+    views,
+    fit,
+    reference,
+    open,
+    picks: picks.map(({ a, b, line, level, up }) => ({
+      line,
+      level,
+      up,
+      depthMetres: [a.depthMetres, b.depthMetres],
+    })),
+    otherViews,
+  })
+}
+
+function createServer() {
+  const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
+  server.registerTool(
+    'list_rooms',
+    {
+      description: 'List local room recordings by name, ID and date. Use an ID when names repeat.',
+      annotations,
+      inputSchema: z.strictObject({}),
+    },
+    () =>
+      attempt(async () => {
+        const { rooms, folders, skipped, note } = await listRooms()
+        return reply({
+          rooms: rooms.map(({ path, ...room }) => room),
+          unavailableFolders: folders.filter((f) => f.status !== 'ready').length,
+          skipped: skipped.length,
+          note,
+        })
+      }),
+  )
+  server.registerTool(
+    'look_over',
+    {
+      description:
+        'Start here for a labelled contact sheet across the room. Omit page for an overview. Use pages 1 through pages with the same count (default 40, max 60) to check every stored frame in order. For last seen work backwards, then confirm and box the latest match with look_closer.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        page: z.int().optional(),
+        count: z.int().optional(),
+        from: z.number().optional(),
+        to: z.number().optional(),
+      }),
+    },
+    ({ room, page, count, from, to }) =>
+      attempt(async () => {
+        const { path } = await findRoom(room)
+        const { jpeg, ...sheet } = await renderSheet(path, {
+          page: page?.toString(),
+          count: count?.toString(),
+          from,
+          to,
+        })
+        const { frames, ...summary } = sheet
+        return reply(sheet, jpeg, { ...summary, frameNumbers: frames.map((f) => f.index) })
+      }),
+  )
+  server.registerTool(
+    'look_closer',
+    {
+      description:
+        'See one frame. Use grid and zoom to locate edges. Read labels in original upright pixels, never displayed pixels. Use box to mark a sighting and return a reference.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        frame: z.int(),
+        grid: z.boolean().optional(),
+        zoom: box.optional(),
+        box: box.optional(),
+      }),
+    },
+    ({ room, frame, grid, zoom, box }) =>
+      attempt(async () => {
+        const { path } = await findRoom(room)
+        const { jpeg, ...picture } = await renderPicture(path, {
+          frame: String(frame),
+          grid,
+          zoom: zoom?.join(','),
+          box: box?.join(','),
+        })
+        return reply(picture, jpeg)
+      }),
+  )
+  server.registerTool(
+    'measure',
+    {
+      description:
+        'Measure between corresponding a and b picks in upright grid pixels, just inside each edge. Prefer two near, face-on views of the same ends. Zoom with grid first. Use level for width, up for height, line for direct length. Pass fit in metres to check clearance. If picks disagree, inspect crops and retry from a clearer view. Report fit.answer and clearance range, never infer fit from the midpoint. Use otherViews with addsView to find a second angle. Give the range, low-confidence reasons and any hidden ends. A person can run the returned open command to see the answer in the room in 3D.',
+      annotations,
+      inputSchema: z.strictObject({ room, ...measurement, along: along.optional() }),
+    },
+    ({ room, a, b, along, fit }) => attempt(() => measure(room, { a, b, along: along ?? 'line', fit })),
+  )
+  server.registerTool(
+    'measure_again',
+    {
+      description:
+        'Repeat a measurement and see its marks on the original recording. Pass the exact reference returned by measure.',
+      annotations,
+      inputSchema: z.strictObject({
+        reference: z.strictObject({
+          kind: z.literal('size'),
+          recordingId: z.string().regex(/^kumo1-[0-9a-f]{64}$/),
+          ...measurement,
+        }),
+      }),
+    },
+    ({ reference }) => attempt(() => measure(reference.recordingId, { saved: reference })),
+  )
+  return server
+}
+
+export function serve() {
+  serveStdio(createServer)
+}

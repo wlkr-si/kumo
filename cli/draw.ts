@@ -4,7 +4,7 @@ import type { PictureSpec } from '../core/picture.ts'
 import { Refusal } from '../core/select.ts'
 
 type PanelRect = { x: number; y: number; width: number; height: number }
-type PictureOutput = { width: number; height: number; panels: PanelRect[] }
+type PictureOutput = { width: number; height: number; panels: PanelRect[]; jpeg?: string }
 
 export function drawPicture(spec: PictureSpec): Promise<PictureOutput> {
   const helper = fileURLToPath(new URL('./kumo-picture', import.meta.url))
