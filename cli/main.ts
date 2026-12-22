@@ -38,6 +38,7 @@ import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { picture } from './picture.ts'
+import { resolveInput } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -70,6 +71,7 @@ const usage = [
   '          picks and views; each end may use its own frame. --fit answers yes, no or too_close.',
   '          Pick at the edge but on the object. A pick over both surfaces (behindMetres) widens the range to',
   '          cover both surfaces, and range.plusMinus is left out because the range is lopsided.',
+  '  ./kumo size SCAN --ref JSON_OR_FILE [--picture NEW.png]  Measure a saved answer again from its reference',
   '  ./kumo blend SCAN NEW_DIRECTORY [--class floor] [--crop BOX]',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
@@ -351,7 +353,7 @@ async function run() {
     )
   }
   const { values, positionals } = parsed
-  const [action, input] = positionals
+  const [action, named] = positionals
   const out = positionals[action === 'companion' ? 3 : 2]
   if (!action || action === 'help') {
     console.log(usage)
@@ -372,7 +374,7 @@ async function run() {
   const check: (ok: unknown, message: string) => asserts ok = structured ? argument : requireValue
   check(
     Object.hasOwn(allowed, action) &&
-      input &&
+      named &&
       positionals.length ===
         (action === 'companion' ? 4 : ['points', 'mesh', 'extract', 'frame'].includes(action) ? 3 : 2),
     structured
@@ -406,6 +408,7 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
+  const input = await resolveInput(named)
   const folder = structured ? await requireInput(input) : await isFolder(input)
   const handles: FileHandle[] = []
   let file: FileHandle | null = null

@@ -1,22 +1,10 @@
-import { lstat, readFile } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { planPicture } from '../core/picture.ts'
 import { Refusal } from '../core/select.ts'
 import { drawPicture } from './draw.ts'
-import { fileRefusal, requireOutputFolder, withScan } from './files.ts'
-
-async function readReference(arg: string): Promise<unknown> {
-  try {
-    return JSON.parse(/^(?:\{|\[)/.test(arg.trimStart()) ? arg : await readFile(arg, 'utf8'))
-  } catch {
-    throw new Refusal(
-      'invalid_reference',
-      'Give JSON or a readable file containing a picture reference.',
-      'request',
-    )
-  }
-}
+import { fileRefusal, readReference, requireOutputFolder, withScan } from './files.ts'
 
 export async function picture(argv: string[]) {
   let args: ReturnType<typeof parsePicture>
@@ -41,7 +29,7 @@ export async function picture(argv: string[]) {
   })
   if (existing) throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(out)
-  const saved = ref === undefined ? undefined : await readReference(ref)
+  const saved = ref === undefined ? undefined : await readReference(ref, 'a picture reference')
   return withScan(input, async ({ path, opened }) => {
     const { panelWidth, panel, result } = planPicture(opened, options, saved)
     const { width, height } = await drawPicture({ input: path, out, columns: 1, panelWidth, panels: [panel] })

@@ -1,14 +1,15 @@
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { answerSize, reopenSize, type SizeAnswer } from '../core/answer.ts'
 import type { Scan } from '../core/capture.ts'
 import { type OpenedScan, Refusal, sampleReference } from '../core/recording.ts'
-import { type Along, axes, measureSize, type PickAt } from '../core/size.ts'
+import { type Along, axes, type PickAt } from '../core/size.ts'
 import { uprightTurn } from '../core/upright.ts'
 import { drawPicture } from './draw.ts'
-import { exists, requireOutputFolder, withScan } from './files.ts'
+import { exists, readReference, requireOutputFolder, withScan } from './files.ts'
 
 const help =
-  'Use ./kumo size SCAN --a frame,x,y --b frame,x,y [--along line|up|level] [--fit METRES] [--picture NEW.png].'
+  'Use ./kumo size SCAN --a frame,x,y --b frame,x,y [--along line|up|level] [--fit METRES] [--picture NEW.png], or --ref JSON_OR_FILE in place of the picks.'
 
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
@@ -33,6 +34,7 @@ function parse(argv: string[]) {
         along: { type: 'string' },
         fit: { type: 'string' },
         picture: { type: 'string' },
+        ref: { type: 'string' },
       },
     })
   } catch (e) {
@@ -51,9 +53,7 @@ function pick(text: string, option: string): PickAt {
   return { frame, x, y }
 }
 
-type Measured = Awaited<ReturnType<typeof measureSize>>
-
-async function evidence(path: string, out: string, opened: OpenedScan, scan: Scan, result: Measured) {
+async function evidence(path: string, out: string, opened: OpenedScan, scan: Scan, result: SizeAnswer) {
   const shown = result.picks.flatMap(({ a, b }, i) => {
     const marks = [
       { ...a, name: 'A' },
@@ -102,7 +102,10 @@ export async function size(argv: string[]) {
   if (positionals.length !== 1) refuse(help)
   const a = (values.a ?? []).map((v) => pick(v, '--a')),
     b = (values.b ?? []).map((v) => pick(v, '--b'))
-  if (!a.length || a.length !== b.length)
+  const { ref } = values
+  if (ref !== undefined && (a.length || b.length || values.along !== undefined || values.fit !== undefined))
+    refuse('Use --ref without --a, --b, --along or --fit.')
+  if (ref === undefined && (!a.length || a.length !== b.length))
     refuse(`Give matching --a and --b picks. Got ${a.length} --a and ${b.length} --b.`)
   const along = (values.along ?? 'line') as Along
   if (!axes.includes(along)) refuse(`Choose --along ${axes.join(', ')}.`)
@@ -119,9 +122,13 @@ export async function size(argv: string[]) {
       throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
     await requireOutputFolder(out)
   }
+  const saved = ref === undefined ? undefined : await readReference(ref, 'a size reference')
   return withScan(positionals[0], async ({ path, opened, scan }) => {
-    const result = await measureSize(scan, { a, b, along, fit })
+    const result =
+      ref === undefined
+        ? await answerSize(opened, scan, { a, b, along, fit })
+        : await reopenSize(opened, scan, saved)
     const picture = out === undefined ? undefined : await evidence(path, resolve(out), opened, scan, result)
-    return { recordingId: opened.recordingId, source: scan.info.source, ...result, picture }
+    return { ...result, picture }
   })
 }
