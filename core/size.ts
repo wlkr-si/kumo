@@ -41,6 +41,7 @@ type End = PickAt & {
   edge: boolean
   weak: boolean
   behind?: number
+  behindWorld?: XYZ
   world: XYZ
   ray: XYZ
   sigmaDepth: number
@@ -138,7 +139,9 @@ async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
   const under = samples.find((s) => s.under)
   const behind = under && under.depth - deepest > surfaceGap(deepest) ? under.depth : undefined
   const [fx, fy, cx, cy] = f.intrinsics
-  const world = transform(f.pose, ((stored[0] - cx) * depth) / fx, ((cy - stored[1]) * depth) / fy, -depth)
+  const worldAt = (d: number) =>
+    transform(f.pose, ((stored[0] - cx) * d) / fx, ((cy - stored[1]) * d) / fy, -d)
+  const world = worldAt(depth)
   const sensor =
     (limits.depthSigmaMetres + limits.depthSigmaPerMetre * depth) * limits.confidenceFactor[level]
   return {
@@ -152,6 +155,7 @@ async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
     edge: groups.length > 1,
     weak: groups.length > 1 && near.length < 3,
     behind,
+    behindWorld: behind === undefined ? undefined : worldAt(behind),
     world,
     ray: minus(world, position(f)).map((v) => v / depth) as XYZ,
     sigmaDepth: Math.hypot(sensor, spread / 4),
@@ -181,6 +185,13 @@ function endVariance(scan: Scan, end: End, n: XYZ) {
   const [fx, fy] = f.intrinsics
   const lateral = Math.hypot(dot(axis(f, 0), n) / fx, dot(axis(f, 1), n) / fy)
   return (end.sigmaDepth * dot(end.ray, n)) ** 2 + (end.sigmaPixel * end.depth * lateral) ** 2
+}
+
+function otherLengths(a: End, b: End, along: Along) {
+  const [, ...others] = [a.world, a.behindWorld].flatMap((first) =>
+    [b.world, b.behindWorld].flatMap((second) => (first && second ? [separation(first, second)[along]] : [])),
+  )
+  return others
 }
 
 function sharedSigma(a: End, b: End, along: Along) {
@@ -355,8 +366,10 @@ export async function measureSize(
   const picksVariance =
     values.length > 1 ? values.reduce((n, v) => n + (v - centre) ** 2, 0) / (values.length - 1) : 0
   const plusMinus = limits.coverageFactor * Math.sqrt(sharedVariance + endsVariance / views + picksVariance)
-  const low = Math.max(0, value - plusMinus),
-    high = value + plusMinus
+  const others = pairs.flatMap(([p, q]) => otherLengths(p, q, along))
+  const low = Math.max(0, Math.min(value, ...others) - plusMinus),
+    high = Math.max(value, ...others) + plusMinus
+  const widened = others.some((other) => round(other) !== round(value))
   const ends = pairs.flat()
   const reasons: string[] = []
   if (views < 2) reasons.push('single view')
@@ -383,11 +396,11 @@ export async function measureSize(
     range: {
       low: round(low),
       high: round(high),
-      plusMinus: round(plusMinus),
+      ...(widened ? {} : { plusMinus: round(plusMinus) }),
       inches: {
         low: length(low).inches,
         high: length(high).inches,
-        plusMinus: length(plusMinus).inches,
+        ...(widened ? {} : { plusMinus: length(plusMinus).inches }),
       },
       coverage: 0.95,
     },
@@ -397,12 +410,7 @@ export async function measureSize(
       : {
           fit: {
             ...length(fit),
-            ...(onEdge.length
-              ? {
-                  answer: 'too_close',
-                  why: 'A pick sits on an edge between two surfaces, so this length may run to the wrong object. Move it a few pixels inside the object and measure again.',
-                }
-              : { answer: fits(low, high, fit) }),
+            answer: fits(low, high, fit),
             clearance: {
               ...length(value - fit),
               low: round(low - fit),
