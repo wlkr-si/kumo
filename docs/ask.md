@@ -34,7 +34,7 @@ Then save a full picture with a coordinate grid, and zoom in to read exact edges
 
 ## 2. How big
 
-Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick as close to the edge as you can while staying on the object, because stepping inside always makes the answer shorter (for an opening, stepping onto its surround makes it longer). A pick on the edge itself can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. If a pick is flagged, step in about one depth cell (8 px in a phone picture) at a time and no further than needed. Prefer pictures that face the object, since a steep angle magnifies every pixel. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
+Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick as close to the edge as you can while staying on the object, because stepping inside always makes the answer shorter (for an opening, stepping onto its surround makes it longer). A pick on the edge itself can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. If a pick is flagged, step in about one depth cell (8 px in a phone picture) at a time and no further than needed. Prefer pictures that face the object, since a steep angle magnifies every pixel. Repeat `--a` and `--b` from frames taken at different positions. Two or three pairs are enough. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
 
 ```sh
 ./kumo size "$scan" \
@@ -55,6 +55,8 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
 ```
 
 - **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
+- **Hidden ends.** Kumo cannot tell that a curtain or another object covers an end. Look for a view that shows it. If none does, say the end is hidden and what you marked instead, and do not call the answer good.
+- **Wrong surface.** A mark can land on something behind the object without a warning. Compare `depthMetres` for both ends and the length of each pair in `picks`. A pair far from the others usually has a mark on something else.
 - **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. It has a panel for every pick.
 
 ## 3. Will it fit
