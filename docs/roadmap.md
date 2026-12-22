@@ -4,7 +4,7 @@ Kumo is the tape measure of the future. It brings the physical world into digita
 
 A useful recording can answer a question that nobody thought to ask at capture time. Keep the original observations available so another person, tool or future model can check an answer and improve it.
 
-**Next change** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7). An agent can already [answer size, fit and where-is-it questions](ask.md) from one scan. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
+**Next change** — [Link recordings to a place](https://github.com/wlkr-si/kumo/issues/12). You can already [see a room in 3D](view.md), and [any AI app](connect.md) can look around it, measure it and say where something was last seen. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
 
 ## The demonstration we are building toward
 
@@ -19,7 +19,7 @@ The same evidence should be usable from a command, a viewer and an external agen
 
 ## Delivery order
 
-Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. Milestones 01 to 03 are complete and the rest is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
+Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. Milestones 01 to 04 are complete and the rest is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
 
 | Milestone | What must work for completion |
 | --- | --- |

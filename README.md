@@ -4,11 +4,17 @@
 
 Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a room once with a phone. After that, a person or an AI can look around it, measure it and check every answer against the original picture.
 
-**Today** you can scan a room or a stationary object with a LiDAR iPhone, open the recording offline, measure between points and export geometry. An agent can [answer](docs/ask.md) how big something is, whether something fits and where it was last seen, with the picture behind each answer. The CLI returns JSON for tools and agents. Camera images and depth stay on your devices unless you share them.
+**Today** you can:
 
-**Next goal** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7). See your scanned room in 3D, open it by name and let any AI app look around, measure and answer questions about it.
+- **See your room.** Scan it with a LiDAR iPhone and AirDrop the scan to your Mac. `./kumo open "my office"` shows it [in 3D](docs/view.md), in full colour, with the ceiling out of the way.
+- **Ask an AI about it.** [Connect Claude, ChatGPT, Codex, Gemini or Cursor](docs/connect.md) in one step, then ask how wide the desk is, whether something fits or where you last saw your keys.
+- **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
 
-[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [Next work](https://github.com/wlkr-si/kumo/milestone/7) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
+Scans stay on your devices. Pictures leave only when you share them or connect an AI app, which receives the ones it asks for.
+
+**Next goal** — [Connect recordings of the same place](https://github.com/wlkr-si/kumo/milestone/4), so an old sighting stays tied to the view it came from.
+
+[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [Next work](https://github.com/wlkr-si/kumo/issues/12) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
 
 ## Try it on a Mac
 
@@ -19,15 +25,14 @@ git clone https://github.com/wlkr-si/kumo.git
 cd kumo
 npm ci
 npm run build
-./kumo inspect dist/office.kumo
-./kumo measure dist/office.kumo --a 4,22,59 --b 4,93,56 --known 2
 out=$(mktemp -d)
-./kumo mesh dist/office.kumo "$out/desk.glb" --class table
+./kumo size dist/office.kumo --a 11,35,42 --b 11,85,56 --a 4,22,59 --b 4,93,57 --along level --fit 1.8 > "$out/desk.json"
+./kumo open dist/office.kumo --answer "$out/desk.json"
 ```
 
-The synthetic office has **18 frames and 67 mesh sections**. The table mesh spans 2.00 × 0.78 × 0.82 m along X, Y and Z. The selected pixels near opposite edges of the desktop are about 1.995 m apart. The difference comes from where the points land on the simulated surface. Check real dimensions against a tape before relying on a tight fit.
+The office opens in your browser with the desk measured in it: about 1.96 m, likely 1.83 to 2.09 m. The simulated desk is 2 m wide. Check real dimensions against a tape before relying on a tight fit.
 
-Open `dist/index.html` in a browser to explore the same room offline. Drag to orbit, Shift-drag to pan and scroll to zoom. Press **F** to fit, **T** for plan view or **M** to measure. Drop a different recording or an H.264 clip such as `dist/clip.mp4` onto the page to inspect it, then type a time to see the frame shown at that moment.
+Drag to turn, scroll to zoom and use the slider to lower the height that is shown. Drop another scan, or an H.264 clip such as `dist/clip.mp4`, onto the page to open it. Your own scans in Downloads are [rooms you can open by name](docs/rooms.md).
 
 ## Record your own space
 
@@ -54,6 +59,6 @@ out=$(mktemp -d)
 
 Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
 
-[Field guide](docs/field.md) · [Ask a question](docs/ask.md) · [Recording format](docs/recording.md) · [Continuous capture](docs/continuous.md) · [Build from source](docs/build.md) · [Report an issue](https://github.com/wlkr-si/kumo/issues/new) · [MIT license](LICENSE)
+[Rooms](docs/rooms.md) · [3D view](docs/view.md) · [Connect an AI app](docs/connect.md) · [Ask a question](docs/ask.md) · [Field guide](docs/field.md) · [Recording format](docs/recording.md) · [Continuous capture](docs/continuous.md) · [Build from source](docs/build.md) · [Report an issue](https://github.com/wlkr-si/kumo/issues/new) · [MIT license](LICENSE)
 
 Please use the synthetic office or a small generated example in public reports. Keep personal footage, scans, extracted frames and location details private.

@@ -12,6 +12,8 @@ const manifest = [
   'docs/field.md',
   'docs/ask.md',
   'docs/view.md',
+  'docs/rooms.md',
+  'docs/connect.md',
   'kumo',
   'dist/cli.mjs',
   'dist/kumo-frame',

@@ -2,9 +2,9 @@
 
 Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Judge every change by whether a person or an AI can visibly do something new.
 
-**Current goal** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7): rooms by name, any AI app connected, and the room and its answers in 3D.
+**Current goal** — [Connect recordings of the same place](https://github.com/wlkr-si/kumo/milestone/4), so an old sighting stays tied to the view it came from.
 
-To answer a question from a scan, follow [docs/ask.md](docs/ask.md). To build, start with [#47](https://github.com/wlkr-si/kumo/issues/47), [#48](https://github.com/wlkr-si/kumo/issues/48) or [#49](https://github.com/wlkr-si/kumo/issues/49). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+To answer a question from a scan, follow [docs/ask.md](docs/ask.md), or [connect an AI app](docs/connect.md). To show someone the answer, use `./kumo open` ([3D view](docs/view.md)). To build, start with [#12, linking recordings to a place](https://github.com/wlkr-si/kumo/issues/12). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
 
 ## Pick up a task
 
@@ -25,7 +25,8 @@ To answer a question from a scan, follow [docs/ask.md](docs/ask.md). To build, s
 | --- | --- |
 | iPhone capture | `ios/Kumo/Scanner.swift`, `ios/Kumo/Sensors.swift`, `shared/Recording.swift` |
 | Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, `core/size.ts`, `core/picture.ts`, [KUMO/1](docs/recording.md) |
-| Clients | `cli/main.ts`, `cli/sheet.ts`, `web/main.ts`, `web/worker.ts`, [ask guide](docs/ask.md) |
+| Rooms and answers | `core/rooms.ts`, `cli/rooms.ts`, `core/answer.ts` |
+| Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, [ask guide](docs/ask.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.
