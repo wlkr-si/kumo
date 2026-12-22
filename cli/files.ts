@@ -1,8 +1,9 @@
 import { constants } from 'node:fs'
-import { access, type FileHandle, open, stat, writeFile } from 'node:fs/promises'
+import { access, type FileHandle, open, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { requireValue, type Scan, type Source } from '../core/capture.ts'
 import { openRecording, type OpenedScan, Refusal } from '../core/recording.ts'
+import { resolveInput } from './rooms.ts'
 
 export const save = (file: string, data: string | Uint8Array) =>
   writeFile(file, data, { flag: 'wx', mode: 0o600 })
@@ -80,9 +81,18 @@ export async function exists(path: string) {
   }
 }
 
+export async function readReference(arg: string, what: string): Promise<unknown> {
+  try {
+    return JSON.parse(/^(?:\{|\[)/.test(arg.trimStart()) ? arg : await readFile(arg, 'utf8'))
+  } catch {
+    throw new Refusal('invalid_reference', `Give JSON or a readable file containing ${what}.`, 'request')
+  }
+}
+
 export type ScanFile = { path: string; opened: OpenedScan; scan: Scan }
 
-export async function withScan<T>(path: string, use: (file: ScanFile) => Promise<T>): Promise<T> {
+export async function withScan<T>(input: string, use: (file: ScanFile) => Promise<T>): Promise<T> {
+  const path = await resolveInput(input)
   if (await requireInput(path))
     throw new Refusal('unsupported_format', 'This command reads KUMO/1 scans, not folders.', 'unsupported')
   let file: FileHandle
