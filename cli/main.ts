@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { constants, copyFileSync } from 'node:fs'
 import { access, type FileHandle, lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve, extname } from 'node:path'
+import { join, resolve, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
@@ -36,6 +36,7 @@ import {
 } from '../core/recording.ts'
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
+import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
@@ -100,7 +101,6 @@ const flags = [
 ]
 const options = Object.fromEntries(flags.map((k) => [k, { type: 'string' as const }]))
 const print = (data: unknown) => process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
-const save = (file: string, data: string | Uint8Array) => writeFile(file, data, { flag: 'wx', mode: 0o600 })
 const exitCodes: Record<string, number> = {
   invalid_argument: 2,
   output_exists: 2,
@@ -138,67 +138,11 @@ function normalise(argv: string[]) {
   }
   return out
 }
-function fileRefusal(e: unknown, side: 'input' | 'output') {
-  const code = (e as NodeJS.ErrnoException)?.code
-  if (side === 'input') {
-    if (code === 'ENOENT' || code === 'ENOTDIR')
-      return new Refusal('input_not_found', 'The input file does not exist. Check the path.', 'request')
-    return new Refusal(
-      'input_unreadable',
-      `The input file cannot be read${code ? ` (${code})` : ''}. Choose a readable regular file.`,
-      'request',
-    )
-  }
-  if (code === 'EEXIST')
-    return new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-  if (code === 'ENOENT' || code === 'ENOTDIR')
-    return new Refusal(
-      'output_unwritable',
-      'The output folder does not exist. Create it or choose another path.',
-      'request',
-    )
-  return new Refusal(
-    'output_unwritable',
-    `The output cannot be written${code ? ` (${code})` : ''}. Choose a folder you can write to.`,
-    'request',
-  )
-}
-async function requireInput(path: string) {
-  let info: Awaited<ReturnType<typeof stat>>
-  try {
-    info = await stat(path)
-  } catch (e) {
-    throw fileRefusal(e, 'input')
-  }
-  if (info.isDirectory()) return true
-  if (!info.isFile())
-    throw new Refusal(
-      'input_unreadable',
-      'The input is not a regular file. Choose a recording or clip.',
-      'request',
-    )
-  return false
-}
 async function isFolder(path: string) {
   try {
     return (await stat(path)).isDirectory()
   } catch {
     return false
-  }
-}
-function fileSource(file: FileHandle, size: number): Source {
-  return {
-    size,
-    bytes: async (offset, n) => {
-      const buf = Buffer.alloc(n)
-      let pos = 0
-      while (pos < n) {
-        const { bytesRead } = await file.read(buf, pos, n - pos, offset + pos)
-        requireValue(bytesRead, 'Recording changed during read.')
-        pos += bytesRead
-      }
-      return buf
-    },
   }
 }
 function folderInput(path: string, handles: FileHandle[]): Directory {
@@ -237,15 +181,6 @@ function folderInput(path: string, handles: FileHandle[]): Directory {
       handles.push(file)
       return fileSource(file, (await file.stat()).size)
     },
-  }
-}
-async function requireOutputFolder(path: string) {
-  try {
-    const info = await stat(dirname(resolve(path)))
-    if (!info.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' })
-    await access(dirname(resolve(path)), constants.W_OK)
-  } catch (e) {
-    throw fileRefusal(e, 'output')
   }
 }
 const decoder = () => fileURLToPath(new URL('kumo-frame', import.meta.url))
@@ -371,15 +306,6 @@ async function decodeImage(
     decoderTime: actual,
   }
 }
-async function exists(path: string) {
-  try {
-    await access(path)
-    return true
-  } catch {
-    return false
-  }
-}
-
 function scalar(input: string | undefined, def: number) {
   if (input === undefined) return def
   requireValue(input.trim() !== '' && Number.isFinite(Number(input)), 'Expected a number.')
@@ -872,4 +798,15 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-run().catch((e) => (e instanceof Refusal ? refuse(e.issue, e.details) : fail(e.message)))
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = {}
+async function start() {
+  const [action, ...rest] = process.argv.slice(2)
+  if (!Object.hasOwn(tools, action ?? '')) return run()
+  try {
+    print(await tools[action](rest))
+  } catch (e) {
+    if (e instanceof RecordingError && !(e instanceof Refusal)) refuse(e.issue)
+    else throw e
+  }
+}
+start().catch((e) => (e instanceof Refusal ? refuse(e.issue, e.details) : fail(e.message)))
