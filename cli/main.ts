@@ -38,6 +38,7 @@ import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { picture } from './picture.ts'
+import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const usage = [
@@ -59,6 +60,12 @@ const usage = [
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo measure SCAN --a frame,x,y --b frame,x,y [--known metres]',
+  '  ./kumo size SCAN --a frame,x,y --b frame,x,y [--a ... --b ...]  Length with a likely range',
+  '          [--along line|up|level] [--fit METRES] [--picture NEW.png]',
+  '          x,y are upright full-resolution picture pixels, unlike measure. Repeat --a and --b to add',
+  '          picks and views; each end may use its own frame. --fit answers yes, no or too_close.',
+  '          Pick a few pixels inside the object: a pick on an edge (behindMetres) widens the range to',
+  '          cover both surfaces, and range.plusMinus is left out because the range is lopsided.',
   '  ./kumo blend SCAN NEW_DIRECTORY [--class floor] [--crop BOX]',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
@@ -804,7 +811,7 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture }
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, size }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()
