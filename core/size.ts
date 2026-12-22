@@ -24,6 +24,7 @@ const limits = {
   farMetres: 4,
   viewMoveMetres: 0.25,
   viewTurnDegrees: 15,
+  pickMagnificationCap: 4,
   disagreeMetres: 0.03,
   disagreeFraction: 0.03,
   otherViews: 6,
@@ -183,8 +184,20 @@ function direction(a: XYZ, b: XYZ, along: Along): XYZ {
 function endVariance(scan: Scan, end: End, n: XYZ) {
   const f = scan.frames[end.frame]
   const [fx, fy] = f.intrinsics
-  const lateral = Math.hypot(dot(axis(f, 0), n) / fx, dot(axis(f, 1), n) / fy)
-  return (end.sigmaDepth * dot(end.ray, n)) ** 2 + (end.sigmaPixel * end.depth * lateral) ** 2
+  const right = axis(f, 0),
+    up = axis(f, 1),
+    forward = -dot(axis(f, 2), n)
+  const speed = Math.hypot(
+    fx * (dot(right, n) - dot(right, end.ray) * forward),
+    fy * (dot(up, n) - dot(up, end.ray) * forward),
+  )
+  const slowest = fx / limits.pickMagnificationCap
+  const metresPerPixel = end.depth / Math.max(speed, slowest)
+  return {
+    endOn: speed < slowest,
+    depth: (end.sigmaDepth * dot(end.ray, n)) ** 2,
+    pick: (end.sigmaPixel * metresPerPixel) ** 2,
+  }
 }
 
 function otherLengths(a: End, b: End, along: Along) {
@@ -356,16 +369,21 @@ export async function measureSize(
   )
   const shared = pairs.map(([p, q]) => sharedSigma(p, q, along))
   const sharedVariance = mean(shared.map((s) => Object.values(s).reduce((n, v) => n + v * v, 0)))
-  const endsVariance = mean(
-    pairs.map(([p, q]) => {
-      const n = direction(p.world, q.world, along)
-      return endVariance(scan, p, n) + endVariance(scan, q, n)
-    }),
-  )
+  const perPair = pairs.map(([p, q]) => {
+    const n = direction(p.world, q.world, along)
+    const first = endVariance(scan, p, n),
+      second = endVariance(scan, q, n)
+    return {
+      depth: first.depth + second.depth,
+      pick: first.pick + second.pick,
+      endOn: first.endOn || second.endOn,
+    }
+  })
+  const endsVariance = mean(perPair.map((v) => v.depth)) / views + mean(perPair.map((v) => v.pick))
   const centre = mean(values)
   const picksVariance =
     values.length > 1 ? values.reduce((n, v) => n + (v - centre) ** 2, 0) / (values.length - 1) : 0
-  const plusMinus = limits.coverageFactor * Math.sqrt(sharedVariance + endsVariance / views + picksVariance)
+  const plusMinus = limits.coverageFactor * Math.sqrt(sharedVariance + endsVariance + picksVariance)
   const others = pairs.flatMap(([p, q]) => otherLengths(p, q, along))
   const low = Math.max(0, Math.min(value, ...others) - plusMinus),
     high = Math.max(value, ...others) + plusMinus
@@ -386,8 +404,9 @@ export async function measureSize(
   ])
   if (onEdge.length)
     reasons.push(
-      `${onEdge.join(' and ')} on an edge between two surfaces: move a few pixels inside the object`,
+      `${onEdge.join(' and ')} on an edge between two surfaces: step just inside the object, no further than needed`,
     )
+  if (perPair.some((v) => v.endOn)) reasons.push('seen nearly end-on, so use a picture that faces the object')
   if (ends.some((e) => e.depth > limits.farMetres)) reasons.push('far from the camera')
   const centreOf = (side: 0 | 1) => [0, 1, 2].map((i) => mean(pairs.map((p) => p[side].world[i]))) as XYZ
   return {
@@ -423,7 +442,7 @@ export async function measureSize(
     views,
     uncertainty: {
       sharedSigmaMetres: round(Math.sqrt(sharedVariance)),
-      endsSigmaMetres: round(Math.sqrt(endsVariance / views)),
+      endsSigmaMetres: round(Math.sqrt(endsVariance)),
       picksSigmaMetres: round(Math.sqrt(picksVariance)),
     },
     picks: pairs.map(([p, q], i) => ({
