@@ -45,3 +45,13 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Fix:** `size` now carries the angle of the surface and shares picking error across views, and it flags end-on and two-surface picks itself, so an agent does not need to know the rule.
 - **Keep:** let a fresh agent use a new command on known sizes before trusting its numbers. It found what two code reviews and a sweep did not.
 - **Still open:** #45.
+
+## Milestone 04 (closed 2026-12-22, #50–#54)
+
+- **Human step-in:** none.
+- **Faster:** a merged seam (#50) and a written contract let rooms, the AI app server and the 3D view start together. The server's proof ran on the rooms branch before it merged.
+- **Slow:** the 3D view needed three review rounds, all about overlapping loads, answers and selections, as in #4.
+- **Wrong:** the brief asked for one owner per piece of async state, but a replaced load kept running, so fixes closed one pair of calls at a time. The rooms lock was hand made and could lose a rename.
+- **Fix:** a load is one object with an abort signal and a promise that settles once (`web/load.ts`). The lock is now the kernel's. The `tools` list in `cli/main.ts` has one entry per line, so parallel work stops conflicting there.
+- **Keep:** ask AI apps a plain question with no hints. The first Codex answer showed a weakness in the tool text that no comparison of numbers could.
+- **Still open:** `npm run check` prints 48 old notices that bury real output. Background tabs time out on screenshots of the 3D view.

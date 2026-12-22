@@ -48,3 +48,5 @@
 - 2026-12-22 · Filed #45 for the friction the answering agents reported. Closed #10, #9 and milestone 03. #1 stays open.
 - 2026-12-22 · Shane put a new milestone 04, Let any AI into the room, ahead of the older plan, which moved to 05, 06 and 07 with the same GitHub numbers. README, AGENTS.md and the roadmap now lead with the mission.
 - 2026-12-22 · Plow started on [milestone 04](https://github.com/wlkr-si/kumo/milestone/7) from wlkr-si/kumo@bab066f. The shared seam (#50) went first, then #47, #48 and #49 side by side. See [milestone-04](milestone-04.md).
+- 2026-12-22 · Merged rooms by name (#52), the server for AI apps (#53) and the 3D room (#54). Each had a review by a different model and every finding that would break something was fixed.
+- 2026-12-22 · Proved the whole path on main: Claude Code and Codex each measured the synthetic office with no hints, and both answers opened in one 3D room with identical numbers. Closed #47, #48, #49 and milestone 04. #1 stays open. Next is milestone 05, starting with #12.

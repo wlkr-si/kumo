@@ -33,7 +33,7 @@ It looks each time you ask, in `~/Downloads` and the folders one level inside it
 | --- | --- |
 | `status: partial` | The recording ends early. It may still be copying. What arrived can be read. |
 | An entry under `skipped` | A damaged, empty or unreadable file, or a continuous recording. The message says which. |
-| A folder marked `unreadable` | macOS has not let your terminal into it. Allow it under System Settings, Privacy & Security, Files and Folders. |
+| A folder marked `unreadable` | macOS has not let your terminal into it. Allow it under System Settings, Privacy and Security, Files and Folders. |
 | `room_file_missing` | You renamed this room and its file has since left the watched folders. The name stays with it, so a new file of that name is listed with its ID added. |
 | `settings_busy` | Another Kumo command is still saving. Nothing changed. Try again. |
 | `name_taken` | Another room has that name, perhaps one whose file is gone. Rename that one first. |
