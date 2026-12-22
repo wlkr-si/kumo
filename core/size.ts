@@ -398,7 +398,7 @@ export async function measureSize(
   ])
   if (onEdge.length)
     reasons.push(
-      `${onEdge.join(' and ')} on an edge between two surfaces: move a few pixels inside the object`,
+      `${onEdge.join(' and ')} on an edge between two surfaces: step just inside the object, no further than needed`,
     )
   if (ends.some((e) => e.depth > limits.farMetres)) reasons.push('far from the camera')
   const centreOf = (side: 0 | 1) => [0, 1, 2].map((i) => mean(pairs.map((p) => p[side].world[i]))) as XYZ
