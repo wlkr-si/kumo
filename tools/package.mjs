@@ -10,6 +10,7 @@ const manifest = [
   'docs/roadmap.md',
   'docs/recording.md',
   'docs/field.md',
+  'docs/ask.md',
   'kumo',
   'dist/cli.mjs',
   'dist/kumo-frame',

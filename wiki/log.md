@@ -40,3 +40,9 @@
 - 2026-12-21 · Kept Keyframes as the app default after the share round trip because measure, points, mesh, quality and the viewer do not read continuous recordings yet; filed #36.
 - 2026-12-21 · Closed #5, #6 and #7 with device evidence; manual Record and Stop taps were inspected in code only. Closed milestone 02. #1 stays open.
 - 2026-12-21 · Shane found milestone 03 too complex and asked for a rewrite that makes his life easier. It is now one ordinary scan, plain questions and a few tape checks after the answers: #8, #10, then #9. Dropped the sealed answers and the three-way sensor comparison from #10, moved #11 to milestone 06 and left #36 out because default Keyframes scans already measure.
+- 2026-12-22 · Plow started on [milestone 03](https://github.com/wlkr-si/kumo/milestone/3) from wlkr-si/kumo@5e19eec. A shared seam (#40) went first so `picture` (#41), `size` (#42) and `sheet` (#43) could be built side by side.
+- 2026-12-22 · Closed #8: `./kumo picture` marks an upright picture and reopens it byte for byte from its reference (#41).
+- 2026-12-22 · Finding: a fresh agent on the synthetic office followed the guide, stepped its picks inside the object and used steep views, and the range missed the true desk width. Fixed the geometry and the advice in #44. A second fresh agent then held every known size.
+- 2026-12-22 · Finding: `gh pr merge` straight after a push can fail as not mergeable. A run that depends on the merge must check the built commit first. One blind run started on the old build and was cancelled before it saved anything.
+- 2026-12-22 · Blind tape check for #9: four sizes answered twice from one private phone scan, eight of eight inside their ranges, differences from 1.3 to 24.9 mm. Fit, last-seen and never-seen answers were right in both runs. Details in [milestone-03](milestone-03.md).
+- 2026-12-22 · Filed #45 for the friction the answering agents reported. Closed #10, #9 and milestone 03. #1 stays open.

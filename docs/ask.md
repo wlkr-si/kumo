@@ -55,8 +55,8 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
 ```
 
 - **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
-- **Hidden ends.** Kumo cannot tell that a curtain or another object covers an end. Look for a view that shows it. If none does, say the end is hidden and what you marked instead, and do not call the answer good.
-- **Wrong surface.** A mark can land on something behind the object without a warning. Compare `depthMetres` for both ends and the length of each pair in `picks`. A pair far from the others usually has a mark on something else.
+- **Hidden ends.** Kumo cannot tell that something in front covers an end. Look for a view that shows it. If none does, say the end is hidden and what you marked instead, and do not call the answer good.
+- **Wrong surface.** A mark can land on something behind the object without a warning. Compare `depthMetres` for both ends and the length of each pair in `picks`. A pair far from the others usually has a mark on something else. For something level, `up` in each pair should be close to zero.
 - **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. It has a panel for every pick.
 
 ## 3. Will it fit

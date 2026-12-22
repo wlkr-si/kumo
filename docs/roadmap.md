@@ -4,7 +4,7 @@ Kumo is a programmable tape measure for people and AI agents. Capture a place or
 
 A useful recording can answer a question that nobody thought to ask at capture time. Keep the original observations available so another person, tool or future model can check an answer and improve it.
 
-**Next change** — [Show the picture behind every answer](https://github.com/wlkr-si/kumo/issues/8), then [answer size, fit and where-is-it questions](https://github.com/wlkr-si/kumo/issues/10) and [check a few with a tape](https://github.com/wlkr-si/kumo/issues/9). Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
+**Next change** — [Link recordings to a place](https://github.com/wlkr-si/kumo/issues/12). An agent can already [answer size, fit and where-is-it questions](ask.md) from one scan. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
 
 ## The demonstration we are building toward
 
@@ -19,7 +19,7 @@ The same evidence should be usable from a command, a viewer and an external agen
 
 ## Delivery order
 
-Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. The work below is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
+Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. Milestones 01 to 03 are complete and the rest is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
 
 | Milestone | What must work for completion |
 | --- | --- |
