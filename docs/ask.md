@@ -1,0 +1,98 @@
+# Answer questions from one scan
+
+Start with a KUMO/1 scan and a plain question. Every command returns JSON and refuses to overwrite an existing output file. All pictures are upright, with `x,y` counted in whole pixels from the top left of the full-resolution image.
+
+Every command below runs on `dist/office.kumo` from the repo root after `npm run build`:
+
+```sh
+scan=dist/office.kumo
+out=$(mktemp -d)
+```
+
+## 1. Look over the room
+
+Make a contact sheet of the whole recording first so you do not open every frame one at a time. Each thumbnail is labelled with its frame number and time.
+
+```sh
+./kumo sheet "$scan" "$out/sheet.png"
+```
+
+The JSON reports `span`, `frames` (`index`, `sampleId`, `time`), `notShown`, and `largestStepSeconds`. Up to 60 thumbnails fit on one sheet (default 40), with the first and last frame of the span always included. Narrow the span to inspect a moment more closely with larger thumbnails:
+
+```sh
+./kumo sheet "$scan" "$out/desk-span.png" --from 0.6 --to 1.2
+```
+
+Then save a full picture with a coordinate grid, and zoom in to read exact edges:
+
+```sh
+./kumo picture "$scan" "$out/desk-grid.png" --frame 4 --grid
+./kumo picture "$scan" "$out/desk-zoom.png" --frame 4 --zoom 15,45,105,70 --grid
+```
+
+`--box` and `--zoom` take inclusive upright pixels `x0,y0,x1,y1`. Use `--time S` instead of `--frame N` when working from a timestamp.
+
+## 2. How big
+
+Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick just inside the object's edge, not on the background beside it. A pick right on an edge can belong to either surface, so the range widens to cover both, `reasons` says which pick to move and `plusMinus` is left out. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
+
+```sh
+./kumo size "$scan" \
+  --a 11,35,42 --b 11,85,56 \
+  --a 4,22,59 --b 4,93,57 \
+  --along level --picture "$out/desk-size.png"
+```
+
+- **More than one view.** A single frame gives `confidence: "low"` with reason `"single view"`, and neighbouring frames may not separate views enough. Check `otherViews` in the JSON result for frames from different positions that also see both ends, zoom in on them with `picture --grid --zoom`, and add another `--a`/`--b` pair until `views` is 2 or more.
+- **Which axis (`--along`).** Default `line` is the straight-line distance between the two points. Use `--along up` for a vertical height and `--along level` for a horizontal span (such as a width across a desk or doorway even if the two points sit at slightly different heights).
+- **Height to the floor.** Pick a visible floor point in front of the object (not straight underneath it where it is hidden). Use `--along up` so horizontal offset does not inflate the height, and repeat from a second frame (two view or floor picks) so `views` is 2 or more:
+
+```sh
+./kumo size "$scan" \
+  --a 3,109,58 --b 3,106,84 \
+  --a 17,94,56 --b 17,94,85 \
+  --along up --picture "$out/desk-height.png"
+```
+
+- **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
+- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. It has a panel for every pick.
+
+## 3. Will it fit
+
+Measure the space, such as the opening or the shelf, and pass the size of the thing going into it to `--fit` in metres. `yes` means a thing that long fits inside the measured length:
+
+```sh
+./kumo size "$scan" \
+  --a 11,35,42 --b 11,85,56 \
+  --a 4,22,59 --b 4,93,57 \
+  --along level --fit 1.8 --picture "$out/desk-fit.png"
+```
+
+The `fit` object gives `answer` (`yes`, `no`, or `too_close`) and `clearance` (`low` to `high`, metres and inches). It returns `too_close` whenever the range covers that size. Report the clearance range and the marked picture alongside the answer.
+
+For a box checked in several directions (width, depth, height), measure each direction with its own `--fit`:
+- If **any** direction is `no`, the answer is **no**.
+- Otherwise, if **any** direction is `too_close`, the answer is **too close to call**.
+- Only when every direction is `yes` does it fit.
+
+## 4. Where was it last seen
+
+1. Start with a `sheet` over the whole recording.
+2. Take the latest sighting and make narrower sheets of everything after it until `notShown` is 0 in each. An object can leave view and come back for only a frame or two.
+3. Open the last few frames that may show it with `picture --frame N`, zooming in, to settle which is the last. In the office the monitor is still in the final frame, 17.
+4. Save a marked picture of the last frame that shows it, with `--box` around the object:
+
+```sh
+./kumo picture "$scan" "$out/monitor-last.png" --frame 17 --box 95,0,120,33
+```
+
+Give the frame time (`time`) and the full `reference` from the JSON output. A sighting only says where the object was visible **then**, not where it is now.
+
+Before saying an object was **not seen in this recording**:
+- Cover the whole recording with narrower sheets until `notShown` is 0 in each, and zoom into any lookalike with `picture --zoom`. A sheet holds up to 60 frames, about 12 seconds of an ordinary scan.
+- State what you looked over: how many frames, and any you did not see. Small objects can be hard to make out in a thumbnail, so say if that applies.
+- Do not guess where it might be or claim it is absent from spans you did not inspect.
+
+## Privacy
+
+Pictures and contact sheets from a real room show everything in view, including objects outside any later crop. Keep them local unless the owner has agreed to share them with another person or cloud model.

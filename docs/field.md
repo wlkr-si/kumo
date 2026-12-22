@@ -17,7 +17,7 @@ Save the originals outside the repo. Each file contains photographs of the entir
 
 ## Check a dimension
 
-Measure a wall, opening or desk with a tape. Record which exact endpoints you used. Pick the same edges with **M** in the viewer. For a reproducible numeric check, extract a frame and identify the endpoints on its native depth grid. Indices start at zero, and the stored image axes follow the sensor. Scale JPEG pixel coordinates to the depth dimensions before picking.
+Measure a wall, opening or desk with a tape. Record which exact endpoints you used. Pick the same edges with **M** in the viewer. For answering size, fit and sighting questions from upright pictures, see [docs/ask.md](ask.md). For a reproducible numeric check, extract a frame and identify the endpoints on its native depth grid. Indices start at zero, and the stored image axes follow the sensor. Scale JPEG pixel coordinates to the depth dimensions before picking.
 
 ```sh
 scan=dist/office.kumo
