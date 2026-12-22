@@ -2,13 +2,13 @@
 
 [![Part of WLKR.SI](https://wlkr.si/badge.svg)](https://wlkr.si)
 
-Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
+Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a room once with a phone. After that, a person or an AI can look around it, measure it and check every answer against the original picture.
 
 **Today** you can scan a room or a stationary object with a LiDAR iPhone, open the recording offline, measure between points and export geometry. An agent can [answer](docs/ask.md) how big something is, whether something fits and where it was last seen, with the picture behind each answer. The CLI returns JSON for tools and agents. Camera images and depth stay on your devices unless you share them.
 
-**Next goal** — Connect recordings of the same place, so an old sighting stays tied to the view it came from.
+**Next goal** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7). See your scanned room in 3D, open it by name and let any AI app look around, measure and answer questions about it.
 
-[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [First contribution](https://github.com/wlkr-si/kumo/issues/12) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
+[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [Next work](https://github.com/wlkr-si/kumo/milestone/7) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
 
 ## Try it on a Mac
 

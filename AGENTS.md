@@ -1,10 +1,10 @@
 # Working on Kumo
 
-Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
+Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Judge every change by whether a person or an AI can visibly do something new.
 
-**Current goal** — Connect recordings of the same place, so an old sighting stays tied to the view it came from.
+**Current goal** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7): rooms by name, any AI app connected, and the room and its answers in 3D.
 
-To answer a question from a scan, follow [docs/ask.md](docs/ask.md). To build, start with [#12, linking recordings to a place](https://github.com/wlkr-si/kumo/issues/12). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+To answer a question from a scan, follow [docs/ask.md](docs/ask.md). To build, start with [#47](https://github.com/wlkr-si/kumo/issues/47), [#48](https://github.com/wlkr-si/kumo/issues/48) or [#49](https://github.com/wlkr-si/kumo/issues/49). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
 
 ## Pick up a task
 
