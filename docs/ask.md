@@ -38,7 +38,7 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
 
 ```sh
 ./kumo size "$scan" \
-  --a 1,12,64 --b 1,86,56 \
+  --a 11,35,42 --b 11,85,56 \
   --a 4,22,59 --b 4,93,57 \
   --along level --picture "$out/desk-size.png"
 ```
@@ -63,7 +63,7 @@ Pass the target opening or object size in metres with `--fit`:
 
 ```sh
 ./kumo size "$scan" \
-  --a 1,12,64 --b 1,86,56 \
+  --a 11,35,42 --b 11,85,56 \
   --a 4,22,59 --b 4,93,57 \
   --along level --fit 1.8 --picture "$out/desk-fit.png"
 ```
