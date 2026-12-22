@@ -46,3 +46,5 @@
 - 2026-12-22 · Finding: `gh pr merge` straight after a push can fail as not mergeable. A run that depends on the merge must check the built commit first. One blind run started on the old build and was cancelled before it saved anything.
 - 2026-12-22 · Blind tape check for #9: four sizes answered twice from one private phone scan, eight of eight inside their ranges, differences from 1.3 to 24.9 mm. Fit, last-seen and never-seen answers were right in both runs. Details in [milestone-03](milestone-03.md).
 - 2026-12-22 · Filed #45 for the friction the answering agents reported. Closed #10, #9 and milestone 03. #1 stays open.
+- 2026-12-22 · Shane put a new milestone 04, Let any AI into the room, ahead of the older plan, which moved to 05, 06 and 07 with the same GitHub numbers. README, AGENTS.md and the roadmap now lead with the mission.
+- 2026-12-22 · Plow started on [milestone 04](https://github.com/wlkr-si/kumo/milestone/7) from wlkr-si/kumo@bab066f. The shared seam (#50) went first, then #47, #48 and #49 side by side. See [milestone-04](milestone-04.md).

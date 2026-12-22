@@ -1,10 +1,10 @@
 # What Kumo is for
 
-Kumo is a programmable tape measure for people and AI agents. Capture a place or object once, then inspect it, measure it and build editable models from the original evidence.
+Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a place once, then a person or an AI can look around it, measure it and build from it, with the original picture behind every answer.
 
 A useful recording can answer a question that nobody thought to ask at capture time. Keep the original observations available so another person, tool or future model can check an answer and improve it.
 
-**Next change** — [Link recordings to a place](https://github.com/wlkr-si/kumo/issues/12). An agent can already [answer size, fit and where-is-it questions](ask.md) from one scan. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
+**Next change** — [Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7). An agent can already [answer size, fit and where-is-it questions](ask.md) from one scan. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
 
 ## The demonstration we are building toward
 
@@ -26,9 +26,10 @@ Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on support
 | [01 · Two inputs](https://github.com/wlkr-si/kumo/milestone/1) | Retrieve an image at a requested time from a scan and an ordinary H.264 clip. Both clients agree on the actual time and which measurements are possible. |
 | [02 · Continuous capture](https://github.com/wlkr-si/kumo/milestone/2) | Share one recording from a real iPhone. Recover usable images through missing depth and an interrupted write. Measure timing, heat, drops, size and seek cost. |
 | [03 · Film once, ask anything](https://github.com/wlkr-si/kumo/milestone/3) | From one ordinary scan, answer how big, will it fit and where was it last seen. Show the picture, give a likely error range and say when the scan cannot tell. Check a few sizes with a tape. |
-| [04 · One place](https://github.com/wlkr-si/kumo/milestone/4) | Check a second view against landmarks withheld from calibration. Move the camera and prove the old alignment stops applying. |
-| [05 · Camera history](https://github.com/wlkr-si/kumo/milestone/5) | Retrieve a short interval from a real supported recorder. Match an exported clip, including an event across a segment boundary and an explicit recording gap. |
-| [06 · Rearrange a room](https://github.com/wlkr-si/kumo/milestone/6) | Pull one object out of a scan and move it in a new layout. The original room and its measurements stay unchanged. |
+| [04 · Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7) | See a scanned room in 3D and open it by name. Any AI app can look around, measure and answer questions about it, without anyone typing commands or file paths. |
+| [05 · One place](https://github.com/wlkr-si/kumo/milestone/4) | Check a second view against landmarks withheld from calibration. Move the camera and prove the old alignment stops applying. |
+| [06 · Camera history](https://github.com/wlkr-si/kumo/milestone/5) | Retrieve a short interval from a real supported recorder. Match an exported clip, including an event across a segment boundary and an explicit recording gap. |
+| [07 · Rearrange a room](https://github.com/wlkr-si/kumo/milestone/6) | Pull one object out of a scan and move it in a new layout. The original room and its measurements stay unchanged. |
 
 Milestone 01 can ship independently. Existing recordings must still work without conversion. The next hardware experiment only needs a phone and a stable surface. A dedicated camera is needed to establish compatibility with that device.
 
