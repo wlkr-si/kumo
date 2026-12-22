@@ -1,8 +1,12 @@
 import { bounds, type Box, type Surface, type Cloud } from '../core/geometry.ts'
 import type { XYZ } from '../core/capture.ts'
 
-export function pointSelection(cloud: Cloud, limit: number, height: number) {
-  if (height >= cloud.bounds[4] && limit === cloud.hits.length) return { count: limit, bounds: cloud.bounds }
+export function pointSelection(
+  cloud: { positions: Float32Array; bounds: Box; count: number },
+  limit: number,
+  height: number,
+) {
+  if (height >= cloud.bounds[4] && limit === cloud.count) return { count: limit, bounds: cloud.bounds }
   const p = cloud.positions
   const box: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
   let count = 0

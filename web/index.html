@@ -9,199 +9,195 @@
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; worker-src blob:; connect-src 'none'"
     >
     <link rel="icon" href="MARK_DATA">
-    <title>kumo / viewer</title>
+    <title>kumo</title>
     <style id="style"></style>
   </head>
-  <body>
+  <body data-kind="none">
     <header>
       <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
       <div class="divider"></div>
-      <span id="name">Reference office</span><span id="source">Synthetic</span>
+      <h1 id="name">Kumo</h1>
+      <span id="source" hidden></span>
       <div class="spacer"></div>
-      <button type="button" id="guide" aria-label="Guide and shortcuts">Guide <kbd>?</kbd></button>
-      <button type="button" id="open" class="primary">
+      <button type="button" id="guide" aria-label="Guide and shortcuts">Guide</button>
+      <button type="button" id="open">
         <svg aria-hidden="true" viewBox="0 0 24 24">
           <path d="M3 18V6h7l2 3h9v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" />
-        </svg
-        >Open file
+        </svg>
+        <span>Open file</span>
       </button>
-      <input type="file" id="file" hidden accept=".kumo,.mp4,.mov,.m4v,video/mp4,video/quicktime">
+      <input
+        type="file"
+        id="file"
+        hidden
+        accept=".kumo,.json,.mp4,.mov,.m4v,video/mp4,video/quicktime,application/json"
+      >
     </header>
     <main>
-      <section id="stage" aria-label="Recording">
+      <section id="stage" aria-label="Room">
         <div id="canvas"></div>
+        <svg id="lines" aria-hidden="true"></svg>
+        <svg id="ruler" aria-hidden="true" hidden>
+          <line class="casing" />
+          <line class="ink" />
+          <circle r="5" />
+          <circle r="5" />
+        </svg>
+        <div id="tags"></div>
         <figure id="still" hidden>
           <canvas id="still-canvas" aria-label="Selected video frame" role="img"></canvas>
           <figcaption id="still-note" role="status"></figcaption>
         </figure>
         <div class="tools">
-          <fieldset class="modes" aria-label="View mode">
-            <button type="button" data-mode="points" aria-pressed="true">Points</button>
-            <button type="button" data-mode="mesh" aria-pressed="false">Mesh</button>
+          <fieldset class="modes" aria-label="View">
+            <button type="button" data-mode="points" aria-pressed="true">Colour</button>
+            <button type="button" data-mode="mesh" aria-pressed="false">Surface</button>
             <button type="button" data-mode="signal" aria-pressed="false">Signal</button>
           </fieldset>
           <div class="spacer"></div>
           <button type="button" id="measure" aria-label="Measure" aria-pressed="false" title="Measure (M)">
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="m3 16 13-13 5 5-13 13-5-5Zm4-4 2 2m1-5 2 2m1-5 2 2" />
-            </svg><span>Measure</span>
+            </svg>
+            <span>Measure</span>
           </button>
-          <button type="button" id="home" aria-label="Fit scan" title="Fit scan (F)">
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
+          <button type="button" id="top" aria-pressed="false" title="From above (T)">Top</button>
+          <button type="button" id="home" aria-label="Whole room" title="Whole room (F)">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />
+            </svg>
           </button>
         </div>
-        <div id="notice" role="status">Reading reference office…</div>
-        <div class="bottom">
-          <div class="line">
-            <span id="scale"></span
-            ><span id="legend"></span>
-            <div class="spacer"></div>
-            <button type="button" id="top" aria-pressed="false">Top view</button>
+        <div id="cutter">
+          <output id="height" for="cut">Full</output>
+          <input id="cut" type="range" min="0.05" max="1" step="0.01" value="1" aria-label="Height shown">
+        </div>
+        <div id="notice" role="status" hidden></div>
+        <div id="status" role="status" data-state="loading">
+          <p id="status-title">Opening</p>
+          <progress id="status-bar" max="1" aria-label="Progress"></progress>
+          <p id="status-detail"></p>
+          <div id="status-actions" hidden>
+            <button type="button" id="status-open" class="primary">Open file</button>
+            <button type="button" id="status-sample">See the sample office</button>
           </div>
+        </div>
+        <div class="bottom">
+          <span id="legend"></span>
           <div class="playback">
-            <button type="button" id="play" aria-label="Play scan">
+            <button type="button" id="play" aria-label="Play">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor" /></svg>
             </button>
             <input id="frame" type="range" min="0" max="1" value="1" step="any" aria-label="Time in seconds">
-            <output id="count">— / —</output>
+            <output id="count">—</output>
           </div>
         </div>
       </section>
-      <aside>
-        <section id="summary">
-          <div class="row">
-            <h1>Recording</h1>
-            <span class="live" id="duration">— s</span>
-          </div>
-          <div id="mobile-name"></div>
-          <figure id="preview">
-            <img alt="Original camera frame" id="photo">
-            <figcaption id="time"></figcaption>
-          </figure>
-          <dl>
-            <dt id="entity">Points</dt>
-            <dd id="total">—</dd>
-            <dt id="quality-label">High confidence</dt>
-            <dd id="quality">—</dd>
-            <dt id="grid-label">Depth grid</dt>
-            <dd id="grid">—</dd>
-            <dt>File size</dt>
-            <dd id="size">—</dd>
-          </dl>
-          <div id="warning" role="status" hidden></div>
+      <aside aria-label="Answers and recording">
+        <section id="answers" aria-label="Answers" hidden>
+          <ol id="answer-list"></ol>
         </section>
-        <section id="selection" aria-labelledby="selection-title">
-          <div class="row">
-            <h2 id="selection-title">Selection</h2>
-            <label class="at"
-              ><input
-                id="at"
-                type="number"
-                inputmode="decimal"
-                step="any"
-                aria-label="Time in seconds"
-                aria-describedby="selection-error"
-              ><span>s</span></label
-            >
-          </div>
-          <p id="selection-error" role="alert" hidden></p>
-          <dl>
-            <dt>Recording</dt>
-            <dd id="recording-id">—</dd>
-            <dt>Sample</dt>
-            <dd id="sample-index">—</dd>
-            <dt>Requested</dt>
-            <dd id="requested">—</dd>
-            <dt>Shown from</dt>
-            <dd id="actual">—</dd>
-            <dt>Gap</dt>
-            <dd id="gap">None</dd>
-          </dl>
-          <h3>Evidence for this sample</h3>
-          <dl id="operations"></dl>
-          <div class="example">
-            <code id="equivalent">./kumo describe dist/office.kumo</code
-            ><button type="button" id="copy-equivalent">Copy</button>
-          </div>
-        </section>
-        <section class="filters" id="geometry">
-          <h2>Geometry</h2>
-          <div id="point-settings">
-            <div class="row"><label for="voxel">Voxel size</label><output id="spacing">20 mm</output></div>
-            <input id="voxel" type="range" min="5" max="90" step="5" value="20">
-            <div class="row">
-              <label for="min">Confidence</label
-              ><select id="min">
-                <option value="0">All</option>
-                <option value="1" selected>Medium +</option>
-                <option value="2">High</option>
-              </select>
+        <div id="recording">
+          <section id="summary">
+            <figure id="preview">
+              <div id="photo"></div>
+              <figcaption id="time"></figcaption>
+            </figure>
+            <dl>
+              <dt>Duration</dt>
+              <dd id="duration">—</dd>
+              <dt id="entity">Points</dt>
+              <dd id="total">—</dd>
+              <dt id="quality-label">High confidence</dt>
+              <dd id="quality">—</dd>
+            </dl>
+            <div id="warning" role="status" hidden></div>
+          </section>
+          <details>
+            <summary>Details</summary>
+            <section id="selection">
+              <div class="row">
+                <label for="at">Selection</label>
+                <span class="at">
+                  <input
+                    id="at"
+                    type="number"
+                    inputmode="decimal"
+                    step="any"
+                    aria-describedby="selection-error"
+                  >
+                  s
+                </span>
+              </div>
+              <p id="selection-error" role="alert" hidden></p>
+              <dl>
+                <dt>Recording</dt>
+                <dd id="recording-id">—</dd>
+                <dt>Sample</dt>
+                <dd id="sample-index">—</dd>
+                <dt>Requested</dt>
+                <dd id="requested">—</dd>
+                <dt>Shown from</dt>
+                <dd id="actual">—</dd>
+                <dt>Gap</dt>
+                <dd id="gap">None</dd>
+                <dt id="grid-label">Depth grid</dt>
+                <dd id="grid">—</dd>
+                <dt>File size</dt>
+                <dd id="size">—</dd>
+                <dt class="scan-only">Span · m</dt>
+                <dd class="scan-only" id="span">—</dd>
+              </dl>
+              <dl id="operations"></dl>
+            </section>
+          </details>
+          <section class="actions">
+            <div id="mesh-settings" hidden>
+              <div class="row">
+                <label for="category">Surface</label>
+                <select id="category">
+                  <option value="">All classes</option>
+                </select>
+              </div>
+              <label class="row" for="wire">Wireframe <input id="wire" type="checkbox"></label>
             </div>
-          </div>
-          <div id="mesh-settings" hidden>
-            <div class="row">
-              <label for="category">Surface</label
-              ><select id="category">
-                <option value="">All classes</option>
-              </select>
-            </div>
-            <label class="row" for="wire">Wireframe <input id="wire" type="checkbox"></label>
-          </div>
-          <div class="row"><label for="cut">Height cut</label><output id="height">Full</output></div>
-          <input id="cut" type="range" min="1" max="100" value="100">
-          <div class="row"><span>Span · m</span><output id="span">—</output></div>
-        </section>
-        <section class="actions">
-          <button type="button" id="save" class="full">
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
-            ><span id="export">Export points · PLY</span>
-          </button>
-          <button type="button" id="save-frame" class="full">
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
-            ><span id="frame-export">Save frame · JPG</span>
-          </button>
-          <button type="button" id="copy" class="full">Copy JSON</button>
-        </section>
+            <button type="button" id="save" class="full scan-only">
+              <span id="export">Export points · PLY</span>
+            </button>
+            <button type="button" id="save-frame" class="full">
+              <span id="frame-export">Save frame · JPG</span>
+            </button>
+            <button type="button" id="copy" class="full">Copy JSON</button>
+          </section>
+        </div>
       </aside>
     </main>
-    <footer>
-      <span class="local"><i></i>Local only</span
-      ><span id="footnote">Drag to orbit · Shift to pan · Scroll to zoom</span>
-      <div class="spacer"></div>
-      <span>kumo / 0.1</span>
-    </footer>
-    <dialog id="help">
+    <dialog id="help" aria-labelledby="help-title">
       <div class="row">
-        <h2>Using Kumo</h2>
+        <h2 id="help-title">Using Kumo</h2>
         <button type="button" id="close" aria-label="Close guide">Close</button>
       </div>
+      <dl class="keys">
+        <dt>Turn</dt>
+        <dd>Drag, or arrow keys</dd>
+        <dt>Move</dt>
+        <dd>Shift-drag, or two fingers</dd>
+        <dt>Zoom</dt>
+        <dd>Scroll or pinch</dd>
+        <dt>Whole room</dt>
+        <dd><kbd>F</kbd></dd>
+        <dt>From above</dt>
+        <dd><kbd>T</kbd></dd>
+        <dt>Measure two points</dt>
+        <dd><kbd>M</kbd></dd>
+        <dt>Close an answer</dt>
+        <dd><kbd>Esc</kbd></dd>
+      </dl>
       <p>
-        Record on a LiDAR iPhone, then AirDrop the .kumo file to your Mac. Open it here or drop it onto the
-        scene. Files stay in this browser.
+        Drop a <code>.kumo</code> scan, a saved size answer or an H.264 clip on the page to open it. Files
+        stay on this computer. Check important sizes with a tape.
       </p>
-      <p>
-        You can also open an H.264 MP4 or MOV clip. Type a time or drag the timeline to show the frame on
-        screen at that moment. The arrow keys step one frame. A clip has no depth or scale, so it cannot be
-        measured on its own.
-      </p>
-      <p>
-        Drag to orbit. Shift-drag or use two fingers to pan. Pinch or scroll to zoom. Use <kbd>F</kbd> to fit,
-        <kbd>T</kbd> for a plan view, and <kbd>M</kbd> to pick two points. Press Escape to clear a
-        measurement.
-      </p>
-      <p>
-        Points show the sampled color. Signal shows ARKit confidence in mint, amber and red. The timeline
-        reveals accumulated points and the original image. Mesh is the final surface snapshot.
-      </p>
-      <p>
-        Voxel size controls how observations are combined. Height cut hides geometry above a level. Use the
-        CLI for full-resolution work. Check important dimensions with a tape.
-      </p>
-      <div class="example">
-        <code id="command">./kumo inspect dist/office.kumo</code
-        ><button type="button" id="copy-command">Copy</button>
-      </div>
-      <button type="button" id="sample">Open synthetic office</button>
+      <button type="button" id="sample">Open the sample office</button>
     </dialog>
     <script type="application/octet-stream" id="fixture">KUMO_FIXTURE</script>
     <script id="application"></script>
