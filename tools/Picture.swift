@@ -25,6 +25,7 @@ struct Panel: Decodable {
   let bytes: Int
   let turn: Int
   let crop: [Int]?
+  let scale: CGFloat?
   let label: String?
   let grid: Bool?
   let boxes: [[CGFloat]]?
@@ -66,6 +67,7 @@ struct Tile {
   let image: CGImage
   let crop: CGRect
   let scale: CGFloat
+  let imageHeight: Int
   let height: Int
 
   init(_ panel: Panel, input: FileHandle, panelWidth: Int) throws {
@@ -92,8 +94,13 @@ struct Tile {
     self.panel = panel
     self.image = image
     crop = CGRect(x: c[0], y: c[1], width: c[2], height: c[3])
-    scale = CGFloat(panelWidth) / crop.width
-    self.height = max(1, Int((crop.height * scale).rounded()))
+    scale = panel.scale ?? CGFloat(panelWidth) / crop.width
+    guard
+      scale.isFinite, scale > 0, crop.height * scale <= 100_000_000,
+      max(1, (crop.width * scale).rounded()) == CGFloat(panelWidth)
+    else { throw PictureFailure("Invalid picture scale") }
+    imageHeight = max(1, Int((crop.height * scale).rounded()))
+    self.height = panel.grid == true && imageHeight < 44 ? max(48, imageHeight + 24) : imageHeight
   }
 }
 
@@ -101,9 +108,7 @@ let white = CGColor(gray: 1, alpha: 1)
 let dark = CGColor(gray: 0.05, alpha: 0.91)
 let amber = CGColor(red: 1, green: 0.81, blue: 0.21, alpha: 1)
 
-func textLabel(
-  _ string: String, at point: CGPoint, in bounds: CGRect, on context: CGContext
-) {
+func makeLabel(_ string: String) -> (line: CTLine, width: CGFloat) {
   let attributes: [NSAttributedString.Key: Any] = [
     NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(
       "Menlo-Bold" as CFString, 14, nil),
@@ -111,10 +116,10 @@ func textLabel(
   ]
   let line = CTLineCreateWithAttributedString(
     NSAttributedString(string: string, attributes: attributes))
-  let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)).rounded(.up) + 10
-  let rect = CGRect(
-    x: max(bounds.minX, min(point.x, bounds.maxX - width)),
-    y: max(bounds.minY, min(point.y, bounds.maxY - 22)), width: width, height: 22)
+  return (line, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)).rounded(.up) + 10)
+}
+
+func drawLabel(_ line: CTLine, in rect: CGRect, on context: CGContext) {
   context.setFillColor(dark)
   context.fill(rect)
   context.saveGState()
@@ -124,6 +129,15 @@ func textLabel(
   context.textPosition = .zero
   CTLineDraw(line, context)
   context.restoreGState()
+}
+
+func textLabel(_ string: String, at point: CGPoint, in bounds: CGRect, on context: CGContext) {
+  let label = makeLabel(string)
+  guard label.width <= bounds.width, bounds.height >= 22 else { return }
+  let rect = CGRect(
+    x: max(bounds.minX, min(point.x, bounds.maxX - label.width)),
+    y: max(bounds.minY, min(point.y, bounds.maxY - 22)), width: label.width, height: 22)
+  drawLabel(label.line, in: rect, on: context)
 }
 
 func stroke(_ path: CGPath, on context: CGContext, color: CGColor, width: CGFloat) {
@@ -137,10 +151,44 @@ func stroke(_ path: CGPath, on context: CGContext, color: CGColor, width: CGFloa
   context.strokePath()
 }
 
-func gridStep(_ span: CGFloat) -> Int {
-  let target = max(1, span / 8)
-  let power = pow(10.0, floor(log10(target)))
-  return Int(([1.0, 2, 5, 10].first { $0 * power >= target } ?? 10) * power)
+func drawGrid(_ tile: Tile, in bounds: CGRect, on context: CGContext) {
+  let crop = tile.crop
+  let step = max(1, Int((max(crop.width, crop.height) / 10).rounded()))
+  let xs = stride(from: Int(crop.minX), to: Int(crop.maxX), by: step)
+  let ys = stride(from: Int(crop.minY), to: Int(crop.maxY), by: step)
+  let padded = tile.height > tile.imageHeight
+  let endY = CGFloat(tile.imageHeight)
+  let xLabelY = padded ? max(24, endY + 2) : 3
+  var labels: [CGRect] = []
+  let path = CGMutablePath()
+  for x in xs {
+    let u = (CGFloat(x) - crop.minX + 0.5) * tile.scale
+    path.addLines(between: [CGPoint(x: u, y: 0), CGPoint(x: u, y: padded ? xLabelY : endY)])
+  }
+  for y in ys {
+    let v = (CGFloat(y) - crop.minY + 0.5) * tile.scale
+    path.addLines(between: [CGPoint(x: 0, y: v), CGPoint(x: bounds.maxX, y: v)])
+  }
+  stroke(path, on: context, color: CGColor(gray: 1, alpha: 0.6), width: 0.75)
+  func place(_ line: CTLine, _ rect: CGRect) {
+    guard bounds.contains(rect),
+      !labels.contains(where: { $0.intersects(rect.insetBy(dx: -2, dy: -2)) })
+    else { return }
+    drawLabel(line, in: rect, on: context)
+    labels.append(rect)
+  }
+  for y in ys {
+    let v = (CGFloat(y) - crop.minY + 0.5) * tile.scale
+    let label = makeLabel("y \(y)")
+    let top = max(0, min(v - 11, endY - 22))
+    place(label.line, CGRect(x: 3, y: top, width: label.width, height: 22))
+  }
+  for x in xs {
+    let u = (CGFloat(x) - crop.minX + 0.5) * tile.scale
+    let label = makeLabel("x \(x)")
+    let left = u + 3 + label.width <= bounds.maxX ? u + 3 : u - 3 - label.width
+    place(label.line, CGRect(x: left, y: xLabelY, width: label.width, height: 22))
+  }
 }
 
 func draw(_ tile: Tile, at rect: PanelRect, on context: CGContext) {
@@ -150,6 +198,9 @@ func draw(_ tile: Tile, at rect: PanelRect, on context: CGContext) {
   context.clip(to: bounds)
 
   context.saveGState()
+  let photoBounds = CGRect(
+    x: 0, y: 0, width: tile.crop.width * tile.scale, height: tile.crop.height * tile.scale)
+  context.clip(to: photoBounds)
   context.scaleBy(x: tile.scale, y: tile.scale)
   context.translateBy(x: -tile.crop.minX, y: -tile.crop.minY)
   let w = CGFloat(tile.image.width)
@@ -170,30 +221,7 @@ func draw(_ tile: Tile, at rect: PanelRect, on context: CGContext) {
     CGPoint(x: (x - tile.crop.minX + 0.5) * tile.scale, y: (y - tile.crop.minY + 0.5) * tile.scale)
   }
   if tile.panel.grid == true {
-    let path = CGMutablePath()
-    let step = gridStep(tile.crop.width)
-    let xTicks = stride(
-      from: Int(ceil(tile.crop.minX / CGFloat(step))) * step, to: Int(tile.crop.maxX), by: step)
-    let yStep = gridStep(tile.crop.height)
-    let yTicks = stride(
-      from: Int(ceil(tile.crop.minY / CGFloat(yStep))) * yStep, to: Int(tile.crop.maxY), by: yStep)
-    for x in xTicks {
-      let u = position(CGFloat(x), 0).x
-      path.addLines(between: [CGPoint(x: u, y: 0), CGPoint(x: u, y: bounds.maxY)])
-    }
-    for y in yTicks {
-      let v = position(0, CGFloat(y)).y
-      path.addLines(between: [CGPoint(x: 0, y: v), CGPoint(x: bounds.maxX, y: v)])
-    }
-    stroke(path, on: context, color: CGColor(gray: 1, alpha: 0.6), width: 0.75)
-    for x in xTicks {
-      textLabel(
-        "x \(x)", at: CGPoint(x: position(CGFloat(x), 0).x + 3, y: 3), in: bounds, on: context)
-    }
-    for y in yTicks {
-      textLabel(
-        "y \(y)", at: CGPoint(x: 3, y: max(28, position(0, CGFloat(y)).y)), in: bounds, on: context)
-    }
+    drawGrid(tile, in: bounds, on: context)
   }
 
   let path = CGMutablePath()

@@ -10,6 +10,7 @@ export type PicturePanel = {
   bytes: number
   turn: ReturnType<typeof uprightTurn>
   crop?: PictureBox
+  scale?: number
   label?: string
   grid?: boolean
   boxes?: PictureBox[]
@@ -138,6 +139,23 @@ function transformBox(box: PictureBox, convert: (pixel: Pixel) => Pixel): Pictur
   return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
 }
 
+function checkZoom(zoom: PictureBox, box: PictureBox | null, points: PicturePoint[]) {
+  const [left, top, right, bottom] = zoom
+  const inside = (x: number, y: number) => x >= left && x <= right && y >= top && y <= bottom
+  const hidden = points.find(({ x, y }) => !inside(x, y))
+  const subject = hidden
+    ? `Point ${hidden.name}`
+    : box && (!inside(box[0], box[1]) || !inside(box[2], box[3]))
+      ? 'The box'
+      : null
+  if (subject)
+    throw new Refusal(
+      'outside_zoom',
+      `${subject} is outside the zoom. Enlarge the crop to include all marks.`,
+      'request',
+    )
+}
+
 function frameIndex(opened: OpenedScan, options: PictureOptions, picks: number[][]) {
   const { frame, time } = options
   if (frame !== undefined && time !== undefined) invalid('Choose either --frame N or --time S.')
@@ -238,6 +256,7 @@ export function planPicture(opened: OpenedScan, options: PictureOptions, saved?:
     const [u, v] = toPicture([x, y])
     return { x: u, y: v, name }
   })
+  if (displayZoom) checkZoom(displayZoom, displayBox, displayPoints)
   const crop: PictureBox | undefined = displayZoom
     ? [
         displayZoom[0],
@@ -246,12 +265,14 @@ export function planPicture(opened: OpenedScan, options: PictureOptions, saved?:
         displayZoom[3] - displayZoom[1] + 1,
       ]
     : undefined
-  const panelWidth = crop ? 1440 : Math.max(1200, size[0])
+  const scale = crop ? Math.min(1440 / crop[2], 1920 / crop[3]) : Math.max(1, 1200 / size[0])
+  const panelWidth = Math.max(1, Math.round((crop?.[2] ?? size[0]) * scale))
   const panel: PicturePanel = {
     offset: f.offset + f.width * f.height * 9,
     bytes: f.jpegBytes,
     turn,
     crop,
+    scale,
     grid,
     boxes: displayBox ? [displayBox] : [],
     points: displayPoints,
@@ -265,7 +286,7 @@ export function planPicture(opened: OpenedScan, options: PictureOptions, saved?:
       time: f.time,
       turn,
       uprightSize: size,
-      scale: panelWidth / (crop?.[2] ?? size[0]),
+      scale,
       cropOrigin: crop ? [crop[0], crop[1]] : [0, 0],
       marks: { box: displayBox, points: displayPoints },
       reference,
