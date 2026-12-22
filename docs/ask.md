@@ -55,11 +55,11 @@ Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlik
 ```
 
 - **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
-- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`.
+- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`. It has a panel for every pick.
 
 ## 3. Will it fit
 
-Pass the target opening or object size in metres with `--fit`:
+Measure the space, such as the opening or the shelf, and pass the size of the thing going into it to `--fit` in metres. `yes` means a thing that long fits inside the measured length:
 
 ```sh
 ./kumo size "$scan" \
@@ -68,7 +68,7 @@ Pass the target opening or object size in metres with `--fit`:
   --along level --fit 1.8 --picture "$out/desk-fit.png"
 ```
 
-The `fit` object gives `answer` (`yes`, `no`, or `too_close`) and `clearance` (`low` to `high`, metres and inches). It returns `too_close` whenever the error range overlaps the target size. Report the clearance range and the marked picture alongside the answer.
+The `fit` object gives `answer` (`yes`, `no`, or `too_close`) and `clearance` (`low` to `high`, metres and inches). It returns `too_close` whenever the range covers that size. Report the clearance range and the marked picture alongside the answer.
 
 For a box checked in several directions (width, depth, height), measure each direction with its own `--fit`:
 - If **any** direction is `no`, the answer is **no**.
@@ -78,8 +78,8 @@ For a box checked in several directions (width, depth, height), measure each dir
 ## 4. Where was it last seen
 
 1. Start with a `sheet` over the whole recording.
-2. Check every sheet after a sighting too, because an object can leave view and come back into view later.
-3. Narrow `--from` and `--to` around the latest sighting, then step through the final frames individually with `picture --frame N` until the object leaves view. In the office the monitor is still in the final frame, 17.
+2. Take the latest sighting and make narrower sheets of everything after it until `notShown` is 0 in each. An object can leave view and come back for only a frame or two.
+3. Open the last few frames that may show it with `picture --frame N`, zooming in, to settle which is the last. In the office the monitor is still in the final frame, 17.
 4. Save a marked picture of the last frame that shows it, with `--box` around the object:
 
 ```sh
@@ -89,8 +89,8 @@ For a box checked in several directions (width, depth, height), measure each dir
 Give the frame time (`time`) and the full `reference` from the JSON output. A sighting only says where the object was visible **then**, not where it is now.
 
 Before saying an object was **not seen in this recording**:
-- Cover the whole recording with several sheets of narrower spans until `largestStepSeconds` is about a second or less, and zoom into any lookalike with `picture --zoom`.
-- State what you looked over: the number of frames checked (`frames.length` vs `notShown`) and the largest `largestStepSeconds` across those sheets.
+- Cover the whole recording with narrower sheets until `notShown` is 0 in each, and zoom into any lookalike with `picture --zoom`. A sheet holds up to 60 frames, about 12 seconds of an ordinary scan.
+- State what you looked over: how many frames, and any you did not see. Small objects can be hard to make out in a thumbnail, so say if that applies.
 - Do not guess where it might be or claim it is absent from spans you did not inspect.
 
 ## Privacy

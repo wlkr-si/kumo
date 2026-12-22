@@ -54,21 +54,27 @@ function pick(text: string, option: string): PickAt {
 type Measured = Awaited<ReturnType<typeof measureSize>>
 
 async function evidence(path: string, out: string, opened: OpenedScan, scan: Scan, result: Measured) {
-  const { a, b } = result.picks[0]
-  const marks = [
-    { ...a, name: 'A' },
-    { ...b, name: 'B' },
-  ]
-  const frames = [...new Set(marks.map((m) => m.frame))].map((index) => {
+  const shown = result.picks.flatMap(({ a, b }, i) => {
+    const marks = [
+      { ...a, name: 'A' },
+      { ...b, name: 'B' },
+    ]
+    return [...new Set(marks.map((m) => m.frame))].map((index) => ({
+      pair: i + 1,
+      index,
+      here: marks.filter((m) => m.frame === index),
+    }))
+  })
+  const frames = shown.map(({ pair, index, here }) => {
     const f = scan.frames[index]
-    const here = marks.filter((m) => m.frame === index)
+    const [a, b] = here
     const panel = {
       offset: f.offset + 9 * f.width * f.height,
       bytes: f.jpegBytes,
       turn: uprightTurn(scan, index),
-      label: `frame ${index} · ${f.time.toFixed(2)} s`,
+      label: `${result.picks.length > 1 ? `pick ${pair} · ` : ''}frame ${index} · ${f.time.toFixed(2)} s`,
       points: here.map(({ x, y, name }) => ({ x, y, name })),
-      lines: here.length > 1 ? [[a.x, a.y, b.x, b.y] as [number, number, number, number]] : [],
+      lines: b ? [[a.x, a.y, b.x, b.y] as [number, number, number, number]] : [],
     }
     const { recordingId, sampleId } = sampleReference(opened, 'image', index)
     const reference = {
@@ -84,8 +90,8 @@ async function evidence(path: string, out: string, opened: OpenedScan, scan: Sca
   const { width, height } = await drawPicture({
     input: path,
     out,
-    columns: frames.length,
-    panelWidth: 1200,
+    columns: Math.min(2, frames.length),
+    panelWidth: frames.length > 1 ? 900 : 1200,
     panels: frames.map((f) => f.panel),
   })
   return { path: out, width, height, references: frames.map((f) => f.reference) }

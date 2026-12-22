@@ -31,16 +31,15 @@ function parseSeconds(text: string, flag: string): number {
 function parseCount(text: string | undefined): number {
   if (text === undefined) return defaultCount
   const trimmed = text.trim()
-  if (!/^\d+$/.test(trimmed)) invalid(`Give --count as a whole number from 1 to ${maxCount}.`)
+  if (!/^\d+$/.test(trimmed)) invalid(`Give --count as a whole number from 2 to ${maxCount}.`)
   const value = Number(trimmed)
-  if (!Number.isSafeInteger(value) || value < 1 || value > maxCount)
-    invalid(`Give --count as a whole number from 1 to ${maxCount}.`)
+  if (!Number.isSafeInteger(value) || value < 2 || value > maxCount)
+    invalid(`Give --count as a whole number from 2 to ${maxCount}.`)
   return value
 }
 
 function pickFrames(candidates: { index: number; frame: Frame }[], count: number) {
   if (candidates.length <= count) return candidates
-  if (count === 1) return [candidates[0]]
   const chosen = new Set<number>([0, candidates.length - 1])
   const start = candidates[0].frame.time
   const end = candidates[candidates.length - 1].frame.time
@@ -85,9 +84,10 @@ function layout(sizes: Pixel[]) {
 const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000
 
 export function planSheet(opened: OpenedScan, options: SheetOptions) {
-  const available = recordingSpan(opened.timeline)
-  if (!available || !opened.index.frames.length)
+  const spanned = recordingSpan(opened.timeline)
+  if (!spanned || !opened.index.frames.length)
     throw new Refusal('sample_out_of_range', 'This scan has no image samples to show.', 'unavailable')
+  const available = spanned.map(round)
   const count = parseCount(options.count)
   const from = options.from === undefined ? available[0] : parseSeconds(options.from, '--from')
   const to = options.to === undefined ? available[1] : parseSeconds(options.to, '--to')
@@ -107,7 +107,7 @@ export function planSheet(opened: OpenedScan, options: SheetOptions) {
     )
   const inSpan = opened.index.frames
     .map((frame, index) => ({ index, frame }))
-    .filter(({ frame }) => frame.time >= from && frame.time <= to)
+    .filter(({ frame }) => round(frame.time) >= from && round(frame.time) <= to)
   if (!inSpan.length)
     throw new Refusal(
       'out_of_range',
