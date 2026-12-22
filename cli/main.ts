@@ -65,9 +65,11 @@ const usage = [
   '  ./kumo picture SCAN NEW.png --ref JSON_OR_FILE',
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
-  '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40]',
+  '  ./kumo mcp  Serve read-only room tools to an AI app over stdio. See docs/connect.md.',
+  '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
+  '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
   '          One contact sheet of upright thumbnails evenly spread in time. First and last frames',
-  '          in the span are always included; --count is capped at 60. See docs/ask.md.',
+  '          in an unpaged span are included. The maximum count is 60. See docs/ask.md.',
   '  ./kumo measure SCAN --a frame,x,y --b frame,x,y [--known metres]',
   '  ./kumo size SCAN --a frame,x,y --b frame,x,y [--a ... --b ...]  Length with a likely range',
   '          [--along line|up|level] [--fit METRES] [--picture NEW.png]',
@@ -830,12 +832,19 @@ function fail(error: unknown) {
   process.stderr.write(`${JSON.stringify({ error })}\n`)
   process.exitCode = 1
 }
-const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, rooms, sheet, size }
+async function mcp(argv: string[]) {
+  if (argv.length)
+    throw new Error('Use ./kumo mcp without arguments. Connect over standard input and output.')
+  const { serve } = await import('../mcp/server.ts')
+  serve()
+}
+const tools: Record<string, (argv: string[]) => Promise<unknown>> = { picture, rooms, sheet, size, mcp }
 async function start() {
   const [action, ...rest] = process.argv.slice(2)
   if (!Object.hasOwn(tools, action ?? '')) return run()
   try {
-    print(await tools[action](rest))
+    const result = await tools[action](rest)
+    if (result !== undefined) print(result)
   } catch (e) {
     if (e instanceof RecordingError && !(e instanceof Refusal)) refuse(e.issue)
     else throw e

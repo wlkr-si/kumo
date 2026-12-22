@@ -1,9 +1,20 @@
 #!/bin/bash
 set -euo pipefail
-root="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$(/usr/bin/dirname "$0")" && pwd)"
 if [[ ! -f "$root/dist/cli.mjs" ]]; then
     printf 'Run npm ci and npm run build in %s first.\n' "$root" >&2
     exit 1
+fi
+if [[ "${1:-}" == mcp ]]; then
+    for runtime in "$(command -v node || true)" /opt/homebrew/bin/node /usr/local/bin/node \
+        /opt/homebrew/opt/node@*/bin/node /usr/local/opt/node@*/bin/node \
+        "${HOME:-/var/empty}"/.nvm/versions/node/*/bin/node; do
+        if [[ -x "$runtime" ]] && "$runtime" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2>/dev/null; then
+            exec "$runtime" "$root/dist/cli.mjs" "$@"
+        fi
+    done
+    echo 'Kumo needs Node.js 22 or newer. Install it or include its bin folder in the MCP server PATH.' >&2
+    exit 5
 fi
 case "${1:-}" in
     viewer) printf '%s\n' "$root/dist/index.html" ;;

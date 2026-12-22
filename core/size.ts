@@ -28,6 +28,7 @@ const limits = {
   disagreeMetres: 0.03,
   disagreeFraction: 0.03,
   otherViews: 6,
+  levelHeightGapMetres: 0.08,
   otherViewSpreadMetres: 0.15,
 }
 
@@ -231,7 +232,7 @@ function sameView(a: Frame, b: Frame) {
   )
 }
 
-function viewCount(scan: Scan, ends: End[]) {
+function viewCount(scan: Scan, ends: PickAt[]) {
   const views: Frame[] = []
   for (const index of ends.map((e) => e.frame).sort((a, b) => a - b)) {
     const f = scan.frames[index]
@@ -259,13 +260,29 @@ async function sighting(scan: Scan, index: number, point: XYZ) {
   return { x, y }
 }
 
-async function otherViews(scan: Scan, points: [XYZ, XYZ], used: number[]) {
+async function otherViews(scan: Scan, points: [XYZ, XYZ], pairs: [End, End][], views: number) {
+  const used = [...new Set(pairs.flat().map((e) => e.frame))]
+  const first = pairs.map(([a]) => a)
+  const second = pairs.map(([, b]) => b)
   const candidates = []
   for (let frame = 0; frame < scan.frames.length; frame++) {
     if (used.includes(frame)) continue
     const a = await sighting(scan, frame, points[0]),
       b = await sighting(scan, frame, points[1])
-    if (a || b) candidates.push({ frame, time: round(scan.frames[frame].time), a, b })
+    if (!a && !b) continue
+    const addsView =
+      !!a &&
+      !!b &&
+      Math.min(viewCount(scan, [...first, { frame, ...a }]), viewCount(scan, [...second, { frame, ...b }])) >
+        views
+    candidates.push({
+      frame,
+      time: round(scan.frames[frame].time),
+      shows: a && b ? 'both' : a ? 'a' : 'b',
+      addsView,
+      a,
+      b,
+    })
   }
   const taken = used.map((i) => scan.frames[i])
   const covered = [0, 0]
@@ -284,7 +301,7 @@ async function otherViews(scan: Scan, points: [XYZ, XYZ], used: number[]) {
       )
       if (spread < limits.otherViewSpreadMetres) continue
       const seen = (c.a ? 1 / (1 + covered[0]) : 0) + (c.b ? 1 / (1 + covered[1]) : 0)
-      const value = seen * Math.min(1.5, spread)
+      const value = (c.addsView ? 4 : c.a && c.b ? 2 : 0) + seen * Math.min(1.5, spread)
       if (value > score) {
         best = c
         score = value
@@ -311,6 +328,7 @@ function describeEnd(end: End) {
     samples: end.samples,
     spreadMetres: round(end.spread),
     edge: end.edge,
+    ...(end.edge ? { edgeReason: 'Multiple depths nearby. The nearer surface was used.' } : {}),
     ...(end.behind === undefined ? {} : { behindMetres: round(end.behind) }),
     world: end.world.map(round),
   }
@@ -391,6 +409,14 @@ export async function measureSize(
   const ends = pairs.flat()
   const reasons: string[] = []
   if (views < 2) reasons.push('single view')
+  if (along === 'level') {
+    for (const [i, distance] of distances.entries()) {
+      if (distance.up > limits.levelHeightGapMetres)
+        reasons.push(
+          `Pair ${i + 1}: ends differ in height by ${round(distance.up)} m. Check both marks are on the same level surface.`,
+        )
+    }
+  }
   if (ends.some((e) => e.level === 0)) reasons.push('low depth confidence')
   if (
     Math.max(...values) - Math.min(...values) >
@@ -452,6 +478,6 @@ export async function measureSize(
       up: round(distances[i].up),
       level: round(distances[i].level),
     })),
-    otherViews: await otherViews(scan, [centreOf(0), centreOf(1)], [...new Set(ends.map((e) => e.frame))]),
+    otherViews: await otherViews(scan, [centreOf(0), centreOf(1)], pairs, views),
   }
 }

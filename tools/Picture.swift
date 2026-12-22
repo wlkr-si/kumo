@@ -35,7 +35,7 @@ struct Panel: Decodable {
 
 struct Spec: Decodable {
   let input: String
-  let out: String
+  let out: String?
   let columns: Int
   let panelWidth: Int
   let panels: [Panel]
@@ -52,6 +52,7 @@ struct Output: Encodable {
   let width: Int
   let height: Int
   let panels: [PanelRect]
+  let jpeg: Data?
 }
 
 struct ErrorOutput: Encodable {
@@ -286,7 +287,7 @@ func writeExclusive(_ data: Data, to path: String) throws {
 
 func render(_ spec: Spec) throws -> Output {
   var existing = stat()
-  if lstat(spec.out, &existing) == 0 {
+  if let out = spec.out, lstat(out, &existing) == 0 {
     throw PictureFailure("Output already exists. Choose a new path.", code: "output_exists")
   }
   guard
@@ -321,17 +322,38 @@ func render(_ spec: Spec) throws -> Output {
   context.translateBy(x: 0, y: CGFloat(height))
   context.scaleBy(x: 1, y: -1)
   for (tile, rect) in zip(tiles, rects) { draw(tile, at: rect, on: context) }
+  guard let image = context.makeImage() else {
+    throw PictureFailure("Could not render the picture")
+  }
+  if spec.out == nil {
+    for quality in [0.88, 0.7, 0.5, 0.32, 0.18, 0.08] {
+      let data = NSMutableData()
+      guard
+        let encoder = CGImageDestinationCreateWithData(
+          data, UTType.jpeg.identifier as CFString, 1, nil)
+      else { throw PictureFailure("Could not create the JPEG encoder") }
+      let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+      CGImageDestinationAddImage(encoder, image, options)
+      guard CGImageDestinationFinalize(encoder) else {
+        throw PictureFailure("Could not encode the JPEG")
+      }
+      if data.length <= 650_000 {
+        return Output(width: width, height: height, panels: rects, jpeg: data as Data)
+      }
+    }
+    throw PictureFailure("Picture too large. Zoom in or request fewer panels.")
+  }
   let png = NSMutableData()
   guard
-    let image = context.makeImage(),
+    let out = spec.out,
     let encoder = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
   else { throw PictureFailure("Could not create the PNG encoder") }
   CGImageDestinationAddImage(encoder, image, nil)
   guard CGImageDestinationFinalize(encoder) else {
     throw PictureFailure("Could not encode the PNG")
   }
-  try writeExclusive(png as Data, to: spec.out)
-  return Output(width: width, height: height, panels: rects)
+  try writeExclusive(png as Data, to: out)
+  return Output(width: width, height: height, panels: rects, jpeg: nil)
 }
 
 do {

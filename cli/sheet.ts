@@ -2,14 +2,14 @@ import { lstat } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Refusal } from '../core/select.ts'
-import { planSheet } from '../core/sheet.ts'
+import { planSheet, type SheetOptions } from '../core/sheet.ts'
 import { drawPicture } from './draw.ts'
 import { fileRefusal, requireOutputFolder, withScan } from './files.ts'
 
-const help = 'Use ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40].'
+const help = 'Use ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N].'
 
 function parseSheet(argv: string[]) {
-  const numeric = new Set(['--from', '--to', '--count'])
+  const numeric = new Set(['--from', '--to', '--count', '--page'])
   const args: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
@@ -31,6 +31,7 @@ function parseSheet(argv: string[]) {
       from: { type: 'string' },
       to: { type: 'string' },
       count: { type: 'string' },
+      page: { type: 'string' },
     },
   })
 }
@@ -64,9 +65,13 @@ export async function sheet(argv: string[]) {
   })
   if (existing) throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(out)
+  return renderSheet(input, values, out)
+}
+
+export function renderSheet(input: string, values: SheetOptions, out?: string) {
   return withScan(input, async ({ path, opened }) => {
     const { spec, result } = planSheet(opened, values)
-    const { width, height } = await drawPicture({ input: path, out, ...spec })
-    return { path: out, width, height, ...result }
+    const { width, height, jpeg } = await drawPicture({ input: path, out, ...spec })
+    return { path: out, jpeg, width, height, ...result }
   })
 }

@@ -8,6 +8,7 @@ export type SheetOptions = {
   from?: string
   to?: string
   count?: string
+  page?: string
 }
 
 const defaultCount = 40
@@ -122,7 +123,12 @@ export function planSheet(opened: OpenedScan, options: SheetOptions) {
       'No frames in this span have stored images. Choose another span.',
       'unavailable',
     )
-  const chosen = pickFrames(candidates, count)
+  const pages = Math.ceil(candidates.length / count)
+  const page = options.page === undefined ? undefined : Number(options.page)
+  if (page !== undefined && (!/^\d+$/.test(options.page?.trim() ?? '') || page < 1 || page > pages))
+    invalid(`Choose --page from 1 to ${pages} for this span and count.`)
+  const chosen =
+    page === undefined ? pickFrames(candidates, count) : candidates.slice((page - 1) * count, page * count)
   const panels: PicturePanel[] = []
   const sizes: Pixel[] = []
   const frames = chosen.map(({ index, frame }) => {
@@ -153,6 +159,8 @@ export function planSheet(opened: OpenedScan, options: SheetOptions) {
       panelWidth,
       totalInSpan: inSpan.length,
       missingImages: inSpan.length - candidates.length,
+      pages,
+      page: page ?? null,
       notShown: candidates.length - chosen.length,
       largestStepSeconds: largestStepSeconds === null ? null : round(largestStepSeconds),
       frames,

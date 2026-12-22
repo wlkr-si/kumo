@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { planPicture } from '../core/picture.ts'
+import { planPicture, type PictureOptions } from '../core/picture.ts'
 import { Refusal } from '../core/select.ts'
 import { drawPicture } from './draw.ts'
 import { fileRefusal, readReference, requireOutputFolder, withScan } from './files.ts'
@@ -30,10 +30,20 @@ export async function picture(argv: string[]) {
   if (existing) throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(out)
   const saved = ref === undefined ? undefined : await readReference(ref, 'a picture reference')
+  return renderPicture(input, options, out, saved)
+}
+
+export function renderPicture(input: string, options: PictureOptions, out?: string, saved?: unknown) {
   return withScan(input, async ({ path, opened }) => {
     const { panelWidth, panel, result } = planPicture(opened, options, saved)
-    const { width, height } = await drawPicture({ input: path, out, columns: 1, panelWidth, panels: [panel] })
-    return { path: out, ...result, width, height }
+    const { width, height, jpeg } = await drawPicture({
+      input: path,
+      out,
+      columns: 1,
+      panelWidth,
+      panels: [panel],
+    })
+    return { path: out, jpeg, ...result, width, height }
   })
 }
 

@@ -19,13 +19,13 @@ export type PicturePanel = {
 }
 export type PictureSpec = {
   input: string
-  out: string
+  out?: string
   columns: number
   panelWidth: number
   panels: PicturePanel[]
 }
 
-type PictureOptions = {
+export type PictureOptions = {
   frame?: string
   time?: string
   box?: string

@@ -9,7 +9,7 @@
     "compare": "node --experimental-strip-types tools/compare.mjs",
     "device": "node tools/device.mjs",
     "package": "npm run build && node tools/package.mjs",
-    "check": "tsc --noEmit && biome lint core cli web tools/*.mjs"
+    "check": "tsc --noEmit && biome lint core cli mcp web tools/*.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -17,7 +17,9 @@
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@fontsource-variable/space-grotesk": "5.3.1",
-    "three": "0.187.0"
+    "@modelcontextprotocol/server": "2.6.0",
+    "three": "0.187.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
