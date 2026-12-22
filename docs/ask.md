@@ -34,25 +34,28 @@ Then save a full picture with a coordinate grid, and zoom in to read exact edges
 
 ## 2. How big
 
-Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Repeat `--a` and `--b` to add picks from more than one camera position; each end may use its own frame.
+Pick both ends on zoomed, gridded pictures and pass them to `./kumo size`. Unlike `measure` (which uses the depth grid), `size` takes upright full-resolution picture pixels `frame,x,y`. Pick a few pixels inside the object's edge, not on the background beside it. Repeat `--a` and `--b` from frames taken at different positions. A long object can use a different frame for each end (`--a F1,x1,y1 --b F2,x2,y2`).
 
 ```sh
 ./kumo size "$scan" \
+  --a 1,12,64 --b 1,86,56 \
   --a 4,22,59 --b 4,93,56 \
-  --a 5,11,57 --b 5,77,56 \
-  --picture "$out/desk-size.png"
+  --along level --picture "$out/desk-size.png"
 ```
 
-- **More than one view.** A single frame gives `confidence: "low"` with reason `"single view"`. Check `otherViews` in the JSON result for frames from different positions that also see both ends, zoom in on them with `picture --grid --zoom`, and add another `--a`/`--b` pair.
+- **More than one view.** A single frame gives `confidence: "low"` with reason `"single view"`, and neighbouring frames may not separate views enough. Check `otherViews` in the JSON result for frames from different positions that also see both ends, zoom in on them with `picture --grid --zoom`, and add another `--a`/`--b` pair until `views` is 2 or more.
 - **Which axis (`--along`).** Default `line` is the straight-line distance between the two points. Use `--along up` for a vertical height and `--along level` for a horizontal span (such as a width across a desk or doorway even if the two points sit at slightly different heights).
-- **Height to the floor.** Pick a visible floor point in front of the object (not straight underneath it where it is hidden). Use `--along up` so horizontal offset does not inflate the height:
+- **Height to the floor.** Pick a visible floor point in front of the object (not straight underneath it where it is hidden). Use `--along up` so horizontal offset does not inflate the height, and repeat from a second frame (two view or floor picks) so `views` is 2 or more:
 
 ```sh
-./kumo size "$scan" --a 4,22,59 --b 4,22,85 --along up --picture "$out/desk-height.png"
+./kumo size "$scan" \
+  --a 3,109,58 --b 3,106,84 \
+  --a 17,94,56 --b 17,94,85 \
+  --along up --picture "$out/desk-height.png"
 ```
 
 - **Range and confidence.** Report the length with its `range` (`low` to `high`, `plusMinus`, in metres and inches). When `confidence` is `"low"`, state the `reasons` (for example `single view`, `low depth confidence`, `picks disagree`, `edge depth ambiguous`, or `far from the camera`) and do not present the number as exact.
-- **Evidence picture.** Always pass `--picture NEW.png` and keep the saved `references` so the owner can check which exact pixels were measured.
+- **Check the evidence picture.** Always pass `--picture NEW.png`, open it to verify that `A` and `B` landed on the intended surface rather than the background, and keep the saved `references`.
 
 ## 3. Will it fit
 
@@ -60,8 +63,8 @@ Pass the target opening or object size in metres with `--fit`:
 
 ```sh
 ./kumo size "$scan" \
+  --a 1,12,64 --b 1,86,56 \
   --a 4,22,59 --b 4,93,56 \
-  --a 5,11,57 --b 5,77,56 \
   --along level --fit 1.8 --picture "$out/desk-fit.png"
 ```
 
@@ -75,8 +78,8 @@ For a box checked in several directions (width, depth, height), measure each dir
 ## 4. Where was it last seen
 
 1. Start with a `sheet` over the whole recording.
-2. Narrow `--from` and `--to` toward the end of the recording around the last thumbnail where the object appears.
-3. Step through the final frames individually with `picture --frame N` until the object leaves view.
+2. Check every sheet after a sighting too, because an object can leave view and come back into view later.
+3. Narrow `--from` and `--to` around the latest sighting, then step through the final frames individually with `picture --frame N` until the object leaves view.
 4. Save a marked picture of the last frame that shows it, with `--box` around the object:
 
 ```sh
@@ -85,10 +88,10 @@ For a box checked in several directions (width, depth, height), measure each dir
 
 Give the frame time (`time`) and the full `reference` from the JSON output. A sighting only says where the object was visible **then**, not where it is now.
 
-If the object never appears:
-- Say clearly that it was **not seen in this recording**.
-- State what you looked over: the number of frames checked (`frames.length` vs `notShown`) and the `largestStepSeconds` between them.
-- Do not guess where it might be or claim it is absent from parts you did not inspect.
+Before saying an object was **not seen in this recording**:
+- Cover the whole recording with several sheets of narrower spans until `largestStepSeconds` is about a second or less, and zoom into any lookalike with `picture --zoom`.
+- State what you looked over: the number of frames checked (`frames.length` vs `notShown`) and the largest `largestStepSeconds` across those sheets.
+- Do not guess where it might be or claim it is absent from spans you did not inspect.
 
 ## Privacy
 
