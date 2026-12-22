@@ -64,6 +64,7 @@ const usage = [
   '          [--along line|up|level] [--fit METRES] [--picture NEW.png]',
   '          x,y are upright full-resolution picture pixels, unlike measure. Repeat --a and --b to add',
   '          picks and views; each end may use its own frame. --fit answers yes, no or too_close.',
+  '          Pick a few pixels inside the object: a pick on an edge (behindMetres) makes --fit too_close.',
   '  ./kumo blend SCAN NEW_DIRECTORY [--class floor] [--crop BOX]',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',

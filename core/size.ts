@@ -30,7 +30,7 @@ const limits = {
   otherViewSpreadMetres: 0.15,
 }
 
-type Sample = { depth: number; confidence: number }
+type Sample = { depth: number; confidence: number; under: boolean }
 type End = PickAt & {
   time: number
   stored: Pixel
@@ -40,6 +40,7 @@ type End = PickAt & {
   spread: number
   edge: boolean
   weak: boolean
+  behind?: number
   world: XYZ
   ray: XYZ
   sigmaDepth: number
@@ -79,10 +80,14 @@ async function neighbourhood(scan: Scan, f: Frame, [sx, sy]: Pixel) {
     for (let i = 0; i < count; i++) {
       const d = depth.getFloat32(4 * i, true)
       if (Number.isFinite(d) && d > 0 && confidence[i] <= 2)
-        samples.push({ depth: d, confidence: confidence[i] })
+        samples.push({ depth: d, confidence: confidence[i], under: x0 + i === cx && y === cy })
     }
   }
   return samples
+}
+
+function surfaceGap(depth: number) {
+  return Math.max(limits.surfaceGapMetres, limits.surfaceGapFraction * depth)
 }
 
 function surfaces(samples: Sample[]) {
@@ -91,8 +96,7 @@ function surfaces(samples: Sample[]) {
   for (const sample of sorted) {
     const group = groups.at(-1)
     const last = group?.at(-1)?.depth ?? 0
-    const gap = Math.max(limits.surfaceGapMetres, limits.surfaceGapFraction * last)
-    if (group && sample.depth - last <= gap) group.push(sample)
+    if (group && sample.depth - last <= surfaceGap(last)) group.push(sample)
     else groups.push([sample])
   }
   return groups
@@ -129,7 +133,10 @@ async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
   const near = groups[0]
   const depth = median(near.map((s) => s.depth))
   const level = Math.floor(median(near.map((s) => s.confidence)))
-  const spread = near[near.length - 1].depth - near[0].depth
+  const deepest = near[near.length - 1].depth
+  const spread = deepest - near[0].depth
+  const under = samples.find((s) => s.under)
+  const behind = under && under.depth - deepest > surfaceGap(deepest) ? under.depth : undefined
   const [fx, fy, cx, cy] = f.intrinsics
   const world = transform(f.pose, ((stored[0] - cx) * depth) / fx, ((cy - stored[1]) * depth) / fy, -depth)
   const sensor =
@@ -144,6 +151,7 @@ async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
     spread,
     edge: groups.length > 1,
     weak: groups.length > 1 && near.length < 3,
+    behind,
     world,
     ray: minus(world, position(f)).map((v) => v / depth) as XYZ,
     sigmaDepth: Math.hypot(sensor, spread / 4),
@@ -201,8 +209,8 @@ function sameView(a: Frame, b: Frame) {
 
 function viewCount(scan: Scan, ends: End[]) {
   const views: Frame[] = []
-  for (const end of ends) {
-    const f = scan.frames[end.frame]
+  for (const index of ends.map((e) => e.frame).sort((a, b) => a - b)) {
+    const f = scan.frames[index]
     if (!views.some((other) => sameView(other, f))) views.push(f)
   }
   return views.length
@@ -214,15 +222,16 @@ async function sighting(scan: Scan, index: number, point: XYZ) {
   const z = -dot(delta, axis(f, 2))
   if (z <= 0.2) return null
   const [fx, fy, cx, cy] = f.intrinsics
-  const sx = cx + (dot(delta, axis(f, 0)) * fx) / z,
-    sy = cy - (dot(delta, axis(f, 1)) * fy) / z
+  const sx = Math.round(cx + (dot(delta, axis(f, 0)) * fx) / z),
+    sy = Math.round(cy - (dot(delta, axis(f, 1)) * fy) / z)
   const mx = f.imageWidth * 0.02,
     my = f.imageHeight * 0.02
   if (sx < mx || sy < my || sx > f.imageWidth - 1 - mx || sy > f.imageHeight - 1 - my) return null
-  const tolerance = Math.max(limits.surfaceGapMetres, limits.surfaceGapFraction * z)
+  const tolerance = surfaceGap(z)
   const samples = await neighbourhood(scan, f, [sx, sy])
-  if (!samples.some((s) => s.confidence > 0 && Math.abs(s.depth - z) <= tolerance)) return null
-  const [x, y] = toUpright(f, uprightTurn(scan, index), [Math.round(sx), Math.round(sy)])
+  const agrees = samples.some((s) => s.under && s.confidence > 0 && Math.abs(s.depth - z) <= tolerance)
+  if (!agrees || samples.some((s) => z - s.depth > tolerance)) return null
+  const [x, y] = toUpright(f, uprightTurn(scan, index), [sx, sy])
   return { x, y }
 }
 
@@ -278,8 +287,13 @@ function describeEnd(end: End) {
     samples: end.samples,
     spreadMetres: round(end.spread),
     edge: end.edge,
+    ...(end.behind === undefined ? {} : { behindMetres: round(end.behind) }),
     world: end.world.map(round),
   }
+}
+
+function samePick(a: PickAt, b: PickAt) {
+  return a.frame === b.frame && a.x === b.x && a.y === b.y
 }
 
 function fits(low: number, high: number, metres: number) {
@@ -293,12 +307,26 @@ export async function measureSize(
   const pairs: [End, End][] = []
   for (const [i, first] of a.entries()) {
     const second = b[i]
-    if (first.frame === second.frame && first.x === second.x && first.y === second.y)
+    if (samePick(first, second))
       throw new Refusal(
         'identical_ends',
         `Pair ${i + 1}: both ends are the same pixel. Pick the two opposite ends of the object.`,
         'request',
         { pick: first },
+      )
+    const repeated = a
+      .slice(0, i)
+      .findIndex(
+        (other, j) =>
+          (samePick(other, first) && samePick(b[j], second)) ||
+          (samePick(other, second) && samePick(b[j], first)),
+      )
+    if (repeated >= 0)
+      throw new Refusal(
+        'duplicate_pick',
+        `Pair ${i + 1} repeats pair ${repeated + 1}. A repeated pick adds no evidence, so give each pair once.`,
+        'request',
+        { pair: i + 1, repeats: repeated + 1 },
       )
     pairs.push([await pickEnd(scan, first, `--a ${i + 1}`), await pickEnd(scan, second, `--b ${i + 1}`)])
   }
@@ -339,6 +367,14 @@ export async function measureSize(
   )
     reasons.push('picks disagree')
   if (ends.some((e) => e.weak)) reasons.push('edge depth ambiguous')
+  const onEdge = pairs.flatMap(([p, q], i) => [
+    ...(p.behind === undefined ? [] : [`--a ${i + 1}`]),
+    ...(q.behind === undefined ? [] : [`--b ${i + 1}`]),
+  ])
+  if (onEdge.length)
+    reasons.push(
+      `${onEdge.join(' and ')} on an edge between two surfaces: move a few pixels inside the object`,
+    )
   if (ends.some((e) => e.depth > limits.farMetres)) reasons.push('far from the camera')
   const centreOf = (side: 0 | 1) => [0, 1, 2].map((i) => mean(pairs.map((p) => p[side].world[i]))) as XYZ
   return {
@@ -361,7 +397,12 @@ export async function measureSize(
       : {
           fit: {
             ...length(fit),
-            answer: fits(low, high, fit),
+            ...(onEdge.length
+              ? {
+                  answer: 'too_close',
+                  why: 'A pick sits on an edge between two surfaces, so this length may run to the wrong object. Move it a few pixels inside the object and measure again.',
+                }
+              : { answer: fits(low, high, fit) }),
             clearance: {
               ...length(value - fit),
               low: round(low - fit),
