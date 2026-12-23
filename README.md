@@ -2,7 +2,7 @@
 
 [kumo.wlkr.si](https://kumo.wlkr.si)
 
-Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a room once with a phone. After that, a person or an AI can look around it, measure it and check every answer against the original picture.
+Kumo gives AI agents the ability to see, understand and plan changes to the physical world. Record a place with a device you already own. An agent can explore the recording, measure what it sees and show you the evidence in the conversation where you asked.
 
 **Today** you can:
 
@@ -12,9 +12,9 @@ Kumo is the tape measure of the future. It brings the physical world into digita
 
 Scans stay on your devices. Pictures leave only when you share them or connect an AI app, which receives the ones it asks for.
 
-**Next goal** — [Connect recordings of the same place](https://github.com/wlkr-si/kumo/milestone/4), so an old sighting stays tied to the view it came from.
+**What we're building next** — Ask an agent to [draw your office to scale](https://github.com/wlkr-si/kumo/milestone/8), then [plan a router installation](https://github.com/wlkr-si/kumo/milestone/9). You should see where the router goes, how the cable reaches your computer and how much to buy. The first whole-home goal is comparing two-router layouts across rooms.
 
-[Roadmap](https://github.com/wlkr-si/kumo/issues/1) · [Next work](https://github.com/wlkr-si/kumo/issues/12) · [Agent guide](AGENTS.md) · [How Kumo works](docs/roadmap.md)
+[Tracking issue](https://github.com/wlkr-si/kumo/issues/1) · [Roadmap](docs/roadmap.md) · [Agent guide](AGENTS.md)
 
 ## Try it on a Mac
 
