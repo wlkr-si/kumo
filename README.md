@@ -1,7 +1,5 @@
 # Kumo
 
-[![Part of WLKR.SI](https://wlkr.si/badge.svg)](https://wlkr.si)
-
 Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a room once with a phone. After that, a person or an AI can look around it, measure it and check every answer against the original picture.
 
 **Today** you can:
