@@ -8,8 +8,9 @@
     "build": "node tools/build.mjs",
     "compare": "node --experimental-strip-types tools/compare.mjs",
     "device": "node tools/device.mjs",
+    "site": "node tools/site.mjs",
     "package": "npm run build && node tools/package.mjs",
-    "check": "tsc --noEmit && biome lint core cli mcp web tools/*.mjs"
+    "check": "tsc --noEmit && biome lint core cli mcp web site/*.ts site/*.mjs tools/*.mjs"
   },
   "engines": {
     "node": ">=22"

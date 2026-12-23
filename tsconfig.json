@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target":"ES2023","module":"ESNext","moduleResolution":"Bundler",
     "lib":["ES2023","DOM","DOM.Iterable"],"types":["node"],
-    "strict":true,"skipLibCheck":true,"noEmit":true,"allowImportingTsExtensions":true
+    "strict":true,"skipLibCheck":true,"noEmit":true,"allowImportingTsExtensions":true,"resolveJsonModule":true
   },
-  "include":["core/**/*.ts","cli/**/*.ts","mcp/**/*.ts","web/**/*.ts"]
+  "include":["core/**/*.ts","cli/**/*.ts","mcp/**/*.ts","web/**/*.ts","site/**/*.ts"]
 }
