@@ -51,3 +51,6 @@
 - 2026-12-22 · Merged rooms by name (#52), the server for AI apps (#53) and the 3D room (#54). Each had a review by a different model and every finding that would break something was fixed.
 - 2026-12-22 · Proved the whole path on main: Claude Code and Codex each measured the synthetic office with no hints, and both answers opened in one 3D room with identical numbers. Closed #47, #48, #49 and milestone 04. #1 stays open. Next is milestone 05, starting with #12.
 - 2026-12-23 · [#1](https://github.com/wlkr-si/kumo/issues/1) now starts with a scaled office plan (#58) and agent-controlled views (#59). The first planning demonstration is a router and cable run (#64), followed by a connected home and two-router comparison. #12 moved to milestone 07. Fixed-camera history and the key-finding demonstration are deferred.
+- 2026-12-23 · Plow started on all active milestones 05 to 12 from wlkr-si/kumo@981cc6f: #58 to #70, #11 and #12. Six deferred issues stay out. First batch is #58, #59 and #12 against the contract in [milestone-05](milestone-05.md).
+- 2026-12-23 · Shane allowed only Claude Opus 5.6 and Claude Sonnet 5.6 for every role in this run. The filter applies to each `yoke` refresh and changes no global setting.
+- 2026-12-23 · The Mac was overloaded at the start, so worktree builds share one lock and reuse the compiled Swift helpers.
