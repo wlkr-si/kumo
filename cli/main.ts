@@ -43,6 +43,7 @@ import { resolveInput, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
+import { view } from './view.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
@@ -83,6 +84,11 @@ const usage = [
   '  ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html]  See the room in 3D in the browser',
   '          Each answer is a reference or a whole size result, drawn where it was measured. The offline page',
   '          is kept in ~/Library/Caches/Kumo and replaced each time. --page writes it and opens nothing.',
+  '  ./kumo view ROOM NEW.png [--preset overview|top|inside | --eye x,y,z --target x,y,z]  Draw the room',
+  '          [--fov DEGREES] [--look colour|surface] [--cut METRES|none] [--size 960x720] [--point x,y,z]...',
+  '  ./kumo view ROOM NEW.png --ref JSON_OR_FILE  Draw the same view again. No window opens. See docs/view.md.',
+  '          Places are metres in the scan, Y up. The cut is metres above the floor. Each --point reports',
+  '          where that place lands and whether something is in front of it. Hatching means nothing was scanned.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
@@ -848,6 +854,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   rooms,
   sheet,
   size,
+  view,
   mcp,
 }
 async function start() {
