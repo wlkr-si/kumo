@@ -1,14 +1,14 @@
 # Working on Kumo
 
-Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Judge every change by whether a person or an AI can visibly do something new.
+Kumo gives AI agents the ability to see, understand and plan changes to the physical world. Judge a change by the request an agent can now fulfill and the result a person can see.
 
-**Current goal** — [Connect recordings of the same place](https://github.com/wlkr-si/kumo/milestone/4), so an old sighting stays tied to the view it came from.
+**Current goal** — [Draw my room](https://github.com/wlkr-si/kumo/milestone/8). Start with [#58, a scaled overhead plan](https://github.com/wlkr-si/kumo/issues/58) or [#59, agent-controlled views](https://github.com/wlkr-si/kumo/issues/59). Together they let an agent answer one request with a drawing and two views. Next, [plan a router installation](https://github.com/wlkr-si/kumo/milestone/9) with a measured cable route.
 
-To answer a question from a scan, follow [docs/ask.md](docs/ask.md), or [connect an AI app](docs/connect.md). To show someone the answer, use `./kumo open` ([3D view](docs/view.md)). To build, start with [#12, linking recordings to a place](https://github.com/wlkr-si/kumo/issues/12). Keep the owner's part to ordinary recordings and a few tape readings. Use the [live milestones](https://github.com/wlkr-si/kumo/milestones) for current status.
+The owner records a place and asks a question. Agents handle inspection, alignment, calculations and rendering. Deliver images and supporting data directly to the calling agent. Keep the iPhone focused on capture and reuse external tools such as Blender through Baku where useful. For current operations, see [asking questions](docs/ask.md), [connecting an AI app](docs/connect.md) and [opening a 3D view](docs/view.md).
 
 ## Pick up a task
 
-1. Read the [roadmap](docs/roadmap.md) and the [pinned tracker](https://github.com/wlkr-si/kumo/issues/1). Start with the earliest open milestone. Take an open child issue whose blockers are closed and which has no active owner. If an issue was assigned explicitly, follow that scope.
+1. Read the [roadmap](docs/roadmap.md) and the [pinned tracker](https://github.com/wlkr-si/kumo/issues/1). Start with the lowest numbered open milestone by title. Take an open child issue whose blockers are closed and which has no active owner. Skip deferred work. If an issue was assigned explicitly, follow that scope.
 2. Read its acceptance criteria. Confirm the current command with `./kumo --help` after [building](docs/build.md). For a baseline use `./kumo inspect dist/office.kumo` and `./kumo quality dist/office.kumo`.
 3. Keep one observable outcome per change. Include the issue number, exact commands, a success, a failure and any unverified device behavior. Keep status and dependencies on GitHub.
 

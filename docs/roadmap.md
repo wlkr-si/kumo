@@ -1,52 +1,51 @@
-# What Kumo is for
+# Kumo gives agents a way to plan changes to the physical world
 
-Kumo is the tape measure of the future. It brings the physical world into digital form, and connects the human world with AI. Scan a place once, then a person or an AI can look around it, measure it and build from it, with the original picture behind every answer.
+Record a place with a device you already have. Ask your usual AI agent for a plan. It should be able to look around, compare options and show you exactly what it means in the conversation.
 
-A useful recording can answer a question that nobody thought to ask at capture time. Keep the original observations available so another person, tool or future model can check an answer and improve it.
+The first whole-home question is **where to put two Wi-Fi routers and how to connect them**. Answering it needs a reliable drawing, routes through real rooms and a way to compare results. We can prove the first two in one office before reconstructing a house.
 
-**Next change** — [Link recordings to a place](https://github.com/wlkr-si/kumo/issues/12). You can already [see a room in 3D](view.md), and [any AI app](connect.md) can look around it, measure it and say where something was last seen. Follow the [pinned issue](https://github.com/wlkr-si/kumo/issues/1) for the live plan.
+[Tracker and dependencies](https://github.com/wlkr-si/kumo/issues/1) · [Current capabilities](../README.md) · [Connect an agent](connect.md)
 
-## The demonstration we are building toward
+## First demonstration
 
-Scan an office with an iPhone. Later, put the phone on a shelf, record an ordinary video and move a keyring across the desk. Give an agent the two files and no description of the room.
+> I want to install a Wi-Fi router in my office and run Ethernet to my computer. Figure out where I should put it, show me how to route the cable cleanly, and tell me how much cable to buy. Show me your plan.
 
-- **Will this box fit on the shelf?** Show which edges were measured, how much clearance remains and what needs a tape check.
-- **Where were my keys last visible?** Return the frame, time and image region. Add a position on the desk only if the view has been checked against that surface.
-- **What is behind the box?** If no view shows it, say so. Identify the view that would settle the question.
-- **Can I rearrange this desk?** Export an editable object at the recorded scale. Keep the proposed position separate from the original observation.
+Give the agent a named scan and that prompt. The person recording the office should never need to supply coordinates, trace walls, label equipment or operate a modeling tool.
 
-The same evidence should be usable from a command, a viewer and an external agent. An answer that cannot be checked against its source is unfinished.
+1. **Draw the room.** Return a scaled overhead drawing and two useful perspectives. Anchor dimensions to observed surfaces and show where coverage ends.
+2. **Compare placements.** Explain the tradeoff between plausible locations. Keep assumed power, network access and equipment positions visible as assumptions.
+3. **Trace a route.** Measure every bend and vertical run. Show the measured path, extra allowance and purchase recommendation separately. Flag obstacles and unobserved sections.
+4. **Show the result.** Put the same proposal on the plan, an angled 3D view and an original camera image. Preserve the recording so the agent can revise the proposal or compare another option.
+
+Use the [generated office](../tools/Fixture.swift) for public proof. Its 2 m desk gives a scale check. Its two walls make an invented closed perimeter easy to spot. A proposed route with two perpendicular 2 m legs and a 0.5 m rise totals 4.5 m before slack. A route through a desk leg should trigger a warning.
+
+Repeat the request privately on an existing, authorized office scan. Keep real images, scans, derivatives and paths local. Record synthetic and real-room outcomes separately. A route through visible geometry says nothing about wiring behind a wall or measured Wi-Fi coverage.
 
 ## Delivery order
 
-Kumo 0.1 reads [KUMO/1](recording.md), records synchronized keyframes on supported iPhones, measures and exports geometry. Milestones 01 to 04 are complete and the rest is planned. [GitHub milestones](https://github.com/wlkr-si/kumo/milestones) track progress and open dependencies.
+Choose work by the numbered titles below. GitHub assigns milestone URLs independently of delivery order. The [tracker](https://github.com/wlkr-si/kumo/issues/1) holds current status, dependencies and proof.
 
-| Milestone | What must work for completion |
+| Milestone | What the agent can deliver |
 | --- | --- |
-| [01 · Two inputs](https://github.com/wlkr-si/kumo/milestone/1) | Retrieve an image at a requested time from a scan and an ordinary H.264 clip. Both clients agree on the actual time and which measurements are possible. |
-| [02 · Continuous capture](https://github.com/wlkr-si/kumo/milestone/2) | Share one recording from a real iPhone. Recover usable images through missing depth and an interrupted write. Measure timing, heat, drops, size and seek cost. |
-| [03 · Film once, ask anything](https://github.com/wlkr-si/kumo/milestone/3) | From one ordinary scan, answer how big, will it fit and where was it last seen. Show the picture, give a likely error range and say when the scan cannot tell. Check a few sizes with a tape. |
-| [04 · Let any AI into the room](https://github.com/wlkr-si/kumo/milestone/7) | See a scanned room in 3D and open it by name. Any AI app can look around, measure and answer questions about it, without anyone typing commands or file paths. |
-| [05 · One place](https://github.com/wlkr-si/kumo/milestone/4) | Check a second view against landmarks withheld from calibration. Move the camera and prove the old alignment stops applying. |
-| [06 · Camera history](https://github.com/wlkr-si/kumo/milestone/5) | Retrieve a short interval from a real supported recorder. Match an exported clip, including an event across a segment boundary and an explicit recording gap. |
-| [07 · Rearrange a room](https://github.com/wlkr-si/kumo/milestone/6) | Pull one object out of a scan and move it in a new layout. The original room and its measurements stay unchanged. |
+| [05 · Draw my room](https://github.com/wlkr-si/kumo/milestone/8) | A dimensioned plan, two matching perspectives and an explanation of missing coverage. |
+| [06 · Plan inside my room](https://github.com/wlkr-si/kumo/milestone/9) | A router placement and cable purchase recommendation illustrated on a plan, a render and a photograph. |
+| [07 · Understand my home](https://github.com/wlkr-si/kumo/milestone/4) | A connected plan assembled from overlapping recordings, with uncertain joins and gaps visible. |
+| [08 · Plan my network](https://github.com/wlkr-si/kumo/milestone/10) | Two-router alternatives with estimated coverage, cable runs and installation tradeoffs. Compare with measured signal readings where available. |
+| [09 · Understand what's in it](https://github.com/wlkr-si/kumo/milestone/11) | An inventory of individual objects and their relationships, including which connections are actually visible. |
+| [10 · Visualize possibilities](https://github.com/wlkr-si/kumo/milestone/6) | A desk from a product link, a shelf and lighting shown in the office, with clearances and competing layouts. |
+| [11 · Explore my world](https://github.com/wlkr-si/kumo/milestone/12) | A walkthrough with matching photographic and architectural views of the current and proposed home. |
+| [12 · Keep it current](https://github.com/wlkr-si/kumo/milestone/5) | A comparison across observations that identifies changes, stale plans and areas that were simply out of view. |
 
-Milestone 01 can ship independently. Existing recordings must still work without conversion. The next hardware experiment only needs a phone and a stable surface. A dedicated camera is needed to establish compatibility with that device.
+## How the pieces fit
 
-## What must survive a change of camera
+- **Capture.** The iPhone is one source. Keep the recording independent of the device and model. A video can supply useful pictures even when it lacks scale. Preserve original files, sample times, poses, calibration and gaps.
+- **Space.** Keep a place separate from its recordings. Track spatial transforms and clock offsets independently, with evidence, uncertainty and validity intervals. Preserve earlier mappings when a correction arrives.
+- **Planning.** Give agents general operations for inspecting geometry, placing objects, measuring paths and comparing alternatives. Let external tools handle specialized work such as radio propagation or rendering in Blender through Baku.
+- **Visualization.** Return images and structured data through the CLI and MCP. Keep observed surfaces, reconstructions, inferences and proposals distinguishable in every view. A person can open a viewer for closer inspection.
+- **Evidence.** Keep decisions in the shared core. Link claims back to a recording, time and region. Withhold unsupported measurements. Preserve local operation and use generated data for public examples.
 
-- **Recording.** Keep the source file and its original time base. One device can produce many recordings. A clip can be useful even when the device is unknown.
-- **Streams.** Each observation has a stable reference and its own sampling time, encoding and units. Video, depth, confidence, pose, camera calibration and independent readings can arrive at different rates. Preserve gaps, tracking changes and quality.
-- **Time and space.** A camera may have an accurate clock and an unknown viewpoint, or a checked viewpoint and a bad clock. Keep clock and coordinate mappings independent. Specify the evidence, uncertainty and time span for each mapping.
-- **Place.** A place links separate recordings over time. Keep old alignments and observations when the room changes. A pixel in a calibrated view defines a ray. Locating an object along that ray requires additional evidence, such as contact with a known surface.
-- **Results.** Save the source references, method, version, uncertainty and corrections with each result. A reconstructed surface, a predicted label and a proposed furniture layout carry different meanings.
+## Completed work and backlog
 
-## Decisions to test
+Milestones [01](https://github.com/wlkr-si/kumo/milestone/1) through [04](https://github.com/wlkr-si/kumo/milestone/7) established [scan and video access](video.md), [continuous iPhone capture](continuous.md), [measurement and sighting answers](ask.md) and [named rooms](rooms.md) accessible to agents and the [3D viewer](view.md). Use a KUMO/1 keyframe scan for the first planning work.
 
-Start with one shared reader and two input adapters. Keep the existing strict v1 parser. Start video support with a file on disk. A network connection, paid service or model account should never be necessary to try the example.
-
-For continuous capture, compare a native fragmented movie plus an indexed [MCAP](https://mcap.dev/) sensor log with a single MCAP carrying the same encoded data. Choose after measurement on a phone. Preserve a single shareable item and document the semantics either way.
-
-Before considering training, compare identical footage with video only, video plus the first two seconds of depth, and all observations. Record wrong answers, justified uncertainty and useful answers against known outcomes. Better models should be able to rerun the same comparison.
-
-For fixed cameras, prove exported video first. Add one local recorder integration for an owner-selected interval. Consider live streaming only after demonstrating a need that stored footage cannot meet.
+[Deferred issues](https://github.com/wlkr-si/kumo/issues?q=is%3Aissue%20is%3Aopen%20label%3Adeferred) preserve the fixed-camera, key-finding and archive work, wider continuous-format support and remaining inspection improvements. Revisit them when a specific user request needs them.
