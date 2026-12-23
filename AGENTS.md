@@ -27,6 +27,7 @@ To answer a question from a scan, follow [docs/ask.md](docs/ask.md), or [connect
 | Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, `core/size.ts`, `core/picture.ts`, [KUMO/1](docs/recording.md) |
 | Rooms and answers | `core/rooms.ts`, `cli/rooms.ts`, `core/answer.ts` |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, [ask guide](docs/ask.md) |
+| Website | `site/`, [how it is made](site/README.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.

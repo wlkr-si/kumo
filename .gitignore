@@ -3,6 +3,8 @@
 .build/
 dist/
 node_modules/
+site/public/cloud.js
+.wrangler/
 *.xcodeproj/
 *.xcarchive/
 *.xcuserstate
