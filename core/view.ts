@@ -144,7 +144,20 @@ async function cellSize(scan: Scan) {
   return Math.min(high, Math.max(low, 1.2 * (sizes[sizes.length >> 1] ?? high)))
 }
 
-export async function roomCloud(
+const clouds = new WeakMap<Scan, Promise<RoomCloud>>()
+
+export function roomCloud(scan: Scan, options?: Parameters<typeof readCloud>[1]) {
+  if (options) return readCloud(scan, options)
+  let cloud = clouds.get(scan)
+  if (!cloud) {
+    cloud = readCloud(scan)
+    clouds.set(scan, cloud)
+    cloud.catch(() => clouds.delete(scan))
+  }
+  return cloud
+}
+
+async function readCloud(
   scan: Scan,
   {
     minConfidence = 1,
@@ -226,7 +239,7 @@ export async function roomCloud(
     }
     progress?.(index + 1, scan.frames.length)
   }
-  if (!cells.count && valid && minConfidence > 0) return roomCloud(scan, { minConfidence: 0, progress })
+  if (!cells.count && valid && minConfidence > 0) return readCloud(scan, { minConfidence: 0, progress })
   const kept = surfaceOnly(cells, Math.min(4, 1 + Math.floor(scan.frames.length / 60)))
   return gather(cells, kept, reached, { valid, high, minConfidence, voxel: cells.voxel })
 }
