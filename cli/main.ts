@@ -39,6 +39,7 @@ import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
+import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
 import { resolveInput, rooms } from './rooms.ts'
@@ -73,6 +74,8 @@ const usage = [
   '  ./kumo picture SCAN NEW.png --ref JSON_OR_FILE',
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
+  '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
+  '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
@@ -874,6 +877,7 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   picture,
+  plan,
   places,
   proposal,
   rooms,
