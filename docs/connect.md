@@ -28,6 +28,8 @@ Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where
 
 The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and never change a scan. [Proposals](proposals.md) are kept apart from it. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
 
+While the app runs, Kumo keeps what it worked out for the last three rooms it was asked about, so the next question about one is quicker. It drops a room ten minutes after its last use, drops them all when they pass 1 GB of memory, and reads a scan again once its file has been changed, replaced or removed.
+
 ## Where the pictures go
 
 A picture in a tool result reaches the app, but many apps do not show it to you. Claude Code gives it to the model, and its reply is text only. So Kumo also keeps each picture as a file and the app puts it in the reply as a Markdown image. An app that shows local images shows it in the conversation. Others show its name or path, which you can open on the Mac that runs Kumo.

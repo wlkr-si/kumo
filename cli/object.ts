@@ -1,6 +1,7 @@
 import { extname, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
+import type { Scan } from '../core/capture.ts'
 import {
   briefList,
   briefObject,
@@ -13,7 +14,7 @@ import {
   readLayout,
   readObjects,
 } from '../core/object.ts'
-import { Refusal } from '../core/recording.ts'
+import { type OpenedScan, Refusal } from '../core/recording.ts'
 import {
   exists,
   fileRefusal,
@@ -32,9 +33,22 @@ function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
 
+const sets = new WeakMap<Scan, ReturnType<typeof readObjects>>()
+
+async function objectsOf(opened: OpenedScan, scan: Scan) {
+  let reading = sets.get(scan)
+  if (!reading) {
+    reading = readObjects(opened, scan)
+    sets.set(scan, reading)
+    reading.catch(() => sets.delete(scan))
+  }
+  const set = await reading
+  return { ...set, observed: set.observed.slice() }
+}
+
 export function showObjects(input: string, pick?: ObjectPick) {
   return withScan(input, async ({ opened, scan }) => {
-    const set = await readObjects(opened, scan)
+    const set = await objectsOf(opened, scan)
     if (!pick) return listObjects(set)
     return describeObject(set, await pickObject(set, scan, pick))
   })
@@ -42,7 +56,7 @@ export function showObjects(input: string, pick?: ObjectPick) {
 
 export function briefObjects(input: string, pick?: ObjectPick) {
   return withScan(input, async ({ opened, scan }) => {
-    const set = await readObjects(opened, scan)
+    const set = await objectsOf(opened, scan)
     if (!pick) return briefList(set)
     return briefObject(set, await pickObject(set, scan, pick))
   })
@@ -61,7 +75,7 @@ export async function exportTo(
     throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
   await requireOutputFolder(path)
   return withScan(input, async ({ opened, scan }) => {
-    const set = await readObjects(opened, scan)
+    const set = await objectsOf(opened, scan)
     const object = await pickObject(set, scan, pick)
     const { bytes, manifest } = await exportObject(set, scan, object, { format, at, close, wholeRoom })
     try {
@@ -87,7 +101,7 @@ export async function takeLayout(
     throw fileRefusal(e, 'input')
   })
   const read = await withScan(input, async ({ opened, scan }) => {
-    const set = await readObjects(opened, scan)
+    const set = await objectsOf(opened, scan)
     const object = await pickObject(set, scan, pick)
     const moved = readLayout(set, object, bytes)
     return { moved, equipment: movedEquipment(object, moved) }

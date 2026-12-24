@@ -4,6 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
+import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
 import { briefObjects } from '../cli/object.ts'
 import { renderOverlay } from '../cli/overlay.ts'
@@ -536,5 +537,6 @@ function createServer() {
 }
 
 export function serve() {
+  keepScans()
   serveStdio(createServer)
 }
