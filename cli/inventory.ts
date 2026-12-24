@@ -506,12 +506,12 @@ async function rejectedIn(value: unknown, own: string) {
     if (room.recording.recordingId !== recording)
       throw invalid('Give recording as the full ID of the other scan.')
     const inventory = await inventoryOf(room)
-    const { id, from, box } = inventory.things[indexOf(inventory, other)]
-    return anchorOf({
-      id,
-      from,
-      box: boxOf(room.base, inventory.things[indexOf(inventory, other)].points) ?? box,
-    })
+    try {
+      return anchorOf(inventory.things[indexOf(inventory, other)])
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e
+      throw new Refusal(e.issue.code, `In the other scan: ${e.issue.message}`, e.issue.kind, e.details)
+    }
   })
 }
 
