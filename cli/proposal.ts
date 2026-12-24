@@ -8,7 +8,7 @@ import {
   type Alternative,
   checkAnchors,
   compare,
-  content,
+  type Damaged,
   type Document,
   edited,
   empty,
@@ -22,7 +22,11 @@ import {
   proposalName,
   readDocument,
   type Recording,
+  refuseDamaged,
+  sameDocument,
   stale,
+  storedAlternative,
+  storedHeader,
 } from '../core/proposal.ts'
 import { type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import { fold } from '../core/rooms.ts'
@@ -96,53 +100,72 @@ async function names(path: string) {
   }
 }
 
-async function readProposal(id: string): Promise<Proposal | null> {
+const proposalFolders = async () => (await names(store())).filter((id) => /^proposal-[0-9a-f]{8}$/.test(id))
+
+function reasonFor(e: unknown) {
+  if (e instanceof Refusal) return e.issue.message
+  if (e instanceof SyntaxError) return 'It is not valid JSON.'
+  return errorCode(e) ? `It cannot be read (${errorCode(e)}).` : 'Its contents are not what Kumo writes.'
+}
+
+async function readProposal(id: string): Promise<Proposal | Damaged | null> {
   const folder = join(store(), id)
-  const header = await readJson<Header>(join(folder, 'proposal.json'))
-  if (!header) return null
-  if (header.version !== 1 || header.id !== id || !header.name || !header.recording?.sha256)
-    throw new Error('damaged')
-  const alternatives: Alternative[] = []
-  for (const name of await names(folder)) {
-    if (!/^alt-[0-9a-f]{8}\.json$/.test(name)) continue
-    const alternative = (await readJson<Alternative>(join(folder, name))) as Alternative
-    if (alternative.version !== 1 || `${alternative.id}.json` !== name || !alternative.revisions.length)
-      throw new Error('damaged')
-    for (const revision of alternative.revisions) readDocument(revision as Document)
-    alternatives.push(alternative)
+  const known: { name?: string; recordingId?: string } = {}
+  let name = 'proposal.json'
+  try {
+    const raw = await readJson<Partial<Header>>(join(folder, name))
+    if (raw === null) return null
+    if (typeof raw.name === 'string' && raw.name) known.name = raw.name
+    if (typeof raw.recording?.recordingId === 'string') known.recordingId = raw.recording.recordingId
+    const header = storedHeader(raw, id)
+    const alternatives: Alternative[] = []
+    for (const entry of await readdir(folder)) {
+      if (!/^alt-[0-9a-f]{8}\.json$/.test(entry)) continue
+      name = entry
+      alternatives.push(storedAlternative(await readJson(join(folder, name)), name.slice(0, -5)))
+    }
+    alternatives.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
+    return { ...header, alternatives }
+  } catch (e) {
+    return { id, ...known, reason: `${name}: ${reasonFor(e)}` }
   }
-  alternatives.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
-  return { ...header, alternatives }
 }
 
 async function load() {
   const proposals: Proposal[] = []
-  const damaged: string[] = []
-  for (const id of await names(store())) {
-    if (!/^proposal-[0-9a-f]{8}$/.test(id)) continue
-    try {
-      const proposal = await readProposal(id)
-      if (proposal) proposals.push(proposal)
-    } catch (e) {
-      if (e instanceof Refusal) {
-        if (e.issue.code === 'proposals_unreadable') throw e
-      }
-      damaged.push(id)
-    }
+  const damaged: Damaged[] = []
+  for (const id of await proposalFolders()) {
+    const read = await readProposal(id)
+    if (read && 'reason' in read) damaged.push(read)
+    else if (read) proposals.push(read)
   }
   proposals.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
   return { proposals, damaged }
 }
 
-async function stored(query: string) {
+async function find(query: string, recording: Recording, deleted = false) {
   const { proposals, damaged } = await load()
-  if (damaged.includes(query))
-    throw new Refusal(
-      'proposals_invalid',
-      `The files of ${query} are damaged and were left untouched. Fix them or move the folder aside: ${where}. Recordings are unaffected.`,
-      'invalid',
+  refuseDamaged(proposals, damaged, query, recording, where)
+  return findProposal(proposals, query, recording, deleted)
+}
+
+async function reread(id: string, recording: Recording, deleted = false) {
+  const read = await readProposal(id)
+  if (read && 'reason' in read) refuseDamaged([], [read], id, recording, where)
+  return findProposal(read ? [read as Proposal] : [], id, recording, deleted)
+}
+
+async function madeSince(name: string, recording: Recording) {
+  for (const id of await proposalFolders()) {
+    const header = await readJson<Header>(join(store(), id, 'proposal.json')).catch(() => null)
+    if (
+      typeof header?.name === 'string' &&
+      fold(header.name) === fold(name) &&
+      header.recording?.recordingId === recording.recordingId
     )
-  return proposals
+      return reread(id, recording)
+  }
+  return null
 }
 
 type Save = (proposal: string, name: string, value: unknown) => Promise<void>
@@ -171,6 +194,12 @@ async function change<T extends { changed: boolean }>(
     lock = await takeLock(join(store(), 'proposals.lock'))
     return await work(write)
   } catch (e) {
+    if (e instanceof Refusal && e.issue.code === 'settings_busy')
+      throw new Refusal(
+        'proposals_busy',
+        'Another Kumo command is still saving a proposal, so nothing was changed. Try again when it has finished.',
+        'request',
+      )
     if (e instanceof RecordingError || !errorCode(e)) throw e
     throw new Refusal(
       'proposals_unwritable',
@@ -184,6 +213,14 @@ async function change<T extends { changed: boolean }>(
 
 const header = ({ alternatives: _, ...rest }: Proposal): Header => rest
 const named = ({ id, name }: { id: string; name: string }) => ({ id, name })
+const unnamed = {
+  version: 1 as const,
+  id: '',
+  name: '',
+  createdAt: '',
+  deletedAt: null,
+  recording: { recordingId: '', sha256: '', bytes: 0 },
+}
 const newId = (kind: 'proposal' | 'alt') => `${kind}-${randomBytes(4).toString('hex')}`
 const referenceTo = (proposal: Header, alternative: Alternative, revision: number) => ({
   kind: 'proposal' as const,
@@ -214,7 +251,11 @@ export async function listProposals(input?: string, deleted = false) {
             ...(a.deletedAt ? { deletedAt: a.deletedAt } : {}),
           })),
       })),
-    ...(damaged.length ? { damaged } : {}),
+    ...(damaged.length
+      ? {
+          damaged: damaged.filter((d) => !room || (d.recordingId ?? room.recordingId) === room.recordingId),
+        }
+      : {}),
   }
 }
 
@@ -245,33 +286,47 @@ export async function createProposal(input: string, query: string, alternatives:
   const byId = query.startsWith('proposal-')
   const name = byId ? query : proposalName(query, 'proposal')
   const wanted = wantedAlternatives(alternatives)
-  return withRoom(input, ({ opened, scan, recording }) =>
-    change(dryRun, async (save) => {
-      const all = await stored(query)
-      const here = byId ? all : all.filter((p) => p.recording.recordingId === recording.recordingId)
-      const known = byId || here.some((p) => fold(p.name) === fold(name))
+  return withRoom(input, async ({ opened, scan, recording }) => {
+    const { proposals, damaged } = await load()
+    const here = byId ? proposals : proposals.filter((p) => p.recording.recordingId === recording.recordingId)
+    const known = here.some((p) => (byId ? p.id === name : fold(p.name) === fold(name)))
+    if (!known) refuseDamaged(proposals, damaged, name, recording, where)
+    const before = known || byId ? findProposal(here, name, recording) : null
+    const planned: { name: string; document: Document; copied?: { id: string; revision: number } }[] = []
+    for (const { name, from, lists } of wanted) {
+      let base = empty
+      let copied: { id: string; revision: number } | undefined
+      if (from !== undefined) {
+        const draft = planned.find((p) => fold(p.name) === fold(from))
+        const stored = before?.alternatives.some((a) => a.id === from || fold(a.name) === fold(from))
+        if (draft && !stored) base = draft.document
+        else {
+          const source = findAlternative(before ?? { ...unnamed, name, alternatives: [] }, from)
+          base = latest(source)
+          copied = { id: source.id, revision: latest(source).revision }
+        }
+      }
+      const document = await checkAnchors(readDocument(lists, base), opened, scan)
+      planned.push({ name, document, copied })
+    }
+    return change(dryRun, async (save) => {
       const now = new Date().toISOString()
-      const proposal: Proposal = known
-        ? findProposal(here, name, recording)
-        : {
-            version: 1,
-            id: newId('proposal'),
-            name,
-            recording,
-            createdAt: now,
-            deletedAt: null,
-            alternatives: [],
-          }
+      const found = before ? await reread(before.id, recording) : await madeSince(name, recording)
+      const proposal: Proposal = found ?? {
+        ...unnamed,
+        id: newId('proposal'),
+        name,
+        recording,
+        createdAt: now,
+        alternatives: [],
+      }
       const added = new Set<Alternative>()
       const results: Alternative[] = []
-      for (const { name, from, lists } of wanted) {
-        const base = from === undefined ? empty : latest(findAlternative(proposal, from))
-        const document = await checkAnchors(readDocument(lists, base), opened, scan)
+      for (const { name, document, copied } of planned) {
         const existing = proposal.alternatives.find((a) => fold(a.name) === fold(name))
         if (existing) {
           findAlternative(proposal, existing.id)
-          const same = [existing.revisions[0], latest(existing)].some((r) => content(r) === content(document))
-          if (!same)
+          if (![existing.revisions[0], latest(existing)].some((r) => sameDocument(r, document)))
             throw new Refusal(
               'name_taken',
               `"${proposal.name}" already has an alternative called "${existing.name}" with other contents. Revise it, or choose another name.`,
@@ -280,6 +335,16 @@ export async function createProposal(input: string, query: string, alternatives:
             )
           results.push(existing)
           continue
+        }
+        if (copied) {
+          const source = findAlternative(proposal, copied.id)
+          if (latest(source).revision !== copied.revision)
+            throw new Refusal(
+              'stale_revision',
+              `"${source.name}" changed while it was being copied, so nothing was made. Run the command again.`,
+              'request',
+              { currentRevision: latest(source).revision },
+            )
         }
         const alternative: Alternative = {
           version: 1,
@@ -295,11 +360,11 @@ export async function createProposal(input: string, query: string, alternatives:
         results.push(alternative)
       }
       for (const alternative of added) await save(proposal.id, alternative.id, alternative)
-      if (!known) await save(proposal.id, 'proposal', header(proposal))
+      if (!found) await save(proposal.id, 'proposal', header(proposal))
       const unsaved = (isNew: boolean) => dryRun && isNew
       return {
         changed: added.size > 0,
-        proposal: { id: unsaved(!known) ? null : proposal.id, name: proposal.name },
+        proposal: { id: unsaved(!found) ? null : proposal.id, name: proposal.name },
         recording,
         alternatives: results.map((a) => ({
           id: unsaved(added.has(a)) ? null : a.id,
@@ -310,8 +375,8 @@ export async function createProposal(input: string, query: string, alternatives:
           ...(unsaved(added.has(a)) ? {} : { reference: referenceTo(proposal, a, latest(a).revision) }),
         })),
       }
-    }),
-  )
+    })
+  })
 }
 
 export type Revising = {
@@ -332,25 +397,29 @@ export async function reviseProposal(
   const whole = Object.values(lists).some((v) => v !== undefined)
   if (whole === (edits !== undefined))
     throw invalid('Give either edits, or one or more of equipment, points and paths to replace.')
-  return withRoom(input, ({ opened, scan, recording }) =>
-    change(dryRun, async (save) => {
-      const proposal = findProposal(await stored(query), query, recording)
-      const alternative = findAlternative(proposal, wanted)
+  return withRoom(input, async ({ opened, scan, recording }) => {
+    const read = await find(query, recording)
+    const source = findAlternative(read, wanted)
+    const from = latest(source)
+    if (!Number.isSafeInteger(base))
+      throw invalid(
+        `Give the revision you read, so a newer change is not overwritten. "${source.name}" is at revision ${from.revision}.`,
+      )
+    let document: Document
+    try {
+      const next = edits === undefined ? readDocument(lists, from) : edited(from, edits)
+      document = await checkAnchors(next, opened, scan)
+    } catch (e) {
+      if (base !== from.revision) throw stale(source, base as number)
+      throw e
+    }
+    return change(dryRun, async (save) => {
+      const proposal = await reread(read.id, recording)
+      const alternative = findAlternative(proposal, source.id)
       const current = latest(alternative)
-      if (!Number.isSafeInteger(base))
-        throw invalid(
-          `Give the revision you read, so a newer change is not overwritten. "${alternative.name}" is at revision ${current.revision}.`,
-        )
-      let document: Document
-      try {
-        const next = edits === undefined ? readDocument(lists, current) : edited(current, edits)
-        document = await checkAnchors(next, opened, scan)
-      } catch (e) {
-        if (base !== current.revision) throw stale(alternative, base as number)
-        throw e
-      }
-      const changed = content(document) !== content(current)
-      if (changed && base !== current.revision) throw stale(alternative, base as number)
+      const changed = !sameDocument(current, document)
+      if (changed && (base !== current.revision || from.revision !== current.revision))
+        throw stale(alternative, base as number)
       const revision = current.revision + (changed ? 1 : 0)
       if (changed) {
         alternative.revisions.push({ revision, createdAt: new Date().toISOString(), ...document })
@@ -363,14 +432,14 @@ export async function reviseProposal(
         alternative: { ...named(alternative), hidden: alternative.hidden },
         previousRevision: current.revision,
         revision,
-        differences: compare(current, document),
+        differences: compare(current, changed ? document : current),
         equipment,
         points,
         paths,
         ...(dryRun && changed ? {} : { reference: referenceTo(proposal, alternative, revision) }),
       }
-    }),
-  )
+    })
+  })
 }
 
 export async function setProposalState(
@@ -380,10 +449,12 @@ export async function setProposalState(
   state: { hidden: boolean } | { deleted: boolean },
   dryRun = false,
 ) {
-  return withRoom(input, ({ recording }) =>
-    change(dryRun, async (save) => {
-      const binning = 'deleted' in state
-      const proposal = findProposal(await stored(query), query, recording, binning && wanted === undefined)
+  return withRoom(input, async ({ recording }) => {
+    const binning = 'deleted' in state
+    const whole = binning && wanted === undefined
+    const { id } = await find(query, recording, whole)
+    return change(dryRun, async (save) => {
+      const proposal = await reread(id, recording, whole)
       const alternative = wanted === undefined ? null : findAlternative(proposal, wanted, binning)
       const target = alternative ?? proposal
       let changed: boolean
@@ -405,8 +476,8 @@ export async function setProposalState(
         ...(alternative ? { alternative: named(alternative) } : {}),
         ...state,
       }
-    }),
-  )
+    })
+  })
 }
 
 export async function showProposal(
@@ -416,7 +487,7 @@ export async function showProposal(
 ) {
   if (revision !== undefined && wanted === undefined) throw invalid('Name the alternative of that revision.')
   return withRoom(input, async ({ recording }) => {
-    const proposal = findProposal(await stored(query), query, recording)
+    const proposal = await find(query, recording)
     const live = proposal.alternatives.filter((a) => !a.deletedAt)
     const shown = wanted === undefined ? live.filter((a) => !a.hidden) : [findAlternative(proposal, wanted)]
     return {
@@ -449,7 +520,7 @@ export async function showProposal(
 
 export async function compareProposals(input: string, query: string, from: string, to: string) {
   return withRoom(input, async ({ recording }) => {
-    const proposal = findProposal(await stored(query), query, recording)
+    const proposal = await find(query, recording)
     const side = (text: string) => {
       const [, wanted, number] = /^(.*?)(?:@(\d+))?$/s.exec(text) as RegExpExecArray
       const alternative = findAlternative(proposal, wanted)

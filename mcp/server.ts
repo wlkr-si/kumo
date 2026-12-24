@@ -112,10 +112,23 @@ const writes = { ...annotations, readOnlyHint: false }
 const items = z.array(z.unknown())
 const lists = { equipment: items.optional(), points: items.optional(), paths: items.optional() }
 const shape =
-  'Metres in the scan, Y up. equipment: {id, name, kind, width, height, depth, dimensionsFrom: measured|product|stated|assumed, anchor: centre or such as bottom, position, yawDegrees or rotation [x,y,z,w]}. points: {id, label, at, status, source}. paths: {id, name, kind, vertices}. A position or vertex is [x,y,z] (assumed) or {at, status: "observed", source: {kind: "pixel", frame, x, y} or {kind: "mesh"} or {kind: "size", reference, end: "a"|"b"}}. A vertex may also be {point: id} or {equipment: id, anchor}.'
+  'Metres in the scan, Y up. Each box has its own axes: width X, height Y, depth Z, right +X, front +Z. yawDegrees turns it counter-clockwise seen from above, so the front faces +Z at 0, +X at 90, -Z at 180, -X at -90. To face a direction (dx, dz) use atan2(dx, dz) in degrees. equipment: {id, name, kind, width, height, depth, dimensionsFrom: measured|product|stated|assumed, anchor: centre or such as bottom, position, yawDegrees or rotation [x,y,z,w]}. points: {id, label, at, status, source}. paths: {id, name, kind, vertices}. A position or vertex is [x,y,z] (assumed) or {at, status: "observed", source: {kind: "pixel", frame, x, y} (upright full-resolution picture pixels) or {kind: "mesh"} (give at) or {kind: "size", reference, pair from 1, end: "a"|"b"}}. A vertex may also be {point: id} or {equipment: id, anchor}.'
 
 function proposalTools(server: McpServer) {
-  const answer = (work: () => Promise<Record<string, unknown>>) => attempt(async () => reply(await work()))
+  const answer = (work: () => Promise<Record<string, unknown>>) =>
+    attempt(async () => {
+      try {
+        return reply(await work())
+      } catch (error) {
+        if (error instanceof RecordingError) throw error
+        const why = (error as NodeJS.ErrnoException).code ?? (error as Error).name
+        throw new Refusal(
+          'proposal_failed',
+          `Kumo could not finish this proposal request (${why}). The scan was not changed.`,
+          'invalid',
+        )
+      }
+    })
   const path = async (key: string) => (await findRoom(key)).path
   server.registerTool(
     'read_proposals',
@@ -157,7 +170,7 @@ function proposalTools(server: McpServer) {
     'revise_proposal',
     {
       description:
-        'Change one alternative as a new revision, or hide or show it. Give the revision you read with edits or with whole lists to replace. edits: {move: id, to, yawDegrees}, {path: id, vertex, to}, {put: "equipment"|"point"|"path", item}, {remove: id}. Item shapes are in create_proposal.',
+        'Change one alternative as a new revision, or hide or show it with hidden, which needs no revision. Give the revision you read with edits or with whole lists to replace. edits: {move: id, to, yawDegrees}, {path: id, vertex, to}, {put: "equipment"|"point"|"path", item}, {remove: id}. Item shapes are in create_proposal.',
       annotations: writes,
       inputSchema: z.strictObject({
         room,
@@ -174,8 +187,9 @@ function proposalTools(server: McpServer) {
       answer(async () => {
         if (hidden === undefined)
           return reviseProposal(await path(room), proposal, alternative, change, dryRun)
-        if (Object.values(change).some((v) => v !== undefined))
-          throw new Refusal('invalid_argument', 'Hide or show in a call of its own.', 'request')
+        const { revision: _, ...changes } = change
+        if (Object.values(changes).some((v) => v !== undefined))
+          throw new Refusal('invalid_argument', 'Send hidden without edits or lists.', 'request')
         return setProposalState(await path(room), proposal, alternative, { hidden }, dryRun)
       }),
   )

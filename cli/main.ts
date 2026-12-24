@@ -168,6 +168,7 @@ const exitCodes: Record<string, number> = {
   revision_not_found: 8,
   proposals_unreadable: 8,
   proposals_unwritable: 8,
+  proposals_busy: 8,
   decode_failed: 7,
   missing_reference: 7,
   exact_frame_unavailable: 7,

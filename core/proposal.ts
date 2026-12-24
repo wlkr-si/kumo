@@ -8,6 +8,8 @@ import { pickEnd } from './size.ts'
 export const dimensionSources = ['measured', 'product', 'stated', 'assumed'] as const
 export const proposalLimits = {
   observedToleranceMetres: 0.03,
+  turnToleranceDegrees: 0.01,
+  flatTriangleMetres: 1e-5,
   reachMetres: 1000,
   sideMetres: 100,
   items: 500,
@@ -68,6 +70,8 @@ export type Alternative = {
   revisions: Revision[]
 }
 export type Proposal = Header & { alternatives: Alternative[] }
+export type Damaged = { id: string; name?: string; recordingId?: string; reason: string }
+export type Weakness = 'edge' | 'low_confidence'
 
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
   new Refusal(code, message, 'request', details)
@@ -209,7 +213,8 @@ function readRotation(e: Record<string, unknown>, where: string) {
     )
       throw invalid(`${where}: give rotation as a unit quaternion [x, y, z, w].`)
     const length = Math.hypot(...(q as number[]))
-    return { rotation: (q as number[]).map((v) => tidy(v / length)) as Quaternion }
+    const scale = Math.abs(length - 1) > 2e-6 ? length : 1
+    return { rotation: (q as number[]).map((v) => tidy(v / scale)) as Quaternion }
   }
   const yaw = e.yawDegrees ?? 0
   if (typeof yaw !== 'number' || !Number.isFinite(yaw))
@@ -316,6 +321,37 @@ export function readDocument(value: Record<string, unknown>, base: Document = em
 export const content = ({ equipment, points, paths }: Document) =>
   JSON.stringify({ equipment, points, paths }, (key, value) => (key === 'checked' ? undefined : value))
 
+function quaternion(e: Equipment): Quaternion {
+  if (e.rotation) return e.rotation
+  const half = ((e.yawDegrees ?? 0) * radians) / 2
+  return [0, Math.sin(half), 0, Math.cos(half)]
+}
+
+function degreesBetween(a: Equipment, b: Equipment) {
+  const [ax, ay, az, aw] = quaternion(a),
+    [bx, by, bz, bw] = quaternion(b)
+  const sine = Math.hypot(
+    aw * bx - ax * bw - ay * bz + az * by,
+    aw * by + ax * bz - ay * bw - az * bx,
+    aw * bz - ax * by + ay * bx - az * bw,
+  )
+  return (2 * Math.atan2(sine, Math.abs(aw * bw + ax * bx + ay * by + az * bz))) / radians
+}
+
+export function sameDocument(before: Document, after: Document) {
+  const byId = <T extends { id: string }>(all: T[]) => [...all].sort((a, b) => a.id.localeCompare(b.id))
+  const equipment = after.equipment.map((item) => {
+    const held = before.equipment.find((other) => other.id === item.id)
+    if (!held || degreesBetween(held, item) > proposalLimits.turnToleranceDegrees) return item
+    const { yawDegrees: _, rotation: __, ...rest } = item
+    const { yawDegrees, rotation } = held
+    return { ...rest, ...(rotation ? { rotation } : { yawDegrees }) }
+  })
+  const ordered = (d: Document) =>
+    content({ equipment: byId(d.equipment), points: byId(d.points), paths: byId(d.paths) })
+  return ordered(before) === ordered({ ...after, equipment })
+}
+
 function nearestOnTriangle(p: XYZ, a: XYZ, b: XYZ, c: XYZ): XYZ {
   const sub = (u: XYZ, v: XYZ): XYZ => [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
   const dot = (u: XYZ, v: XYZ) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
@@ -348,19 +384,37 @@ function nearestOnTriangle(p: XYZ, a: XYZ, b: XYZ, c: XYZ): XYZ {
   return along(a, ab, vb / sum, ac, vc / sum)
 }
 
-function nearestSurface(mesh: Surface, p: XYZ) {
+function solidTriangles(mesh: Surface) {
   const vertex = (i: number): XYZ => [
     mesh.positions[3 * i],
     mesh.positions[3 * i + 1],
     mesh.positions[3 * i + 2],
   ]
-  let best: { point: XYZ; distance: number; surface: string } | null = null
-  for (let i = 0; i < mesh.categories.length; i++) {
+  return [...mesh.categories].flatMap((category, i) => {
     const [a, b, c] = [0, 1, 2].map((k) => vertex(mesh.indices[3 * i + k]))
+    const [u, v, w] = [
+      [b, a],
+      [c, a],
+      [c, b],
+    ].map(([to, from]) => to.map((x, k) => x - from[k]))
+    const twiceArea = Math.hypot(
+      u[1] * v[2] - u[2] * v[1],
+      u[2] * v[0] - u[0] * v[2],
+      u[0] * v[1] - u[1] * v[0],
+    )
+    const longest = Math.max(Math.hypot(...u), Math.hypot(...v), Math.hypot(...w))
+    return twiceArea > proposalLimits.flatTriangleMetres * longest
+      ? [{ a, b, c, surface: classes[category] ?? 'unknown' }]
+      : []
+  })
+}
+
+function nearestSurface(triangles: ReturnType<typeof solidTriangles>, p: XYZ) {
+  let best: { point: XYZ; distance: number; surface: string } | null = null
+  for (const { a, b, c, surface } of triangles) {
     const point = nearestOnTriangle(p, a, b, c)
     const distance = Math.hypot(point[0] - p[0], point[1] - p[1], point[2] - p[2])
-    if (!best || distance < best.distance)
-      best = { point, distance, surface: classes[mesh.categories[i]] ?? 'unknown' }
+    if (Number.isFinite(distance) && (!best || distance < best.distance)) best = { point, distance, surface }
   }
   return best
 }
@@ -376,18 +430,18 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
       ),
     ),
   ]
-  let mesh: Surface | undefined
+  let triangles: ReturnType<typeof solidTriangles> | undefined
   for (const [anchor, where] of claims) {
     const { source } = anchor
     if (!source) continue
     let checked: Checked
     if (source.kind === 'mesh') {
-      mesh ??= await surface(scan)
-      const near = nearestSurface(mesh, anchor.at)
+      triangles ??= solidTriangles(await surface(scan))
+      const near = nearestSurface(triangles, anchor.at)
       if (!near)
         throw refuse(
           'unsupported_observation',
-          `${where}: this recording has no mesh, so nothing supports it. Use a pixel source or mark it assumed.`,
+          `${where}: no surface in this recording's mesh can support it. Use a pixel source or mark it assumed.`,
         )
       checked = {
         point: near.point.map(metres) as XYZ,
@@ -410,6 +464,11 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
       }
     }
     const most = proposalLimits.observedToleranceMetres
+    if (!Number.isFinite(checked.offMetres))
+      throw refuse(
+        'unsupported_observation',
+        `${where}: the gap to its ${source.kind} source cannot be computed, so nothing supports it. Mark it assumed.`,
+      )
     if (checked.offMetres > most)
       throw refuse(
         'unsupported_observation',
@@ -419,12 +478,6 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
     anchor.checked = checked
   }
   return result
-}
-
-function quaternion(e: Equipment): Quaternion {
-  if (e.rotation) return e.rotation
-  const half = ((e.yawDegrees ?? 0) * radians) / 2
-  return [0, Math.sin(half), 0, Math.cos(half)]
 }
 
 function boxOf(e: Equipment) {
@@ -444,6 +497,14 @@ function boxOf(e: Equipment) {
   return { size, pose, place }
 }
 
+function weakness({ status, checked }: Anchor): Weakness[] {
+  if (status !== 'observed') return []
+  const weak: Weakness[] = []
+  if (checked?.edge) weak.push('edge')
+  if (checked?.confidence === 0) weak.push('low_confidence')
+  return weak
+}
+
 export function geometryOf(document: Document) {
   const boxes = document.equipment.map((e) => {
     const { size, pose, place } = boxOf(e)
@@ -455,6 +516,7 @@ export function geometryOf(document: Document) {
       name: e.name,
       kind: e.kind,
       status: e.position.status,
+      weakEvidence: weakness(e.position),
       dimensionsFrom: e.dimensionsFrom,
       width: e.width,
       height: e.height,
@@ -468,19 +530,28 @@ export function geometryOf(document: Document) {
       ),
     }
   })
-  const points = document.points.map(({ id, label, at, status }) => ({ id, label, at, status }))
+  const points = document.points.map((point) => {
+    const { id, label, at, status } = point
+    return { id, label, at, status, weakEvidence: weakness(point) }
+  })
   const vertex = (v: Vertex) => {
     if ('point' in v) {
       const point = document.points.find((p) => p.id === v.point) as Point
-      return { at: point.at, status: point.status, point: v.point }
+      return { at: point.at, status: point.status, weakEvidence: weakness(point), point: v.point }
     }
     if ('equipment' in v) {
       const e = document.equipment.find((item) => item.id === v.equipment) as Equipment
       const { size, place } = boxOf(e)
-      const status: Status = v.anchor === e.anchor ? e.position.status : 'assumed'
-      return { at: place(offsetOf(v.anchor, size)), status, equipment: v.equipment, anchor: v.anchor }
+      const held = v.anchor === e.anchor
+      return {
+        at: place(offsetOf(v.anchor, size)),
+        status: held ? e.position.status : ('assumed' as const),
+        weakEvidence: held ? weakness(e.position) : [],
+        equipment: v.equipment,
+        anchor: v.anchor,
+      }
     }
-    return { at: v.at, status: v.status }
+    return { at: v.at, status: v.status, weakEvidence: weakness(v) }
   }
   const paths = document.paths.map(({ id, name, kind, vertices }) => {
     const line = vertices.map(vertex)
@@ -488,7 +559,8 @@ export function geometryOf(document: Document) {
       .slice(1)
       .reduce((n, v, i) => n + Math.hypot(...v.at.map((c, k) => c - line[i].at[k])), 0)
     const status: Status = line.every((v) => v.status === 'observed') ? 'observed' : 'assumed'
-    return { id, name, kind, status, lengthMetres: metres(length), vertices: line }
+    const weakEvidence = [...new Set(line.flatMap((v) => v.weakEvidence))].sort()
+    return { id, name, kind, status, weakEvidence, lengthMetres: metres(length), vertices: line }
   })
   return { surface: 'proposed' as const, boxes, points, paths }
 }
@@ -531,9 +603,8 @@ export function compare(from: Document, to: Document) {
       moved.push({ ...item, from: before.centre, to: after.centre, metres: metres(distance) })
     const size = (e: Equipment) => ({ width: e.width, height: e.height, depth: e.depth })
     if (differs(size(x), size(y))) resized.push({ ...item, from: size(x), to: size(y) })
-    const dot = Math.abs(before.rotation.reduce((n, v, i) => n + v * after.rotation[i], 0))
-    const degrees = (2 * Math.acos(Math.min(1, dot))) / radians
-    if (degrees > 0.01) turned.push({ ...item, degrees: +degrees.toFixed(2) })
+    const degrees = degreesBetween(x, y)
+    if (degrees > proposalLimits.turnToleranceDegrees) turned.push({ ...item, degrees: +degrees.toFixed(2) })
     note(item, [
       ['name', x.name, y.name],
       ['kind', x.kind, y.kind],
@@ -651,6 +722,79 @@ export function proposalName(value: unknown, what: 'proposal' | 'alternative') {
   return name
 }
 
+const damage = (reason: string) => new Refusal('proposals_invalid', reason, 'invalid')
+const isText = (value: unknown) => typeof value === 'string' && value !== ''
+const isTime = (value: unknown) => isText(value) && Number.isFinite(Date.parse(value as string))
+
+function requireFields(record: unknown, checks: (stored: Record<string, unknown>) => [string, boolean][]) {
+  if (typeof record !== 'object' || record === null || Array.isArray(record))
+    throw damage('It does not hold a record.')
+  const stored = record as Record<string, unknown>
+  if (typeof stored.version === 'number' && stored.version > 1)
+    throw damage(`It is version ${stored.version}, written by a newer Kumo. Update Kumo to read it.`)
+  for (const [name, holds] of [['version', stored.version === 1] as const, ...checks(stored)])
+    if (!holds) throw damage(`It has a missing or wrong ${name}.`)
+  return stored
+}
+
+export function storedHeader(value: unknown, id: string) {
+  return requireFields(value, (h) => {
+    const recording = h.recording as Partial<Recording> | undefined
+    return [
+      ['id', h.id === id],
+      ['name', isText(h.name)],
+      [
+        'recording',
+        isText(recording?.recordingId) && isText(recording?.sha256) && Number.isFinite(recording?.bytes),
+      ],
+      ['createdAt', isTime(h.createdAt)],
+      ['deletedAt', h.deletedAt === null || isTime(h.deletedAt)],
+    ]
+  }) as unknown as Header
+}
+
+function storedAnchor(value: unknown, where: string) {
+  const anchor = value as Partial<Anchor>
+  if (Array.isArray(value) || anchor.at === undefined || anchor.status === undefined)
+    throw damage(`${where} lacks its place or status.`)
+  if (anchor.status !== 'observed') return
+  const { checked, source } = anchor
+  const measured =
+    source?.kind === 'mesh'
+      ? isText(checked?.surface)
+      : Number.isInteger(checked?.confidence) && typeof checked?.edge === 'boolean'
+  if (!measured || !((checked?.offMetres as number) <= proposalLimits.observedToleranceMetres))
+    throw damage(`${where} is observed but lacks what was checked.`)
+}
+
+function storedDocument(value: Revision) {
+  if (![value.equipment, value.points, value.paths].every(Array.isArray))
+    throw damage(`Revision ${value.revision} lacks equipment, points or paths.`)
+  readDocument(value)
+  for (const e of value.equipment) storedAnchor(e.position, `Equipment "${e.id}"`)
+  for (const p of value.points) storedAnchor(p, `Point "${p.id}"`)
+  for (const path of value.paths)
+    for (const v of path.vertices)
+      if (Array.isArray(v) || !('point' in v || 'equipment' in v)) storedAnchor(v, `Path "${path.id}"`)
+}
+
+export function storedAlternative(value: unknown, id: string) {
+  const alternative = requireFields(value, (a) => [
+    ['id', a.id === id],
+    ['name', isText(a.name)],
+    ['createdAt', isTime(a.createdAt)],
+    ['hidden', typeof a.hidden === 'boolean'],
+    ['deletedAt', a.deletedAt === null || isTime(a.deletedAt)],
+    ['revisions', Array.isArray(a.revisions) && a.revisions.length > 0],
+  ]) as unknown as Alternative
+  for (const [i, revision] of alternative.revisions.entries()) {
+    if (revision?.revision !== i + 1 || !isTime(revision.createdAt))
+      throw damage(`Revision ${i + 1} has a missing or wrong number or time.`)
+    storedDocument(revision)
+  }
+  return alternative
+}
+
 const named = ({ id, name }: { id: string; name: string }) => ({ id, name })
 const matches = (query: string) => (item: { id: string; name: string }) =>
   item.id === query || fold(item.name) === fold(query)
@@ -674,6 +818,35 @@ export function matchProposal<P extends Header>(all: P[], query: string, recordi
   const found = all.filter(matches(query))
   const here = found.filter((p) => p.recording.recordingId === recording.recordingId)
   return here[0] ?? found[0] ?? null
+}
+
+export function refuseDamaged(
+  proposals: Header[],
+  damaged: Damaged[],
+  query: string,
+  recording: Recording,
+  where: string,
+) {
+  const byId = query.startsWith('proposal-')
+  const here = (p: Header) => matches(query)(p) && p.recording.recordingId === recording.recordingId
+  if (!byId && proposals.some(here)) return
+  const hits = damaged.filter((d) =>
+    byId
+      ? d.id === query
+      : (d.recordingId ?? recording.recordingId) === recording.recordingId &&
+        (d.name === undefined || fold(d.name) === fold(query)),
+  )
+  if (!hits.length) return
+  const records = hits.map(
+    (d) => `${d.id} (${d.name === undefined ? 'name unreadable' : `"${d.name}"`}): ${d.reason}`,
+  )
+  const unsure = !byId && hits.some((d) => d.name === undefined)
+  throw new Refusal(
+    'proposals_invalid',
+    `"${query}" cannot be used, because ${unsure ? 'a damaged record may be it' : 'its record is damaged'}. ${records.join(' ')} Nothing was changed. Repair it or move its folder out of ${where}.`,
+    'invalid',
+    { damaged: hits },
+  )
 }
 
 export function findProposal<P extends Header>(
