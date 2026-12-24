@@ -26,6 +26,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | iPhone capture | `ios/Kumo/Scanner.swift`, `ios/Kumo/Sensors.swift`, `shared/Recording.swift` |
 | Reading and measurement | `core/capture.ts`, `core/geometry.ts`, `core/quality.ts`, `core/size.ts`, `core/picture.ts`, [KUMO/1](docs/recording.md) |
 | Rooms and answers | `core/rooms.ts`, `cli/rooms.ts`, `core/answer.ts` |
+| Overhead plan and drawings | `core/plan.ts`, `core/drawplan.ts`, `core/drawing.ts`, `cli/plan.ts`, [plan guide](docs/plan.md) |
 | Places, clocks and transforms | `core/places.ts`, `cli/places.ts`, `web/places.ts`, [places guide](docs/places.md) |
 | Fitting two recordings together | `core/align.ts`, `cli/align.ts`, [align guide](docs/align.md) |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, [ask guide](docs/ask.md) |
