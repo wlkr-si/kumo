@@ -41,6 +41,46 @@ struct Spec: Decodable {
   let panels: [Panel]
 }
 
+struct Mark: Decodable {
+  let kind: String
+  let rings: [[[CGFloat]]]?
+  let points: [[CGFloat]]?
+  let at: [CGFloat]?
+  let fill: String?
+  let stroke: String?
+  let color: String?
+  let halo: String?
+  let width: CGFloat?
+  let opacity: CGFloat?
+  let radius: CGFloat?
+  let size: CGFloat?
+  let angle: CGFloat?
+  let text: String?
+  let anchor: String?
+  let bold: Bool?
+  let round: Bool?
+}
+
+struct Backdrop: Decodable {
+  let data: Data
+  let turn: Int
+}
+
+struct Drawing: Decodable {
+  let width: Int
+  let height: Int
+  let background: String
+  let backdrop: Backdrop?
+  let capMiddle: CGFloat
+  let haloWidth: CGFloat
+  let marks: [Mark]
+}
+
+struct Request: Decodable {
+  let drawing: Drawing?
+  let out: String?
+}
+
 struct PanelRect: Encodable {
   let x: Int
   let y: Int
@@ -196,6 +236,21 @@ func drawGrid(_ tile: Tile, in bounds: CGRect, on context: CGContext) {
   }
 }
 
+func drawUpright(_ image: CGImage, turn: Int, on context: CGContext) {
+  let w = CGFloat(image.width)
+  let h = CGFloat(image.height)
+  switch turn {
+  case 90: context.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0))
+  case 180: context.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h))
+  case 270: context.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w))
+  default: break
+  }
+  context.translateBy(x: 0, y: h)
+  context.scaleBy(x: 1, y: -1)
+  context.interpolationQuality = .high
+  context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+}
+
 func draw(_ tile: Tile, at rect: PanelRect, on context: CGContext) {
   let bounds = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
   context.saveGState()
@@ -208,18 +263,7 @@ func draw(_ tile: Tile, at rect: PanelRect, on context: CGContext) {
   context.clip(to: photoBounds)
   context.scaleBy(x: tile.scale, y: tile.scale)
   context.translateBy(x: -tile.crop.minX, y: -tile.crop.minY)
-  let w = CGFloat(tile.image.width)
-  let h = CGFloat(tile.image.height)
-  switch tile.panel.turn {
-  case 90: context.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0))
-  case 180: context.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h))
-  case 270: context.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w))
-  default: break
-  }
-  context.translateBy(x: 0, y: h)
-  context.scaleBy(x: 1, y: -1)
-  context.interpolationQuality = .high
-  context.draw(tile.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+  drawUpright(tile.image, turn: tile.panel.turn, on: context)
   context.restoreGState()
 
   func position(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -289,11 +333,30 @@ func writeExclusive(_ data: Data, to path: String) throws {
   }
 }
 
-func render(_ spec: Spec) throws -> Output {
+func requireNew(_ out: String?) throws {
   var existing = stat()
-  if let out = spec.out, lstat(out, &existing) == 0 {
+  if let out, lstat(out, &existing) == 0 {
     throw PictureFailure("Output already exists. Choose a new path.", code: "output_exists")
   }
+}
+
+func canvas(_ width: Int, _ height: Int, fill: CGColor) throws -> CGContext {
+  let colors = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+  guard
+    width > 0, height > 0, width <= 100_000_000, height <= 100_000_000 / width,
+    let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: colors, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+  else { throw PictureFailure("The image layout is too large to render") }
+  context.setFillColor(fill)
+  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+  context.translateBy(x: 0, y: CGFloat(height))
+  context.scaleBy(x: 1, y: -1)
+  return context
+}
+
+func render(_ spec: Spec) throws -> Output {
+  try requireNew(spec.out)
   guard
     (1...64).contains(spec.columns), (1...16_384).contains(spec.panelWidth),
     (1...64).contains(spec.panels.count)
@@ -313,23 +376,148 @@ func render(_ spec: Spec) throws -> Output {
     }
     y += row.map(\.height).max() ?? 0
   }
-  let height = y
-  let colors = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-  guard
-    width * height <= 100_000_000,
-    let context = CGContext(
-      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-      space: colors, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-  else { throw PictureFailure("The image layout is too large to render") }
-  context.setFillColor(dark)
-  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-  context.translateBy(x: 0, y: CGFloat(height))
-  context.scaleBy(x: 1, y: -1)
+  let context = try canvas(width, y, fill: dark)
   for (tile, rect) in zip(tiles, rects) { draw(tile, at: rect, on: context) }
+  return try encode(context, panels: rects, out: spec.out)
+}
+
+func color(_ hex: String) throws -> CGColor {
+  guard hex.count == 7, hex.hasPrefix("#"), let value = UInt32(hex.dropFirst(), radix: 16)
+  else { throw PictureFailure("Invalid drawing color") }
+  let part = { (shift: UInt32) in CGFloat((value >> shift) & 255) / 255 }
+  return CGColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+}
+
+func place(_ pair: [CGFloat]?) throws -> CGPoint {
+  guard let pair, pair.count == 2, pair.allSatisfy(\.isFinite)
+  else { throw PictureFailure("Invalid drawing point") }
+  return CGPoint(x: pair[0] + 0.5, y: pair[1] + 0.5)
+}
+
+func drawText(_ mark: Mark, of drawing: Drawing, on context: CGContext) throws {
+  guard let text = mark.text, let size = mark.size, let fill = mark.color
+  else { throw PictureFailure("Invalid drawing text") }
+  let font = CTFontCreateWithName(
+    (mark.bold == true ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil)
+  let line = CTLineCreateWithAttributedString(
+    NSAttributedString(
+      string: text,
+      attributes: [
+        NSAttributedString.Key(kCTFontAttributeName as String): font,
+        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+      ]))
+  let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+  let start = mark.anchor == "middle" ? -width / 2 : mark.anchor == "end" ? -width : 0
+  let point = try place(mark.at)
+  context.saveGState()
+  context.translateBy(x: point.x, y: point.y)
+  context.rotate(by: (mark.angle ?? 0) * .pi / 180)
+  context.translateBy(x: start, y: size * drawing.capMiddle)
+  context.scaleBy(x: 1, y: -1)
+  context.textMatrix = .identity
+  if let halo = mark.halo {
+    context.setTextDrawingMode(.stroke)
+    context.setStrokeColor(try color(halo))
+    context.setLineWidth(drawing.haloWidth)
+    context.setLineJoin(.round)
+    context.textPosition = .zero
+    CTLineDraw(line, context)
+  }
+  context.setTextDrawingMode(.fill)
+  context.setFillColor(try color(fill))
+  context.textPosition = .zero
+  CTLineDraw(line, context)
+  context.restoreGState()
+}
+
+func draw(_ mark: Mark, of drawing: Drawing, on context: CGContext) throws {
+  if mark.kind == "text" { return try drawText(mark, of: drawing, on: context) }
+  context.saveGState()
+  defer { context.restoreGState() }
+  context.setLineJoin(.round)
+  let path = CGMutablePath()
+  switch mark.kind {
+  case "area":
+    for ring in mark.rings ?? [] {
+      path.addLines(between: try ring.map { try place($0) })
+      path.closeSubpath()
+    }
+    context.setAlpha(mark.opacity ?? 1)
+    context.beginTransparencyLayer(auxiliaryInfo: nil)
+    if let fill = mark.fill {
+      context.addPath(path)
+      context.setFillColor(try color(fill))
+      context.fillPath(using: .evenOdd)
+    }
+    if let stroke = mark.stroke {
+      context.addPath(path)
+      context.setStrokeColor(try color(stroke))
+      context.setLineWidth(mark.width ?? 1)
+      context.strokePath()
+    }
+    context.endTransparencyLayer()
+  case "line":
+    guard let points = mark.points, let stroke = mark.stroke, let width = mark.width
+    else { throw PictureFailure("Invalid drawing line") }
+    path.addLines(between: try points.map { try place($0) })
+    context.setLineCap(mark.round == true ? .round : .butt)
+    let passes = [(mark.halo, width + drawing.haloWidth), (stroke, width)]
+    for case (let stroke?, let width) in passes {
+      context.addPath(path)
+      context.setStrokeColor(try color(stroke))
+      context.setLineWidth(width)
+      context.strokePath()
+    }
+  case "dot":
+    guard let radius = mark.radius, let fill = mark.fill
+    else { throw PictureFailure("Invalid drawing dot") }
+    let center = try place(mark.at)
+    path.addEllipse(
+      in: CGRect(
+        x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    if let halo = mark.halo {
+      context.addPath(path)
+      context.setStrokeColor(try color(halo))
+      context.setLineWidth(drawing.haloWidth / 2)
+      context.strokePath()
+    }
+    context.addPath(path)
+    context.setFillColor(try color(fill))
+    context.fillPath()
+  default: throw PictureFailure("Unknown drawing mark")
+  }
+}
+
+func render(_ drawing: Drawing, out: String?) throws -> Output {
+  try requireNew(out)
+  let context = try canvas(
+    drawing.width, drawing.height, fill: try color(drawing.background))
+  if let backdrop = drawing.backdrop {
+    guard
+      [0, 90, 180, 270].contains(backdrop.turn),
+      let source = CGImageSourceCreateWithData(backdrop.data as CFData, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { throw PictureFailure("Could not decode the picture behind the drawing") }
+    let sideways = backdrop.turn % 180 != 0
+    context.saveGState()
+    context.scaleBy(
+      x: CGFloat(drawing.width) / CGFloat(sideways ? image.height : image.width),
+      y: CGFloat(drawing.height) / CGFloat(sideways ? image.width : image.height))
+    drawUpright(image, turn: backdrop.turn, on: context)
+    context.restoreGState()
+  }
+  for mark in drawing.marks { try draw(mark, of: drawing, on: context) }
+  let whole = PanelRect(x: 0, y: 0, width: drawing.width, height: drawing.height)
+  return try encode(context, panels: [whole], out: out)
+}
+
+func encode(_ context: CGContext, panels rects: [PanelRect], out: String?) throws -> Output {
+  let width = context.width
+  let height = context.height
   guard let image = context.makeImage() else {
     throw PictureFailure("Could not render the picture")
   }
-  if spec.out == nil {
+  guard let out else {
     for quality in [0.88, 0.7, 0.5, 0.32, 0.18, 0.08] {
       let data = NSMutableData()
       guard
@@ -349,7 +537,6 @@ func render(_ spec: Spec) throws -> Output {
   }
   let png = NSMutableData()
   guard
-    let out = spec.out,
     let encoder = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)
   else { throw PictureFailure("Could not create the PNG encoder") }
   CGImageDestinationAddImage(encoder, image, nil)
@@ -361,9 +548,14 @@ func render(_ spec: Spec) throws -> Output {
 }
 
 do {
-  let spec = try JSONDecoder().decode(
-    Spec.self, from: FileHandle.standardInput.readDataToEndOfFile())
-  let output = try render(spec)
+  let input = FileHandle.standardInput.readDataToEndOfFile()
+  let request = try JSONDecoder().decode(Request.self, from: input)
+  let output =
+    if let drawing = request.drawing {
+      try render(drawing, out: request.out)
+    } else {
+      try render(try JSONDecoder().decode(Spec.self, from: input))
+    }
   let data = try JSONEncoder().encode(output)
   print(String(decoding: data, as: UTF8.self))
 } catch {
