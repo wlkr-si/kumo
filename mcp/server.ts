@@ -3,6 +3,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { keepPicture } from '../cli/keep.ts'
+import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
 import { correctThings, listThings, matchThings, showThings, thingAt, traceCable } from '../cli/inventory.ts'
 import { briefObjects } from '../cli/object.ts'
@@ -646,5 +647,6 @@ function createServer() {
 }
 
 export function serve() {
+  keepScans()
   serveStdio(createServer)
 }

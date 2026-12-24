@@ -1,8 +1,9 @@
 import { constants } from 'node:fs'
-import { access, type FileHandle, open, readFile, stat, writeFile } from 'node:fs/promises'
+import { access, type FileHandle, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { requireValue, type Scan, type Source } from '../core/capture.ts'
-import { openRecording, type OpenedScan, Refusal } from '../core/recording.ts'
+import { type OpenedScan, Refusal } from '../core/recording.ts'
+import { withOpened } from './kept.ts'
 import { resolveScan } from './rooms.ts'
 
 export const save = (file: string, data: string | Uint8Array) =>
@@ -95,23 +96,13 @@ export async function withScan<T>(input: string, use: (file: ScanFile) => Promis
   const path = await resolveScan(input)
   if (await requireInput(path))
     throw new Refusal('unsupported_format', 'This command reads KUMO/1 scans, not folders.', 'unsupported')
-  let file: FileHandle
-  try {
-    file = await open(path, constants.O_RDONLY)
-  } catch (e) {
-    throw fileRefusal(e, 'input')
-  }
-  try {
-    const source = fileSource(file, (await file.stat()).size)
-    const opened = await openRecording(source, { video: true, continuous: true })
-    if ('continuous' in opened || opened.format !== 'KUMO')
+  return withOpened(path, async ({ opened, scan }) => {
+    if (!scan || 'continuous' in opened || opened.format !== 'KUMO')
       throw new Refusal(
         'unsupported_format',
         'This command needs a KUMO/1 scan with depth. Use ./kumo frame for a video image.',
         'unsupported',
       )
-    return await use({ path: resolve(path), opened, scan: { ...opened.index, source } })
-  } finally {
-    await file.close()
-  }
+    return use({ path: resolve(path), opened, scan })
+  })
 }
