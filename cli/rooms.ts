@@ -39,7 +39,7 @@ type Settings = { version: 1; folders: string[] | null; rooms: Kept[] }
 const help =
   'Use ./kumo rooms, ./kumo rooms rename ROOM NEW_NAME or ./kumo rooms folder add|remove PATH. Quote names with spaces.'
 
-const settingsFolder = () =>
+export const settingsFolder = () =>
   resolve(process.env.KUMO_HOME || join(homedir(), 'Library', 'Application Support', 'Kumo'))
 const settingsFile = () => join(settingsFolder(), 'settings.json')
 const fullPath = (path: string) => resolve(path.replace(/^~(?=$|\/)/, homedir()))
@@ -89,7 +89,7 @@ async function readSettings(): Promise<Settings> {
 
 const exclusiveLock = 0x20
 
-async function takeLock(path: string) {
+export async function takeLock(path: string) {
   const flags = constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | exclusiveLock
   for (let attempt = 0; attempt < 200; attempt++) {
     try {

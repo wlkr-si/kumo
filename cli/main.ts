@@ -40,10 +40,12 @@ import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, sav
 import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
 import { plan } from './plan.ts'
+import { places } from './places.ts'
 import { resolveInput, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
+import { view } from './view.ts'
 
 const usage = [
   'kumo 0.1  /  metric Y-up geometry, JSON output',
@@ -51,6 +53,10 @@ const usage = [
   '  ./kumo rooms rename ROOM NEW_NAME        ROOM is a name, part of a name or an ID',
   '  ./kumo rooms folder add|remove PATH      Watched folders, ~/Downloads to start. See docs/rooms.md.',
   '          Wherever a command reads a scan, give its path or its room name or ID.',
+  '  ./kumo places [create NAME | show PLACE [RECORDING] | link|unlink PLACE RECORDING',
+  '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
+  '          Recordings of one place, with versioned time and space mappings. map-space takes',
+  '          --pivot X,Y,Z and combine takes --point X,Y,Z for a bound at that point. See docs/places.md.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -86,6 +92,11 @@ const usage = [
   '  ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html]  See the room in 3D in the browser',
   '          Each answer is a reference or a whole size result, drawn where it was measured. The offline page',
   '          is kept in ~/Library/Caches/Kumo and replaced each time. --page writes it and opens nothing.',
+  '  ./kumo view ROOM NEW.png [--preset overview|top|inside | --eye x,y,z --target x,y,z]  Draw the room',
+  '          [--fov DEGREES] [--look colour|surface] [--cut METRES|none] [--size 960x720] [--point x,y,z]...',
+  '  ./kumo view ROOM NEW.png --ref JSON_OR_FILE  Draw the same view again. No window opens. See docs/view.md.',
+  '          Places are metres in the scan, Y up. The cut is metres above the floor. Each --point reports',
+  '          where that place lands and whether something is in front of it. Grey hatching means no scanned surface.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
@@ -116,6 +127,8 @@ const usage = [
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
   '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
   '          name_taken and invalid_name.',
+  '          Places add exit 8 place_not_found, recording_not_linked, mapping_not_found and version_not_found,',
+  '          exit 1 no_recording_frame and unknown_alignment, exit 2 recording_conflict and exit 4 places_newer.',
 ].join('\n')
 
 const flags = [
@@ -148,6 +161,12 @@ const exitCodes: Record<string, number> = {
   room_not_found: 8,
   room_file_missing: 8,
   folder_not_found: 8,
+  place_not_found: 8,
+  recording_not_linked: 8,
+  mapping_not_found: 8,
+  version_not_found: 8,
+  places_unreadable: 8,
+  places_unwritable: 8,
   settings_unreadable: 8,
   settings_unwritable: 8,
   settings_busy: 8,
@@ -849,9 +868,11 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   picture,
   plan,
+  places,
   rooms,
   sheet,
   size,
+  view,
   mcp,
 }
 async function start() {
