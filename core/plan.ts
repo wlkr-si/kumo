@@ -82,6 +82,7 @@ const settings = {
   levelArea: 0.05,
   sameLevel: 0.025,
   ledge: 0.02,
+  neck: 0.6,
   highestTable: 1.2,
   closeTops: 0.06,
   topArea: 0.05,
@@ -893,6 +894,7 @@ function findWalls(
     }
 
   joinCorners(walls)
+  if (labelledArea > 1) for (const wall of walls) keepLabelled(p, wall)
   return { walls, taken }
 }
 
@@ -1169,6 +1171,28 @@ function settleWalls(p: Patches, seen: number[], rays: Rays, bottom: number, eye
 
 const maybeFront = (wall: Wall) => !wall.labelled && [wall.low, wall.high].some((e) => e.is !== 'corner')
 
+function keepLabelled(p: Patches, wall: Wall) {
+  if (!wall.labelled) return
+  const ids = wall.ids.filter((i) => [label.wall, label.window, label.door].includes(p.label[i]))
+  const runs = ids.length ? runsOf(profileOf(p, ids, wall.along), settings.wallSeenHeight, 0.1) : []
+  if (!runs.length) return
+  const ends = { low: runs[0][0], high: runs[runs.length - 1][1] }
+  for (const side of ['low', 'high'] as const) {
+    const past = side === 'low' ? ends.low - wall[side].at : wall[side].at - ends.high
+    if (wall[side].is === 'corner' || past < 0.05) continue
+    const before = wall.parts
+    trimWall(wall, side, ends[side])
+    while (wall.parts.length && wall.parts.at(side === 'low' ? 0 : -1)?.status !== 'observed')
+      wall.parts.splice(side === 'low' ? 0 : -1, 1)
+    const last = wall.parts.at(side === 'low' ? 0 : -1)
+    if (!last) {
+      wall.parts = before
+      return
+    }
+    wall[side] = { ...wall[side], at: side === 'low' ? last.from : last.to, is: 'open' }
+  }
+}
+
 function trimWall(wall: Wall, side: 'low' | 'high', at: number) {
   wall.parts = wall.parts.flatMap((part) => {
     const from = side === 'low' ? Math.max(part.from, at) : part.from,
@@ -1401,6 +1425,101 @@ function smoothHeights(p: Patches, ids: number[], plot: Plot) {
   return heights
 }
 
+function closeHoles(cells: Set<number>, columns: number, through: Uint8Array) {
+  const solid = new Set(cells)
+  const steps = [-columns - 1, -columns, 1 - columns, -1, 1, columns - 1, columns, columns + 1]
+  for (let pass = 0; pass < 3; pass++) {
+    const counts = new Map<number, number>()
+    for (const k of solid)
+      for (const step of steps)
+        if (!solid.has(k + step)) counts.set(k + step, (counts.get(k + step) ?? 0) + 1)
+    for (const [k, count] of counts) if (count >= 5 && through[k] < 2) solid.add(k)
+  }
+  return solid
+}
+
+function depthInside(cells: Set<number>, columns: number) {
+  const depth = new Map<number, number>()
+  const steps = [
+    [-1, 1],
+    [1, 1],
+    [-columns, 1],
+    [columns, 1],
+    [-columns - 1, Math.SQRT2],
+    [1 - columns, Math.SQRT2],
+    [columns - 1, Math.SQRT2],
+    [columns + 1, Math.SQRT2],
+  ]
+  let edge: number[] = []
+  for (const k of cells)
+    if (steps.slice(0, 4).some(([step]) => !cells.has(k + step))) {
+      depth.set(k, 1)
+      edge.push(k)
+    }
+  while (edge.length) {
+    const next: number[] = []
+    for (const k of edge)
+      for (const [step, far] of steps) {
+        const reach = (depth.get(k) as number) + far
+        if (!cells.has(k + step) || (depth.get(k + step) ?? Infinity) <= reach + 1e-9) continue
+        depth.set(k + step, reach)
+        next.push(k + step)
+      }
+    edge = next
+  }
+  return depth
+}
+
+function splitAtNecks(cells: Set<number>, columns: number, through: Uint8Array): Set<number>[] {
+  const depth = depthInside(closeHoles(cells, columns, through), columns)
+  const steps = [-columns - 1, -columns, 1 - columns, -1, 1, columns - 1, columns, columns + 1]
+  const parent = new Map<number, number>()
+  const root = (k: number): number => {
+    let at = k
+    while (parent.get(at) !== at) at = parent.get(at) as number
+    parent.set(k, at)
+    return at
+  }
+  const peak = (k: number) => depth.get(k) as number
+  for (const [k, here] of [...depth].sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+    const around = steps.map((step) => k + step).filter((other) => parent.has(other))
+    around.sort((a, b) => peak(b) - peak(a) || a - b)
+    parent.set(k, around.length ? root(around[0]) : k)
+    for (const other of around.slice(1)) {
+      const [high, low] = [root(k), root(other)].sort((a, b) => peak(b) - peak(a) || a - b)
+      if (high !== low && here >= settings.neck * peak(low)) parent.set(low, high)
+    }
+  }
+  const parts = new Map<number, number[]>()
+  for (const k of depth.keys()) {
+    const list = parts.get(root(k))
+    if (list) list.push(k)
+    else parts.set(root(k), [k])
+  }
+  return [...parts].map(([top, list]) => {
+    const width = Math.min(5, Math.round(settings.neck * peak(top)))
+    const near = (k: number, reach: number, found: (other: number) => boolean) => {
+      const far = Math.floor(reach)
+      for (let z = -far; z <= far; z++)
+        for (let x = -far; x <= far; x++)
+          if (Math.hypot(x, z) <= reach && found(k + z * columns + x)) return true
+      return false
+    }
+    const wide = new Set(
+      list.filter((k) => near(k, width - 0.7, (other) => (depth.get(other) ?? 0) >= width)),
+    )
+    const rest = new Set(list.filter((k) => !wide.has(k)))
+    const corner = 0.42 * (width - 1) + 0.7
+    for (const first of rest) {
+      const piece = [first]
+      rest.delete(first)
+      for (const k of piece) for (const step of steps) if (rest.delete(k + step)) piece.push(k + step)
+      if (piece.every((k) => near(k, corner, (other) => wide.has(other)))) for (const k of piece) wide.add(k)
+    }
+    return new Set([...wide].filter((k) => cells.has(k)))
+  })
+}
+
 function joinLevel(p: Patches, chosen: number[], all: number[], level: number, rays: Rays, plot: Plot) {
   const { columns } = plot
   const size = columns * plot.rows
@@ -1474,13 +1593,37 @@ function joinLevel(p: Patches, chosen: number[], all: number[], level: number, r
       }
     }
   }
-  const groups = new Map<number, { ids: number[]; cells: Set<number>; filled: number[] }>()
-  for (const k of parent.keys()) {
-    const group = groups.get(root(k)) ?? { ids: [], cells: new Set<number>(), filled: [] }
-    group.cells.add(k)
-    groups.set(root(k), group)
+  const joined = new Map<number, Set<number>>()
+  for (const [k, own] of [...[...parent.keys()].map((k): Flat => [k, k]), ...fills]) {
+    const cells = joined.get(root(own)) ?? new Set<number>()
+    cells.add(k)
+    joined.set(root(own), cells)
   }
-  const added: Flat[] = []
+  const named = [label.table, label.seat].map((name) => {
+    const areas = new Map<number, number>()
+    for (const i of chosen) {
+      if (p.label[i] !== name) continue
+      const k = plot.cell(p.at[3 * i], p.at[3 * i + 2])
+      areas.set(k, (areas.get(k) ?? 0) + p.area[i])
+    }
+    return areas
+  })
+  type Group = { ids: number[]; cells: Set<number>; filled: number[]; table: boolean }
+  const groups: Group[] = []
+  const owner = new Map<number, Group>()
+  for (const cells of joined.values()) {
+    const [table, seat] = named.map((areas) => [...cells].reduce((n, k) => n + (areas.get(k) ?? 0), 0))
+    const isSeat = (k: number) => table > seat && (named[1].get(k) ?? 0) > (named[0].get(k) ?? 0)
+    const sorts = [[...cells].filter((k) => !isSeat(k)), [...cells].filter(isSeat)]
+    for (const [n, sort] of sorts.entries())
+      for (const part of sort.length ? splitAtNecks(new Set(sort), columns, through) : []) {
+        if (!part.size) continue
+        const group: Group = { ids: [], cells: part, filled: [], table: !n && table > seat }
+        groups.push(group)
+        for (const k of part) if (!owner.has(k)) owner.set(k, group)
+      }
+  }
+  const added: [number, Group][] = []
   for (const i of chosen) {
     const k = plot.cell(p.at[3 * i], p.at[3 * i + 2])
     let nearest = parent.has(k) ? k : -1
@@ -1496,17 +1639,17 @@ function joinLevel(p: Patches, chosen: number[], all: number[], level: number, r
       }
     }
     if (nearest < 0) continue
-    groups.get(root(nearest))?.ids.push(i)
-    added.push([k, nearest])
+    const group = owner.get(nearest)
+    if (!group || (group.table && p.label[i] === label.seat)) continue
+    group.ids.push(i)
+    added.push([k, group])
   }
-  for (const [k, own] of added) groups.get(root(own))?.cells.add(k)
-  for (const [k, own] of fills) {
-    const group = groups.get(root(own))
-    if (!group || group.cells.has(k)) continue
-    group.cells.add(k)
-    group.filled.push(k)
-  }
-  return [...groups.values()]
+  const filled = new Set<number>()
+  for (const [k] of fills) if (!parent.has(k)) filled.add(k)
+  const own = new Set(added.map(([k]) => k))
+  for (const k of filled) if (!own.has(k)) owner.get(k)?.filled.push(k)
+  for (const [k, group] of added) if (!owner.has(k)) group.cells.add(k)
+  return groups.filter((group) => group.ids.length)
 }
 
 function findTops(p: Patches, all: number[], rays: Rays, floor: number) {
@@ -2620,7 +2763,7 @@ function openingsOf(p: Patches, wall: Wall, seen: number[]) {
     if (ids.reduce((n, i) => n + p.area[i], 0) < 0.1) return []
     const beside = seen.filter(
       (i) =>
-        p.label[i] !== label[kind] &&
+        p.label[i] === label.wall &&
         Math.abs(across(wall, p.at[3 * i], p.at[3 * i + 2])) < settings.sameWall &&
         p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1] > 0.7,
     )
