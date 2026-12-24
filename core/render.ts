@@ -423,7 +423,7 @@ function onSegment(p: XYZ, a: XYZ, b: XYZ) {
   return along(a, edge, size ? Math.min(1, Math.max(0, dot(minus(p, a), edge) / size)) : 0)
 }
 
-function within([a, b, c]: XYZ[], p: XYZ) {
+export function within([a, b, c]: XYZ[], p: XYZ) {
   const u = minus(b, a),
     v = minus(c, a),
     w = minus(p, a)
@@ -438,7 +438,7 @@ function within([a, b, c]: XYZ[], p: XYZ) {
   return s >= -1e-9 && t >= -1e-9 && s + t <= 1 + 1e-9
 }
 
-function onTriangle(corners: XYZ[], normal: XYZ, p: XYZ) {
+export function onTriangle(corners: XYZ[], normal: XYZ, p: XYZ) {
   const flat = along(p, normal, -dot(minus(p, corners[0]), normal))
   if (within(corners, flat)) return flat
   const far = (q: XYZ) => Math.hypot(...minus(p, q))
@@ -629,7 +629,7 @@ function meshFacing(scan: Scan, mesh: Surface, normals: Float32Array) {
   }
 }
 
-function readyMesh(scan: Scan, stored: Surface) {
+export function readyMesh(scan: Scan, stored: Surface) {
   const normals = faceNormals(stored)
   const winding = meshFacing(scan, stored, normals)
   if (winding.facing !== 'reversed') return { mesh: stored, normals, winding }

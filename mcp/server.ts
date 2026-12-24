@@ -19,12 +19,14 @@ import {
   showProposal,
 } from '../cli/proposal.ts'
 import { findRoom, findScan, listRooms } from '../cli/rooms.ts'
+import { renderRoute } from '../cli/route.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
 import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
+import { briefRoute } from '../core/route.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
@@ -36,6 +38,7 @@ const instructions = [
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
+  '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
@@ -251,6 +254,50 @@ function proposalTools(server: McpServer) {
     },
     ({ room, proposal, from, to }) =>
       answer(async () => compareProposals(await scanOf(room), proposal, from, to)),
+  )
+  const at = {
+    alternative: z.string().describe('Name, or name@revision.'),
+    path: z.string().describe('Path id.'),
+  }
+  server.registerTool(
+    'check_route',
+    {
+      description:
+        'Measure a path in a proposal and see what is in its way. say is ready to tell the person: length, what to buy and what was found. blocked and unknown list the longest stretches, in metres along each segment from its start, with what is in the way and the frame that shows it. Unknown means no camera showed the space to be free. attention lists everything else the person should hear. Give compare to set a second path or revision beside the first. radius goes up to 0.15 and clearance up to 0.2.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        ...at,
+        compare: z.strictObject(at).optional(),
+        radius: z.number().optional().describe('Half the thickness, in metres. 0.003 unless given.'),
+        clearance: z.number().optional().describe('Free space wanted around it, in metres.'),
+        slack: z
+          .union([z.strictObject({ metres: z.number() }), z.strictObject({ percent: z.number() })])
+          .optional(),
+        sold: z.array(z.number()).optional().describe('Lengths sold, in metres. Rounded up to the next one.'),
+      }),
+    },
+    ({ room, proposal, alternative, path: id, compare, radius, clearance, slack, sold }) =>
+      answer(async () => {
+        const options = { radiusMetres: radius, clearanceMetres: clearance, slack, soldMetres: sold }
+        const at = { alternative, path: id }
+        const found = await renderRoute(await scanOf(room), proposal, at, options, compare)
+        const short = (route: Extract<Awaited<ReturnType<typeof renderRoute>>, { to: unknown }>['to']) => ({
+          path: route.path,
+          alternative: route.alternative,
+          ...briefRoute(route),
+          reference: route.reference,
+        })
+        return 'comparison' in found
+          ? {
+              recordingId: found.from.recordingId,
+              change: found.comparison.change,
+              from: short(found.from),
+              to: short(found.to),
+            }
+          : { recordingId: found.recordingId, ...short(found) }
+      }),
   )
 }
 
