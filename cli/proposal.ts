@@ -33,7 +33,7 @@ import {
 import { type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import { fold } from '../core/rooms.ts'
 import { fileRefusal, fileSource, readReference, requireInput } from './files.ts'
-import { resolveInput, settingsFolder, takeLock } from './rooms.ts'
+import { resolveScan, settingsFolder, takeLock } from './rooms.ts'
 
 const help =
   'Use ./kumo proposal list, create, show, revise, move, compare, hide, unhide, delete or restore. See docs/proposals.md.'
@@ -45,7 +45,7 @@ const invalid = (message: string) => new Refusal('invalid_argument', message, 'r
 type Room = { opened: OpenedScan; scan: Scan; recording: Recording }
 
 async function withRoom<T>(input: string, use: (room: Room) => Promise<T>): Promise<T> {
-  const path = await resolveInput(input)
+  const path = await resolveScan(input)
   const unsupported = () =>
     new Refusal(
       'unsupported_format',

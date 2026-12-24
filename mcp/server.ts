@@ -2,8 +2,10 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { keepPicture } from '../cli/keep.ts'
+import { renderMoment } from '../cli/moment.ts'
 import { renderPicture } from '../cli/picture.ts'
-import { renderPlan } from '../cli/plan.ts'
+import { renderBrief } from '../cli/plan.ts'
 import { listPlaces } from '../cli/places.ts'
 import {
   compareProposals,
@@ -13,7 +15,7 @@ import {
   setProposalState,
   showProposal,
 } from '../cli/proposal.ts'
-import { findRoom, listRooms } from '../cli/rooms.ts'
+import { findRoom, findScan, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
@@ -23,11 +25,16 @@ import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
 const instructions = [
-  'List rooms, then look over the room before looking closer. Read the grid in full-resolution upright pixels from the top left, even when zoomed.',
-  'Measure just inside visible edges from two different viewpoints. Check each marked crop. If an end is hidden, find another view or say what is hidden. Never guess.',
-  'Use up for heights to a visible floor point. Report the range and low-confidence reasons. Use fit.answer and the clearance range. too_close means undecided, never probably fits. Check with tape.',
-  'For last seen, check every later stored frame, zoom into likely matches and box the last sighting. Cite frame, time and region. Never claim absence from unseen frames or infer a current location.',
-].join(' ')
+  'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
+  '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
+  '- What is in it: look_over, then look_closer.',
+  '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
+  '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
+  '- Try a change: read_proposals, create_proposal.',
+  'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
+  'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
+  'Give sizes as say words them, with at least one range and the photographs (frames) it was read from. Say what was not seen: walls that may go on past where the scan stops, hatching, a missing ceiling, hidden sides. Unknown stays unknown. Never fill it in.',
+].join('\n')
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 const room = z
   .string()
@@ -47,12 +54,30 @@ const along = z.enum(axes)
 const fit = z.number().positive().describe('Length to fit, in metres.')
 const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
 const mostImageBytes = 650_000
+const videos =
+  'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
 
-function reply(data: Record<string, unknown>, jpeg?: string, summary = data): CallToolResult {
-  const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify(summary) }]
-  if (jpeg) content.push({ type: 'image', mimeType: 'image/jpeg', data: jpeg })
-  return { content, structuredContent: data }
+function reply(data: Record<string, unknown>): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data }
+}
+
+async function show(
+  kind: string,
+  picture: 'drawn' | 'rendered' | 'photograph',
+  image: string | undefined,
+  data: Record<string, unknown> & { recordingId: string },
+) {
+  if (!image) return reply(data)
+  const bytes = Buffer.from(image, 'base64')
+  const answer = reply({ picture, file: await keepPicture(kind, data.recordingId, bytes), ...data })
+  const mimeType = bytes[0] === 0x89 ? 'image/png' : 'image/jpeg'
+  answer.content.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+  return answer
+}
+
+async function scanOf(key: string) {
+  return (await findScan(key)).path
 }
 
 async function attempt(operation: () => Promise<CallToolResult>): Promise<CallToolResult> {
@@ -60,7 +85,10 @@ async function attempt(operation: () => Promise<CallToolResult>): Promise<CallTo
     return await operation()
   } catch (error) {
     if (error instanceof Refusal && error.issue.code === 'room_not_found') {
-      const issue = { ...error.issue, message: 'No room matches. Choose a name or ID from list_rooms.' }
+      const issue = {
+        ...error.issue,
+        message: `No room matches. Choose a name or ID from list_rooms. ${videos}`,
+      }
       return { ...reply({ error: issue, rooms: error.details.rooms }), isError: true }
     }
     const issue =
@@ -78,12 +106,24 @@ const script = fileURLToPath(new URL('../kumo', import.meta.url))
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
 async function measure(key: string, request: Parameters<typeof renderSize>[1]) {
-  const { path } = await findRoom(key)
+  const path = await scanOf(key)
   const { picture, ...answer } = await renderSize(path, request)
-  const { jpeg, ...details } = picture ?? {}
   const open = `${quote(script)} open ${answer.recordingId} --answer ${quote(JSON.stringify(answer.reference))}`
-  const { metres, inches, range, confidence, reasons, views, fit, picks, otherViews, reference } = answer
-  return reply({ ...answer, picture: details, open }, jpeg, {
+  const {
+    metres,
+    inches,
+    range,
+    confidence,
+    reasons,
+    views,
+    fit,
+    picks,
+    otherViews,
+    reference,
+    recordingId,
+  } = answer
+  return show('measure', 'photograph', picture?.jpeg, {
+    recordingId,
     ...(fit?.answer === 'too_close'
       ? {
           guidance:
@@ -130,7 +170,6 @@ function proposalTools(server: McpServer) {
         )
       }
     })
-  const path = async (key: string) => (await findRoom(key)).path
   server.registerTool(
     'read_proposals',
     {
@@ -146,10 +185,11 @@ function proposalTools(server: McpServer) {
     },
     ({ room, proposal, alternative, revision }) =>
       answer(async () => {
-        if (proposal !== undefined) return showProposal(await path(room), proposal, { alternative, revision })
+        if (proposal !== undefined)
+          return showProposal(await scanOf(room), proposal, { alternative, revision })
         if (alternative !== undefined || revision !== undefined)
           throw new Refusal('invalid_argument', 'Name the proposal to read.', 'request')
-        return listProposals(await path(room))
+        return listProposals(await scanOf(room))
       }),
   )
   server.registerTool(
@@ -165,7 +205,7 @@ function proposalTools(server: McpServer) {
       }),
     },
     ({ room, proposal, alternatives, dryRun }) =>
-      answer(async () => createProposal(await path(room), proposal, alternatives, dryRun)),
+      answer(async () => createProposal(await scanOf(room), proposal, alternatives, dryRun)),
   )
   server.registerTool(
     'revise_proposal',
@@ -187,11 +227,11 @@ function proposalTools(server: McpServer) {
     ({ room, proposal, alternative, hidden, dryRun, ...change }) =>
       answer(async () => {
         if (hidden === undefined)
-          return reviseProposal(await path(room), proposal, alternative, change, dryRun)
+          return reviseProposal(await scanOf(room), proposal, alternative, change, dryRun)
         const { revision: _, ...changes } = change
         if (Object.values(changes).some((v) => v !== undefined))
           throw new Refusal('invalid_argument', 'Send hidden without edits or lists.', 'request')
-        return setProposalState(await path(room), proposal, alternative, { hidden }, dryRun)
+        return setProposalState(await scanOf(room), proposal, alternative, { hidden }, dryRun)
       }),
   )
   server.registerTool(
@@ -203,17 +243,17 @@ function proposalTools(server: McpServer) {
       inputSchema: z.strictObject({ room, proposal: z.string(), from: z.string(), to: z.string() }),
     },
     ({ room, proposal, from, to }) =>
-      answer(async () => compareProposals(await path(room), proposal, from, to)),
+      answer(async () => compareProposals(await scanOf(room), proposal, from, to)),
   )
 }
 
 function createServer() {
   const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
-  proposalTools(server)
   server.registerTool(
     'list_rooms',
     {
-      description: 'List local room recordings by name, ID and date. Use an ID when names repeat.',
+      description:
+        'Start here. Lists recorded rooms by name, ID and date. Use an ID when names repeat. A room whose source is video has pictures but no scale: only look_closer reads it.',
       annotations,
       inputSchema: z.strictObject({}),
     },
@@ -242,7 +282,7 @@ function createServer() {
     'look_over',
     {
       description:
-        'Start here for a labelled contact sheet across the room. Omit page for an overview. Use pages 1 through pages with the same count (default 40, max 60) to check every stored frame in order. For last seen work backwards, then confirm and box the latest match with look_closer.',
+        'See photographs from across the recording on one labelled contact sheet. Omit page for an overview. Use pages 1 through pages with the same count (default 40, max 60) to check every stored frame in order. For last seen work backwards, then confirm and box the latest match with look_closer.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -254,41 +294,63 @@ function createServer() {
     },
     ({ room, page, count, from, to }) =>
       attempt(async () => {
-        const { path } = await findRoom(room)
-        const { jpeg, ...sheet } = await renderSheet(path, {
+        const {
+          jpeg,
+          path: _,
+          frames,
+          ...sheet
+        } = await renderSheet(await scanOf(room), {
           page: page?.toString(),
           count: count?.toString(),
           from,
           to,
         })
-        const { frames, ...summary } = sheet
-        return reply(sheet, jpeg, { ...summary, frameNumbers: frames.map((f) => f.index) })
+        return show('look_over', 'photograph', jpeg, {
+          ...sheet,
+          frames: frames.map(({ index, time }) => ({ frame: index, time })),
+        })
       }),
   )
   server.registerTool(
     'look_closer',
     {
       description:
-        'See one frame. Use grid and zoom to locate edges. Read labels in original upright pixels, never displayed pixels. Use box to mark a sighting and return a reference.',
+        'See one photograph from the recording, by frame or by time in seconds. A room that is only a video takes time alone. Use grid and zoom to locate edges. Read labels in original upright pixels, never displayed pixels. Use box to mark a sighting and return a reference.',
       annotations,
       inputSchema: z.strictObject({
         room,
-        frame: z.int(),
+        frame: z.int().optional(),
+        time: z.number().optional(),
         grid: z.boolean().optional(),
         zoom: box.optional(),
         box: box.optional(),
       }),
     },
-    ({ room, frame, grid, zoom, box }) =>
+    ({ room, frame, time, grid, zoom, box }) =>
       attempt(async () => {
-        const { path } = await findRoom(room)
-        const { jpeg, ...picture } = await renderPicture(path, {
-          frame: String(frame),
+        const found = await findRoom(room)
+        if (found.source === 'video') {
+          if (time === undefined || [frame, grid, zoom, box].some((v) => v !== undefined))
+            throw new Refusal(
+              'invalid_argument',
+              `"${found.name}" is an ordinary video. Give only time, in seconds below ${found.seconds}.`,
+              'request',
+            )
+          const { jpeg, result } = await renderMoment(found.path, time)
+          return show('look_closer', 'photograph', jpeg, result)
+        }
+        const {
+          jpeg,
+          path: _,
+          ...picture
+        } = await renderPicture(found.path, {
+          frame: frame?.toString(),
+          time: time?.toString(),
           grid,
           zoom: zoom?.join(','),
           box: box?.join(','),
         })
-        return reply(picture, jpeg)
+        return show('look_closer', 'photograph', jpeg, picture)
       }),
   )
   server.registerTool(
@@ -321,47 +383,21 @@ function createServer() {
     'draw_plan',
     {
       description:
-        'Draw one room from above, to scale, with its measurements. Use it for the shape of a room, wall lengths, where furniture stands and how big it is. Show the picture. Give each size with its low to high range, and say "at least" with low, not metres, when atLeast is true, and "up to" when atMost is. Black walls were seen, orange was worked out and hatching was never seen. A wall end that is open or crossing is not a corner and may go on, so never describe walls that are not listed. Pass on seen_past_wall: a further room, window view or mirror was left out. The camera maps world metres to picture pixels.',
+        'Draw one room from above, to scale, with its measurements: wall lengths, where furniture stands and how big it is. Say each size as say gives it: "at least" means an end was not seen, "up to" that the back was hidden. frames are the photographs it was read from. Black walls were seen, orange was worked out and hatching was never seen. A wall end that is open or crossing is not a corner and may go on, so never describe walls that are not listed. Names come from the phone, so an object is something it could not name. Pass on seen_past_wall: a further room, window view or mirror was left out. point is a place on that thing itself, as near its middle as Kumo could find, in metres and ready for points in view_room. It is null for an opening, and where Kumo could not be sure which surface belongs to the thing. inPlan is the pixel of point in this picture, or the middle of the outline when point is null.',
       annotations,
       inputSchema: z.strictObject({ room }),
     },
     ({ room }) =>
       attempt(async () => {
-        const { path } = await findRoom(room)
-        const { jpeg, path: _, ...plan } = await renderPlan(path)
-        const { recordingId, units, walls, furniture, floor, measurements, issues, unlabelled, reference } =
-          plan
-        return reply(plan, jpeg, {
-          recordingId,
-          units,
-          measurements: measurements.map(({ id, metres, low, high, atLeast, atMost, how }) => ({
-            id,
-            metres,
-            low,
-            high,
-            atLeast,
-            atMost,
-            how,
-          })),
-          walls: walls.map(({ id, from, to, parts }) => ({
-            id,
-            from,
-            to,
-            parts: parts.map((p) => p.status),
-          })),
-          furniture: furniture.map(({ id, corners, sides, top }) => ({ id, corners, sides, top })),
-          floor,
-          issues,
-          unlabelled,
-          reference,
-        })
+        const { jpeg, brief } = await renderBrief(await scanOf(room))
+        return show('plan', 'drawn', jpeg, brief)
       }),
   )
   server.registerTool(
     'view_room',
     {
       description:
-        'Draw the room in 3D from any place, as a picture made from the scan rather than a photograph. Use preset overview, top or inside, or give eye and target with fov in degrees. inside stands where the phone stood, which may not be a doorway. look colour draws the depth points, surface draws the labelled mesh. Grey hatching means no scanned surface is there in this look, so never call it empty space. Pale blue with dots means a scanned surface was left out because it faces away or is above the cut. Pass points to learn where known places land and whether something drawn is in front. Read notes. cut hides everything above that many metres from the floor, null keeps the ceiling. Pass reference from an earlier view to draw it again, alone or with another look or points.',
+        'Render the room in 3D from any place. The picture is made from the scan and is not a photograph. Use preset overview, top or inside, or give eye and target with fov in degrees, in the coordinates of draw_plan. inside stands where the phone stood, which may not be a doorway. look colour draws the depth points, surface draws the labelled mesh. Grey hatching means no scanned surface is there in this look, so never call it empty space. Pale blue with dots means a scanned surface was left out because it faces away or is above the cut. Pass points to learn where known places land and whether something drawn is in front. Read notes. cut hides everything above that many metres from the floor, null keeps the ceiling. Pass reference from an earlier view to draw it again, alone or with another look or points.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -385,7 +421,7 @@ function createServer() {
             'Pass a reference without another camera, cut or size. look and points can go with it.',
             'request',
           )
-        const { path } = await findRoom(room)
+        const path = await scanOf(room)
         const shared = { look, points: points as XYZ[] | undefined }
         const { image, result } = await renderView(
           path,
@@ -394,12 +430,11 @@ function createServer() {
             : { ...shared, ...camera, eye: camera.eye as XYZ, target: camera.target as XYZ },
           mostImageBytes,
         )
-        const { camera: _, ...summary } = result
-        const answer = reply(result, undefined, summary)
-        answer.content.push({ type: 'image', mimeType: 'image/png', data: image.toString('base64') })
-        return answer
+        const { camera: _, kind, surfaces, clipping, bytes, ...summary } = result
+        return show('view', kind, image.toString('base64'), summary)
       }),
   )
+  proposalTools(server)
   return server
 }
 
