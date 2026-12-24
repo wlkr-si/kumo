@@ -45,7 +45,14 @@ export function project(camera: Camera, [x, y, z]: XYZ): Projected | null {
 
 export type Lens = { fov: number; width: number; height: number; near?: number; far?: number }
 
-export const cameraLimits = { fov: [5, 140], reach: 10000, side: [64, 4096], pixels: 4_200_000 } as const
+export const cameraLimits = {
+  fov: [5, 140],
+  reach: 10000,
+  focal: 1e6,
+  far: 1e8,
+  side: [64, 4096],
+  pixels: 4_200_000,
+} as const
 
 const radians = Math.PI / 180
 const tidy = (v: number) => Math.round(v * 1e6) / 1e6 + 0
@@ -59,10 +66,10 @@ const unit = (a: XYZ): XYZ => {
   const size = Math.hypot(...a)
   return [a[0] / size, a[1] / size, a[2] / size]
 }
-const finite = (value: unknown, count: number): value is number[] =>
+const finite = (value: unknown, count: number, most: number = cameraLimits.reach): value is number[] =>
   Array.isArray(value) &&
   value.length === count &&
-  value.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= cameraLimits.reach)
+  value.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= most)
 
 export function checkPoint(value: unknown, name: string): asserts value is XYZ {
   if (!finite(value, 3))
@@ -168,10 +175,10 @@ export function readPerspective(value: unknown): PerspectiveCamera {
   const c = (typeof value === 'object' && value !== null ? value : {}) as PerspectiveCamera
   if (c.kind !== 'perspective') refuse('This is not a perspective camera.')
   checkSize(c.width, c.height)
-  if (!finite(c.pose, 16) || !finite([c.near, c.far], 2))
+  if (!finite(c.pose, 16) || !finite([c.near, c.far], 2, cameraLimits.far))
     refuse('The camera has missing or non-finite numbers.')
-  if (!finite(c.intrinsics, 4) || c.intrinsics[0] < 1 || c.intrinsics[1] < 1)
-    refuse('The camera intrinsics need positive focal lengths in pixels.')
+  if (!finite(c.intrinsics, 4, cameraLimits.focal) || c.intrinsics[0] < 1 || c.intrinsics[1] < 1)
+    refuse('The camera intrinsics need focal lengths from 1 to 1000000 pixels.')
   if (!(c.near > 0 && c.far > c.near)) refuse('The near distance must be above zero and below the far one.')
   const { width, height, intrinsics, pose, near, far } = c
   const [x, y, z] = [0, 4, 8].map((k) => pose.slice(k, k + 3) as XYZ)

@@ -88,7 +88,7 @@ const usage = [
   '          [--fov DEGREES] [--look colour|surface] [--cut METRES|none] [--size 960x720] [--point x,y,z]...',
   '  ./kumo view ROOM NEW.png --ref JSON_OR_FILE  Draw the same view again. No window opens. See docs/view.md.',
   '          Places are metres in the scan, Y up. The cut is metres above the floor. Each --point reports',
-  '          where that place lands and whether something is in front of it. Hatching means nothing was scanned.',
+  '          where that place lands and whether something is in front of it. Grey hatching means no scanned surface.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',

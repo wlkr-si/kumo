@@ -202,7 +202,7 @@ function createServer() {
     'view_room',
     {
       description:
-        'Draw the room in 3D from any place, as a picture made from the scan rather than a photograph. Use preset overview, top or inside, or give eye and target with fov in degrees. inside stands where the phone stood, which may not be a doorway. look colour draws the depth points, surface draws the labelled mesh. Hatching means nothing was scanned there, so never call it empty space. Pass points to learn where known places land and whether something drawn is in front. cut hides everything above that many metres from the floor, null keeps the ceiling. Pass reference from an earlier view to draw it again, alone or with another look or points.',
+        'Draw the room in 3D from any place, as a picture made from the scan rather than a photograph. Use preset overview, top or inside, or give eye and target with fov in degrees. inside stands where the phone stood, which may not be a doorway. look colour draws the depth points, surface draws the labelled mesh. Grey hatching means no scanned surface is there in this look, so never call it empty space. Pale blue with dots means a scanned surface was left out because it faces away or is above the cut. Pass points to learn where known places land and whether something drawn is in front. Read notes. cut hides everything above that many metres from the floor, null keeps the ceiling. Pass reference from an earlier view to draw it again, alone or with another look or points.',
       annotations,
       inputSchema: z.strictObject({
         room,

@@ -69,7 +69,13 @@ out=$(mktemp -d)
 
 The result has `kind: "rendered"`, because this is a drawing made from the scan and never a camera image. For the original photograph use `./kumo picture`. It also gives the `recordingId`, the `camera` with its pose and intrinsics, the `clipping` that was used, and `units`.
 
-**Grey hatching means nothing was scanned there.** It is unseen, not empty space, and `emptyFraction` says how much of the picture it covers. Surfaces that face away from the camera are left out, as in the 3D page, so you can look in through a wall.
+**Grey hatching means there is no scanned surface to draw there.** It is unseen, not empty space, and `emptyFraction` says how much of the picture it covers. The colour look uses only depth Kumo could trust within 5 metres, so the surface look can fill places where colour shows hatching.
+
+**Pale blue with dots means a scanned surface was left out.** Surfaces that face away from the camera are left out so you can look in through a wall, and so is anything above the cut. `leftOutFraction` counts these places, and `emptyFraction` never does. The 3D page leaves out colour points that face away in the same way, but its Mesh view draws both sides.
+
+The surface look depends on which side of the mesh faces the room. Kumo checks that against what the recorded cameras saw and reports it in `meshFacing`. `kept` means they agree. `reversed` means the mesh was stored the wrong way round, so Kumo turned it. `mixed` and `unchecked` mean it could not tell, and `notes` says so. `agreement` is the share of the mesh those cameras saw from its front.
+
+If the recording ended early, `recordingStatus` is `partial` and `notes` says so, because missing parts may be lost rather than never scanned.
 
 ### Draw the same view again
 
@@ -89,13 +95,16 @@ Repeat `--point x,y,z` for up to 100 places. Each comes back in `points` with it
 
 | `state` | Meaning |
 | --- | --- |
-| `visible` | A drawn surface is at that place, within `toleranceMetres` |
+| `visible` | A drawn surface is at that place, within `toleranceMetres`, with nothing drawn in front |
 | `hidden` | Something drawn is in front. `drawn` says how far away it is, where, and what it was made from |
-| `open` | Nothing drawn is in front, and no surface is at that place. If `drawn` is `null`, nothing was scanned along that line |
+| `open` | Nothing drawn is in front, and no surface is at that place. `drawn` is the surface behind it, or `null` if none is drawn along that line |
+| `left_out` | The surface at that place was scanned, but it faces away, so this view leaves it out |
 | `cut_away` | It is above the cut |
 | `outside`, `behind_camera` | It is not in the picture |
 
-This is about the picture. Walls facing away and anything above the cut are not drawn, so they never hide a point.
+Kumo answers by following the line from the eye to the place through the scan, so the picture size makes no difference. `toleranceMetres` is 0.03. A place up to 3 cm from a surface counts as on it, even just behind it. A surface seen almost edge on does not hide a place on its own plane within 30 cm of where the line meets it.
+
+This is about the picture. Walls facing away and anything above the cut are not drawn, so they never hide a point. `pastLeftOut` is true when one of them is in the way.
 
 ### In an AI app
 
@@ -107,7 +116,7 @@ This is about the picture. Walls facing away and anything above the cut are not 
 | --- | --- |
 | `missing_geometry`, `missing_depth`, `missing_mesh` | The scan has nothing to draw, or not for that look. The message names the look that will work |
 | `unsupported_format` | A video has no shape. Use `./kumo frame` for its pictures |
-| `missing_path` | The scan has no level phone position for `inside`. Use the overview or an eye |
+| `missing_path` | The scan has no phone position that suits `inside`. The message says why. Use the overview or an eye |
 | `invalid_point`, `eye_is_target`, `fov_out_of_range`, `invalid_camera`, `invalid_cut` | Correct the number the message names |
 | `invalid_size`, `oversize_view` | Ask for a size within the limits |
 | `renderer_unavailable` | The Mac is out of memory. Ask for a smaller size or close other work |
