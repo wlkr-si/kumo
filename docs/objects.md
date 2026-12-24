@@ -29,6 +29,7 @@ IDs are the plan's own, so they stay the same each time the same scan is read by
 - `sources` lists the mesh sections, the phone's label and the frames that saw the object. A section that holds two objects is split between them, and `otherObjects` names them.
 - `doubt` says what was assigned with doubt and why.
 - `leftOut` counts everything that stays with the rest of the room although it touches the object or lies inside its box, such as the floor under it, a keyboard or a cable. `of` splits the count by the phone's label or by the object that owns it, and `mayBelong` counts what is neither building nor another object. A table or seat keeps only what the phone did not label otherwise above or beside it.
+- A surface flat against a wall the plan found, within 2 cm of its plane, facing as the wall does and within its length, stays with the room unless the phone labelled it table, seat, window or door. Where an object's back is that close to the wall the two cannot be told apart, so it is counted in `leftOut`.
 - `on` is what it stands on. `carries` lists things on it. They are separate objects and do not move with it.
 - `reference` reproduces the selection triangle for triangle. It works only on the same recording with the same mesh.
 
