@@ -4,7 +4,15 @@ export type Photograph = { width: number; height: number; rgb: Uint8Array }
 export type Photographs = (f: Frame) => Promise<Photograph>
 export type RGB = [number, number, number]
 export type Look = { colour: RGB; width: number; clear?: number }
-export type Spot = { x: number; y: number; angle: number; width: number; contrast: number; shade: boolean }
+export type Spot = {
+  x: number
+  y: number
+  angle: number
+  width: number
+  contrast: number
+  shade: boolean
+  crisp: number
+}
 export type Stop = 'border' | 'ended' | 'faded' | 'look-alike' | 'too long'
 export type Crossing = {
   x: number
@@ -19,6 +27,7 @@ const settings = {
   widest: 34,
   contrast: 18,
   leaps: 30,
+  lately: 220,
   leastSure: 24,
   weak: 9,
   steepest: 7,
@@ -45,6 +54,7 @@ export type Found = {
   score: number
   sides: [RGB, RGB]
   shade: boolean
+  crisp: number
 }
 
 export function section(
@@ -156,6 +166,7 @@ export function strandsAcross({ reach, rgb }: Section, look?: Look, lighting?: n
         worst = Math.max(worst, apart(rgb.subarray(3 * k, 3 * k + 3), inner))
       const contrast = Math.min(p, q)
       if (slope && (wide < 4 || worst > 0.35 * contrast)) continue
+      const ramp = p / steep[Math.round(a)] + q / steep[Math.round(b)]
       const mixed = Math.max(0, worst - 0.7 * contrast) / 40
       const gap = look ? unlike(inner, look.colour, lighting) : 0
       const off = look ? Math.abs(Math.log(wide / look.width)) / 0.45 : 0
@@ -166,6 +177,7 @@ export function strandsAcross({ reach, rgb }: Section, look?: Look, lighting?: n
         contrast,
         sides: [left, right],
         shade: shaded(inner, left) && shaded(inner, right),
+        crisp: ramp > 0.35 * wide ? Math.min(wide, ramp) : wide,
         score:
           Math.min(1.5, contrast / 40) - 0.55 * gap - 0.35 * off - mixed - 0.2 * Math.min(1, across / 70),
       })
@@ -212,7 +224,14 @@ export function strandsNear(
     .filter((s, i, list) => !list.slice(0, i).some((o) => Math.abs(o.at - s.at) < 0.7 * look.width))
 }
 
-export function pickStrand(image: Photograph, x: number, y: number, reach = 9, avoid?: number) {
+export function pickStrand(
+  image: Photograph,
+  x: number,
+  y: number,
+  reach = 9,
+  avoid?: number,
+  widest?: number,
+) {
   let best: { found: Found; angle: number; x: number; y: number; score: number } | null = null
   for (let turn = 0; turn < 180; turn += 7.5) {
     const angle = turn * radians
@@ -222,6 +241,7 @@ export function pickStrand(image: Photograph, x: number, y: number, reach = 9, a
       for (const found of strandsAcross(section(image, cx, cy, angle, 44, 8))) {
         const off = Math.max(0, Math.abs(found.at) - 0.35 * found.width)
         if (off > reach || found.contrast < settings.contrast) continue
+        if (widest !== undefined && found.width > widest) continue
         const score =
           Math.min(1.4, found.contrast / 60) -
           0.16 * off -
@@ -436,6 +456,7 @@ const spotOf = ({ x, y, angle, found }: { x: number; y: number; angle: number; f
   width: found.width,
   contrast: found.contrast,
   shade: found.shade,
+  crisp: found.crisp,
 })
 
 export function runAlong(
@@ -460,6 +481,7 @@ export function runAlong(
     seen: number
     quiet: number
   } | null = null
+  let touching: { seen: number; quiet: number } | null = null
   const pace = Math.min(6, Math.max(3, 0.8 * width))
   const course = (back: number) => {
     const [a, b] = [spots[Math.max(0, spots.length - 1 - back)], spots[spots.length - 1]]
@@ -500,6 +522,21 @@ export function runAlong(
       sides = next.found.sides
       clear += (spots.length > 1 ? 0.2 : 1) * (clearOf(next.found, colour) - clear)
       if (looped(spots)) return done('too long')
+      const rival = next.all.some((s) => {
+        const off = Math.abs(s.at - next.found.at)
+        return off > 0.75 * width && off < 1.9 * width && unlike(s.colour, colour) < 0.6 && fits(s, now)
+      })
+      if (rival) {
+        touching ??= { seen: 0, quiet: 0 }
+        touching.quiet = 0
+        if (++touching.seen === 4) crossings.push({ x, y, kind: 'beside', pixels: pace })
+      } else if (touching && ++touching.quiet > 3) {
+        if (touching.seen > 3) {
+          spots.length = Math.max(1, spots.length - touching.quiet)
+          return done('look-alike')
+        }
+        touching = null
+      }
       const strong = quantile(spots.slice(-34, -4), 0.5)
       if (spots.length > 12 && spots.slice(-4).every((s) => s.contrast < 0.3 * strong)) {
         spots.length -= 4
@@ -540,6 +577,10 @@ export function runAlong(
     const weak = contrast < 24
     const landed = contrast < settings.leaps ? [] : leap(image, x, y, meeting?.heading ?? angle, now)
     if (landed.length > 1) return done('look-alike')
+    const lately = crossings.filter(
+      (c) => (c.kind === 'covered' || c.kind === 'faded') && Math.hypot(c.x - x, c.y - y) < settings.lately,
+    )
+    if (lately.length > 2) return done('faded')
     if (!landed.length) return done(weak ? 'faded' : 'ended')
     const [{ x: tx, y: ty, angle: out, far, steps }] = landed
     const [mx, my] = [(x + tx) / 2, (y + ty) / 2]

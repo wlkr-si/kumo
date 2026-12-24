@@ -1316,7 +1316,9 @@ export function verdict({ ends, branches, breaks, bridges, followed, doubts = []
         ]
       : []),
     ...(met.some((c) => c.kind === 'covered' || c.kind === 'faded')
-      ? ['Something crosses over it or it fades for a short way, and Kumo carried on in the same direction.']
+      ? [
+          'Something crosses over it, or it is hard to tell from what is behind it, and Kumo carried on in the same direction. A small gap there would not show.',
+        ]
       : []),
     ...(agreed ? [] : ['Not all of it was seen in photographs from two different places that agree.']),
     ...(reached.length === 2 && a.thing === b.thing ? [`Both ends are at ${a.thing}.`] : []),

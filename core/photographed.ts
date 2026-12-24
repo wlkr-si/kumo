@@ -45,7 +45,7 @@ const settings = {
   node: 0.008,
   shortest: 0.06,
   thin: 0.0014,
-  thick: 0.012,
+  thick: 0.0108,
   second: 35,
   straightLong: 180,
   straight: 0.0008,
@@ -57,6 +57,7 @@ const settings = {
   sideways: 0.8,
   close: 1.6,
   joins: 3,
+  gaps: 3,
   hides: 0.035,
   surface: 0.02,
   least: 5,
@@ -302,7 +303,9 @@ export async function followPhotographs(
     )
   const { image, found } = start
   return followStrand(scan, room, read, pick, { image, found }).catch((e) => {
-    const other = e instanceof Refusal ? pickStrand(image, start.x, start.y, 9, found.angle) : null
+    if (!(e instanceof Refusal)) throw e
+    const widest = typeof e.details.widest === 'number' ? 0.85 * e.details.widest : undefined
+    const other = pickStrand(image, start.x, start.y, 9, widest ? undefined : found.angle, widest)
     if (!other || other.found.shade || other.found.contrast < settings.second) throw e
     return followStrand(scan, room, read, pick, { image, found: other }).catch(() => {
       throw e
@@ -317,7 +320,8 @@ async function followStrand(
   pick: { frame: number; x: number; y: number },
   start: Start,
 ): Promise<Trace> {
-  const refuse = (code: string, message: string) => new Refusal(code, message, 'request', { pick })
+  const refuse = (code: string, message: string, more: Record<string, unknown> = {}) =>
+    new Refusal(code, message, 'request', { pick, ...more })
   const images = new Map<number, Photograph>([[pick.frame, start.image]])
   const seenBy = new Map<number, Seen>()
   const see = async (n: number) => {
@@ -351,13 +355,16 @@ async function followStrand(
   const scales = nodes.flatMap(({ p, width }) =>
     p ? [(width * (inPhotograph(first, p)?.z ?? 0)) / first.intrinsics[0]] : [],
   )
-  const metres = scales.length ? middle(scales) : 0.005
   const spots = [...runs[0].spots, ...runs[1].spots]
+  const widths = spots.map((s) => s.width)
+  const crisp = Math.max(0.35, middle(spots.map((s) => s.crisp / s.width)))
+  const metres = scales.length ? middle(scales) * crisp : 0.005
   const shade = spots.filter((s) => s.shade).length / (spots.length || 1)
   if (scales.length > 4 && (metres < settings.thin || metres > settings.thick))
     throw refuse(
       'not_a_cable',
       `What was picked is about ${(1000 * metres).toFixed(1)} mm wide, so it was not followed as a cable. Pick the middle of the cable.`,
+      { widest: (settings.thick * middle(widths)) / metres },
     )
   const bend = bendOf(marks)
   if (
@@ -368,7 +375,7 @@ async function followStrand(
       'not_a_cable',
       'What was picked is as straight as a ruler. It looks like an edge, a groove or a shadow, so it was not followed as a cable. Pick the middle of the cable, or a place where it bends.',
     )
-  const own = { colour: found.colour as RGB, width: look.width, metres }
+  const own = { colour: found.colour as RGB, width: look.width, metres: metres / Math.sqrt(crisp) }
   const crossed = (some: Node[], c: Crossing, frame: number): Followed['crossings'][number] => ({
     at: nearestNode(some, c),
     kind: c.kind,
@@ -587,6 +594,10 @@ async function followStrand(
     ),
   )) as [End, End]
   const stretches = stretchesOf(nodes)
+  const gaps = crossings.filter((c) => c.kind === 'gap')
+  const met = crossings.filter((c) => c.kind !== 'gap')
+  if (gaps.length > settings.gaps) met.push({ ...gaps[0], kind: 'faded' })
+  else met.push(...gaps)
   return {
     colour: found.colour,
     line,
@@ -603,7 +614,7 @@ async function followStrand(
       errorMetres: error,
       unplaced: Number(unplaced.toFixed(2)),
       pixels: Math.round(pixels),
-      crossings,
+      crossings: met,
       agreed: !unplaced && nodes.every(({ p, seen }) => p && apartViews(scan, seen)),
     },
   }
