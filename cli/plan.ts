@@ -83,13 +83,14 @@ function summary({ measurements, walls, issues, path }: PlanAnswer & { path?: st
   const wide = Math.max(0, ...measurements.map((m) => m.id.length))
   return [
     ...(path ? [path, ''] : []),
-    ...measurements.map(({ id, metres, low, high, atLeast }) => {
+    ...measurements.map(({ id, metres, low, high, atLeast, atMost }) => {
       const range = high === null ? `from ${low.toFixed(2)}` : `${low.toFixed(2)} to ${high.toFixed(2)}`
-      return `${id.padEnd(wide)}  ${atLeast ? 'at least ' : '         '}${metres.toFixed(2)} m  (${range})`
+      return `${id.padEnd(wide)}  ${atLeast ? 'at least ' : atMost ? 'up to    ' : '         '}${metres.toFixed(2)} m  (${range})`
     }),
     '',
     ...walls.map(({ id, from, to }) => {
-      const end = (e: typeof from) => ('with' in e && e.with ? `corner with ${e.with}` : e.is)
+      const end = (e: typeof from) =>
+        e.is === 'corner' || e.is === 'crossing' ? [e.is, 'with', e.with ?? 'another wall'].join(' ') : e.is
       return `${id}: ${end(from)} to ${end(to)}`
     }),
     ...issues.map((issue) => `${issue.code}: ${issue.message}`),

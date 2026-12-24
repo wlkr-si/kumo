@@ -198,7 +198,7 @@ function createServer() {
     'draw_plan',
     {
       description:
-        'Draw one room from above, to scale, with its measurements. Use it for the shape of a room, wall lengths, where furniture stands and how big it is. Show the picture. Give each size with its low to high range, and say "at least" when atLeast is true. Black walls were seen, orange was worked out and hatching was never seen. An open wall end is where the scan stops, not a corner, so never describe walls that are not listed. The camera maps world metres to picture pixels.',
+        'Draw one room from above, to scale, with its measurements. Use it for the shape of a room, wall lengths, where furniture stands and how big it is. Show the picture. Give each size with its low to high range, and say "at least" when atLeast is true and "up to" when atMost is. Black walls were seen, orange was worked out and hatching was never seen. A wall end that is open or crossing is not a corner and may go on, so never describe walls that are not listed. Pass on seen_past_wall: a further room, window view or mirror was left out. The camera maps world metres to picture pixels.',
       annotations,
       inputSchema: z.strictObject({ room }),
     },
@@ -206,16 +206,18 @@ function createServer() {
       attempt(async () => {
         const { path } = await findRoom(room)
         const { jpeg, path: _, ...plan } = await renderPlan(path)
-        const { recordingId, units, walls, furniture, floor, measurements, issues, unlabelled, reference } = plan
+        const { recordingId, units, walls, furniture, floor, measurements, issues, unlabelled, reference } =
+          plan
         return reply(plan, jpeg, {
           recordingId,
           units,
-          measurements: measurements.map(({ id, metres, low, high, atLeast, how }) => ({
+          measurements: measurements.map(({ id, metres, low, high, atLeast, atMost, how }) => ({
             id,
             metres,
             low,
             high,
             atLeast,
+            atMost,
             how,
           })),
           walls: walls.map(({ id, from, to, parts }) => ({

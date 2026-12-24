@@ -21,6 +21,7 @@ type Patches = {
   hits: Uint32Array
   views: Uint8Array
   stride: number
+  step: number
 }
 type Rays = { count: number; eye: Float32Array; end: Float32Array }
 type Profile = { low: number; raw: Float64Array; density: Float64Array }
@@ -30,6 +31,20 @@ type Span = { low: Edge; high: Edge }
 const label = { wall: 1, floor: 2, ceiling: 3, table: 4, seat: 5, window: 6, door: 7 }
 const settings = {
   patch: 0.06,
+  largestSide: 12,
+  goodPatches: 600000,
+  mostPatches: 1500000,
+  mostChecks: 6e8,
+  widest: 150,
+  farthest: 1e5,
+  mostClumps: 400,
+  floorArea: 0.8,
+  floorStep: 0.13,
+  collinear: 0.12,
+  hullGap: 4,
+  namedArea: 0.3,
+  recess: 1.5,
+  beyond: 0.15,
   depthVoxel: 0.025,
   near: 0.12,
   far: 5,
@@ -41,6 +56,13 @@ const settings = {
   wallBand: 0.07,
   wallSeenHeight: 0.25,
   wallHeight: 0.8,
+  wallLabelWeight: 1.7,
+  skirting: 0.4,
+  lintel: 1.9,
+  sheetHeight: 1.5,
+  sheetTop: 1.8,
+  leafDepth: 0.35,
+  thin: 0.15,
   wallLength: 0.4,
   wallLabelled: 0.35,
   wallShapeHeight: 1.1,
@@ -53,9 +75,10 @@ const settings = {
   footprintShare: 0.2,
   floorShare: 0.15,
   objectArea: 0.12,
-  objectSide: 0.25,
+  objectSide: 0.24,
   levelArea: 0.05,
   besideWall: 0.05,
+  hiddenDepth: 1,
   plainFill: 0.75,
   scaleSigma: 0.01,
   edgeSigma: 0.01,
@@ -79,18 +102,91 @@ function quantiles(pairs: [number, number][], fractions: number[]) {
   })
 }
 
-async function meshPatches(scan: Scan): Promise<Patches> {
-  const corners: number[] = [],
-    labels: number[] = [],
+class Floats {
+  data = new Float32Array(1 << 16)
+  size = 0
+  push(...values: number[]) {
+    if (this.size + values.length > this.data.length) {
+      const grown = new Float32Array(this.data.length * 2)
+      grown.set(this.data)
+      this.data = grown
+    }
+    this.data.set(values, this.size)
+    this.size += values.length
+  }
+}
+
+function sidesOf(p: ArrayLike<number>, at: number[]) {
+  const side = (a: number, b: number) =>
+    Math.hypot(p[at[b]] - p[at[a]], p[at[b] + 1] - p[at[a] + 1], p[at[b] + 2] - p[at[a] + 2])
+  return [side(0, 1), side(1, 2), side(2, 0)].sort((a, b) => b - a)
+}
+
+async function sectionOf(scan: Scan, mesh: Scan['meshes'][number]) {
+  try {
+    return await surface({ ...scan, meshes: [mesh] })
+  } catch (e) {
+    if (/^(Non-finite vertex|Mesh index outside)/.test((e as Error).message)) return null
+    throw e
+  }
+}
+
+async function patchSize(scan: Scan) {
+  let skipped = 0,
+    damaged = 0,
+    faces = 0
+  const tries = [1, 2, 4, 8, 16, 32].map((scale) => scale * settings.patch)
+  const work = tries.map(() => 0)
+  for (const mesh of scan.meshes) {
+    const section = await sectionOf(scan, mesh)
+    if (!section) {
+      damaged++
+      continue
+    }
+    const { positions, indices, categories } = section
+    for (let i = 0; i < categories.length; i++) {
+      const [long, , short] = sidesOf(
+        positions,
+        [0, 1, 2].map((j) => 3 * indices[3 * i + j]),
+      )
+      if (long > settings.largestSide) {
+        skipped++
+        continue
+      }
+      faces++
+      for (const [n, size] of tries.entries()) work[n] += 4 * Math.ceil(long / size) * Math.ceil(short / size)
+    }
+  }
+  const fit = work.findIndex((n) => n <= 4 * settings.goodPatches)
+  if (work[work.length - 1] > 4 * settings.mostPatches || faces > settings.mostPatches)
+    throw new Refusal(
+      'mesh_too_large',
+      `This scan has ${faces} surface triangles, more than a plan can be drawn from. Scan one room at a time.`,
+      'unsupported',
+    )
+  return { patch: tries[fit < 0 ? tries.length - 1 : fit], skipped, damaged }
+}
+
+async function meshPatches(
+  scan: Scan,
+): Promise<Patches & { skipped: number; damaged: number; coarse: boolean }> {
+  const { patch, skipped, damaged } = await patchSize(scan)
+  const cut = new Floats()
+  const labels: number[] = [],
     sections: number[] = [],
     triangles: number[] = []
   let triangle = 0
   for (const [section, mesh] of scan.meshes.entries()) {
-    const { positions: p, indices, categories } = await surface({ ...scan, meshes: [mesh] })
+    const read = await sectionOf(scan, mesh)
+    if (!read) {
+      triangle += mesh.faces
+      continue
+    }
+    const { positions: p, indices, categories } = read
     for (let i = 0; i < categories.length; i++, triangle++) {
-      const stack = [0, 1, 2].map((j) =>
-        Array.from(p.subarray(3 * indices[3 * i + j], 3 * indices[3 * i + j] + 3)),
-      )
+      const place = [0, 1, 2].map((j) => 3 * indices[3 * i + j])
+      if (sidesOf(p, place)[0] > settings.largestSide) continue
+      const stack = place.map((at) => Array.from(p.subarray(at, at + 3)))
       while (stack.length) {
         const [a, b, c] = stack.splice(-3)
         const sides = [
@@ -104,12 +200,12 @@ async function meshPatches(scan: Scan): Promise<Patches> {
           size: Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]),
         }))
         const longest = sides.reduce((m, side) => (side.size > m.size ? side : m))
-        if (longest.size > settings.patch) {
+        if (longest.size > patch) {
           const middle = longest.from.map((v, k) => (v + longest.to[k]) / 2)
           stack.push(longest.from, middle, longest.other, middle, longest.to, longest.other)
           continue
         }
-        corners.push(...a, ...b, ...c)
+        cut.push(...a, ...b, ...c)
         labels.push(categories[i])
         sections.push(section)
         triangles.push(triangle)
@@ -117,11 +213,12 @@ async function meshPatches(scan: Scan): Promise<Patches> {
     }
   }
   const count = labels.length
+  const corners = cut.data.subarray(0, cut.size)
   const at = new Float32Array(3 * count),
     normal = new Float32Array(3 * count),
     area = new Float32Array(count)
   for (let i = 0; i < count; i++) {
-    const c = corners.slice(9 * i, 9 * i + 9)
+    const c = corners.subarray(9 * i, 9 * i + 9)
     const u = [c[3] - c[0], c[4] - c[1], c[5] - c[2]],
       v = [c[6] - c[0], c[7] - c[1], c[8] - c[2]]
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
@@ -138,7 +235,10 @@ async function meshPatches(scan: Scan): Promise<Patches> {
     at,
     normal,
     area,
-    corners: Float32Array.from(corners),
+    skipped,
+    damaged,
+    coarse: patch > settings.patch,
+    corners,
     reach: 0,
     label: Uint8Array.from(labels),
     section: Int32Array.from(sections),
@@ -146,6 +246,7 @@ async function meshPatches(scan: Scan): Promise<Patches> {
     hits: new Uint32Array(count),
     views: new Uint8Array(0),
     stride: 0,
+    step: 1,
   }
 }
 
@@ -244,18 +345,21 @@ async function depthPatches(scan: Scan): Promise<Patches> {
     hits: new Uint32Array(count),
     views: new Uint8Array(0),
     stride: 0,
+    step: 1,
   }
 }
 
 async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays> {
-  p.stride = Math.ceil(scan.frames.length / 8)
+  p.step = Math.max(1, Math.ceil((p.count * scan.frames.length) / settings.mostChecks))
+  const frames = scan.frames.flatMap((frame, index) => (index % p.step ? [] : [frame]))
+  p.stride = Math.ceil(frames.length / 8)
   p.views = new Uint8Array(p.count * p.stride)
   p.hits.fill(0)
-  const pixels = scan.frames.reduce((n, f) => n + f.width * f.height, 0)
+  const pixels = frames.reduce((n, f) => n + f.width * f.height, 0)
   const every = Math.max(1, Math.ceil(pixels / settings.rays))
-  const most = Math.ceil(pixels / every) + scan.frames.length
+  const most = Math.ceil(pixels / every) + frames.length
   const rays: Rays = { count: 0, eye: new Float32Array(3 * most), end: new Float32Array(3 * most) }
-  for (const [index, f] of scan.frames.entries()) {
+  for (const [index, f] of frames.entries()) {
     const { depth, confidence } = await observations(scan, f)
     const { width: w, height: h, pose: m } = f
     const [fx, fy, cx, cy] = f.intrinsics
@@ -313,7 +417,7 @@ function reachOf(p: Patches, i: number, [ux, uz]: Flat): Flat {
   return [low, high]
 }
 
-function profileOf(p: Patches, ids: number[], u: Flat): Profile {
+function profileOf(p: Patches, ids: number[], u: Flat, weight = (i: number) => p.area[i]): Profile {
   const { step } = settings
   const spans = ids.map((i) => reachOf(p, i, u))
   let low = Infinity,
@@ -329,7 +433,7 @@ function profileOf(p: Patches, ids: number[], u: Flat): Profile {
     const wide = Math.max(b - a, 1e-6)
     for (let k = Math.floor((a - low) / step); k <= Math.floor((b - low) / step); k++) {
       const share = (Math.min(b, low + (k + 1) * step) - Math.max(a, low + k * step)) / wide
-      if (share > 0) raw[k] += (p.area[i] * share) / step
+      if (share > 0) raw[k] += (weight(i) * share) / step
     }
   }
   const density = raw.map((v, k) => ((raw[k - 1] ?? 0) + 2 * v + (raw[k + 1] ?? 0)) / 4)
@@ -399,9 +503,19 @@ function runsOf({ low, raw }: Profile, threshold: number, close: number): Flat[]
 
 type Line = { normal: Flat; along: Flat; offset: number }
 type Part = { status: Status | 'opening'; from: number; to: number }
-type EndKind = 'corner' | 'edge' | 'open'
+type EndKind = 'corner' | 'edge' | 'open' | 'crossing'
 type WallEnd = Edge & { is: EndKind; with?: Wall }
+type Opening = {
+  id: string
+  kind: 'window' | 'door' | 'opening'
+  ids: number[]
+  span: Span
+  walked?: boolean
+}
 type Wall = Line & {
+  id: string
+  openings: Opening[]
+  leaves: number[]
   ids: number[]
   low: WallEnd
   high: WallEnd
@@ -461,6 +575,72 @@ function passes(rays: Rays, line: Line) {
   return list
 }
 
+function meeting(line: Line, at: number, other: Wall) {
+  const turn = line.normal[0] * other.normal[1] - line.normal[1] * other.normal[0]
+  if (Math.abs(turn) < 0.35) return null
+  const x = (line.offset * other.normal[1] - other.offset * line.normal[1]) / turn,
+    z = (other.offset * line.normal[0] - line.offset * other.normal[0]) / turn
+  const here = x * line.along[0] + z * line.along[1],
+    there = x * other.along[0] + z * other.along[1]
+  const near =
+    Math.abs(here - at) <= settings.corner &&
+    there >= other.low.at - settings.corner &&
+    there <= other.high.at + settings.corner
+  return near ? here : null
+}
+
+function beyondWall(walls: Wall[], x: number, z: number, reach: number, margin = 0) {
+  const place = walls.flatMap((wall) => {
+    const t = x * wall.along[0] + z * wall.along[1]
+    const d = across(wall, x, z)
+    return t > wall.low.at - margin && t < wall.high.at + margin ? [{ wall, d }] : []
+  })
+  return place.some(
+    ({ wall, d }) =>
+      d < 0.01 &&
+      d > -reach &&
+      !place.some(
+        (other) =>
+          other.d >= 0 &&
+          other.d < -d &&
+          other.wall.normal[0] * wall.normal[0] + other.wall.normal[1] * wall.normal[1] < -0.9,
+      ),
+  )
+}
+
+function standingRuns(p: Patches, ids: number[], line: Line, crossings: Flat[], bottom: number) {
+  const weight = (i: number) => p.area[i] * (p.label[i] === label.wall ? settings.wallLabelWeight : 1)
+  const raised = ids.filter((i) => p.at[3 * i + 1] > bottom + settings.skirting)
+  if (!raised.length) return []
+  const runs = runsOf(profileOf(p, raised, line.along, weight), settings.wallSeenHeight, 0.1)
+  const lower = ids.filter((i) => p.at[3 * i + 1] < bottom + settings.lintel)
+  const standing = lower.length
+    ? runsOf(profileOf(p, lower, line.along), settings.wallSeenHeight / 2, 0.1)
+    : []
+  const along = (i: number) => p.at[3 * i] * line.along[0] + p.at[3 * i + 2] * line.along[1]
+  return runs
+    .flatMap(([from, to]) => {
+      const pieces: Flat[] = []
+      let start = from
+      const inside = standing.filter(([a, b]) => b > from && a < to)
+      for (const [a, b] of [...inside, [to, to]]) {
+        const last = pieces.at(-1)
+        const gap = last ? last[1] : start
+        if (a - gap > 0.15 && throughGap(crossings, gap, a, bottom)) start = a
+        else if (last) {
+          last[1] = Math.min(b, to)
+          continue
+        }
+        if (b > start) pieces.push([start, Math.min(b, to)])
+      }
+      return pieces
+    })
+    .filter(([a, b]) => {
+      const area = ids.reduce((n, i) => n + (along(i) > a && along(i) < b ? p.area[i] : 0), 0)
+      return b - a >= 0.1 && area > 0.04
+    })
+}
+
 function throughGap(crossings: Flat[], from: number, to: number, bottom: number) {
   const slots = Math.max(1, Math.round((to - from) / 0.1))
   const seen = new Set<number>()
@@ -473,9 +653,19 @@ function throughGap(crossings: Flat[], from: number, to: number, bottom: number)
   return count >= 12 && seen.size >= slots * 0.25
 }
 
-function findWalls(p: Patches, seen: number[], rays: Rays, bottom: number) {
+function findWalls(
+  p: Patches,
+  seen: number[],
+  rays: Rays,
+  bottom: number,
+  barred: Set<number>,
+  covers: Cover[],
+) {
   const upright = seen.filter(
-    (i) => Math.abs(p.normal[3 * i + 1]) < 0.35 && ![label.floor, label.ceiling].includes(p.label[i]),
+    (i) =>
+      Math.abs(p.normal[3 * i + 1]) < 0.35 &&
+      ![label.floor, label.ceiling].includes(p.label[i]) &&
+      !barred.has(i),
   )
   const walls: Wall[] = []
   const taken = new Set<number>()
@@ -512,6 +702,7 @@ function findWalls(p: Patches, seen: number[], rays: Rays, bottom: number) {
   }
   for (const i of upright) vote(i, 1)
   const open = new Set(upright)
+  const sheets: (() => void)[] = []
   for (let round = 0; round < 60 && open.size; round++) {
     let peak = 0
     for (let k = 1; k < votes.length; k++) if (votes[k] > votes[peak]) peak = k
@@ -554,16 +745,26 @@ function findWalls(p: Patches, seen: number[], rays: Rays, bottom: number) {
       continue
     }
     const crossings = passes(rays, line)
-    const pieces = runsOf(profileOf(p, ids, line.along), settings.wallSeenHeight, 0.1).filter(
-      ([a, b]) => b - a >= 0.1,
-    )
+    const pieces = standingRuns(p, ids, line, crossings, bottom)
     const groups: Part[][] = []
     for (const [from, to] of pieces) {
       const last = groups.at(-1)?.at(-1)
       const gap = last ? from - last.to : Infinity
       const open = last && gap <= settings.hiddenGap && throughGap(crossings, last.to, from, bottom)
       const part: Part = { status: 'observed', from, to }
-      if (!last || gap > (open ? settings.openGap : settings.hiddenGap)) groups.push([part])
+      const covered =
+        last &&
+        covers.some((cover) => {
+          const ends = [pointOn(cover, cover.low), pointOn(cover, cover.high)] as const
+          const [a, b] = spanOn(line, ...ends)
+          return (
+            alike(cover, line) > 0.95 &&
+            across(line, ...ends[0]) > settings.sameWall &&
+            Math.min(b, from) - Math.max(a, last.to) > 0.7 * gap
+          )
+        })
+      if (!last || gap > (open ? settings.openGap : covered ? Infinity : settings.hiddenGap))
+        groups.push([part])
       else groups.at(-1)?.push({ status: open ? 'opening' : 'inferred', from: last.to, to: from }, part)
     }
     for (const parts of groups) {
@@ -588,6 +789,46 @@ function findWalls(p: Patches, seen: number[], rays: Rays, bottom: number) {
       )
       const labelled = known >= settings.wallLabelled * area
       if (seenLength < settings.wallLength || high - low < settings.wallHeight) continue
+      const build = (labelled: boolean) => {
+        const twin = walls.find(
+          (wall) =>
+            wall.normal[0] * line.normal[0] + wall.normal[1] * line.normal[1] > 0.98 &&
+            Math.abs(across(wall, ...pointOn(line, (from + to) / 2))) < settings.sameWall &&
+            Math.min(wall.high.at, to) - Math.max(wall.low.at, from) > (to - from) / 2,
+        )
+        for (const i of own) taken.add(i)
+        if (twin) {
+          twin.spread = Math.max(twin.spread, Math.abs(across(twin, ...pointOn(line, (from + to) / 2))) / 2)
+          for (const i of own) if ([label.door, label.window].includes(p.label[i])) twin.leaves.push(i)
+          return
+        }
+        const spread = Math.sqrt(
+          own.reduce((n, i) => n + pull(i) * across(line, p.at[3 * i], p.at[3 * i + 2]) ** 2, 0) /
+            own.reduce((n, i) => n + pull(i), 0),
+        )
+        const sigma = p.from === 'depth' ? settings.depthEdgeSigma : settings.edgeSigma
+        const end = (at: number, direction: number): WallEnd => {
+          const beyond = crossings.filter(([t, y]) => {
+            const d = (t - at) * direction
+            return d > 0.05 && d < 0.4 && y > bottom + 0.1 && y < high
+          }).length
+          return { at, sigma: Math.max(sigma, spread), is: beyond >= 20 ? 'edge' : 'open' }
+        }
+        walls.push({
+          ...line,
+          id: '',
+          openings: [],
+          leaves: [],
+          ids: own,
+          low: end(from, -1),
+          high: end(to, 1),
+          parts,
+          bottom: low,
+          top: high,
+          spread,
+          labelled,
+        })
+      }
       if (!labelled) {
         const past = crossings.filter(([t, y]) => t > from && t < to && y > low && y < high).length
         let on = 0
@@ -595,64 +836,37 @@ function findWalls(p: Patches, seen: number[], rays: Rays, bottom: number) {
           const t = rays.end[i] * line.along[0] + rays.end[i + 2] * line.along[1]
           if (t > from && t < to && Math.abs(across(line, rays.end[i], rays.end[i + 2])) < 0.1) on++
         }
-        const behind = walls.some((wall) => {
-          const centre = pointOn(line, (from + to) / 2)
-          const t = centre[0] * wall.along[0] + centre[1] * wall.along[1]
-          const d = across(wall, ...centre)
-          return (
-            wall.normal[0] * line.normal[0] + wall.normal[1] * line.normal[1] > 0.95 &&
-            d > settings.sameWall &&
-            d < 1.5 &&
-            t > wall.low.at &&
-            t < wall.high.at
-          )
-        })
+        if (past > 0.1 * on) continue
         if (
-          behind ||
           high - low < settings.wallShapeHeight ||
           high - bottom < settings.wallShapeTop ||
-          seenLength < (labelledArea > 1 ? 2 : 1) ||
-          past > 0.1 * on
-        )
+          seenLength < (labelledArea > 1 ? 2 : 1)
+        ) {
+          const doors = own.reduce((n, i) => n + (p.label[i] === label.door ? p.area[i] : 0), 0)
+          if (high - low > settings.sheetHeight && high - bottom > settings.sheetTop)
+            sheets.push(() => {
+              const meets = [from, to].every((at) => walls.some((wall) => meeting(line, at, wall) !== null))
+              const named = known + doors >= settings.wallLabelled * area
+              if (meets && (named || !standsBefore(line, from, to, hullsOf(walls)))) build(named)
+            })
           continue
+        }
       }
-      const twin = walls.find(
-        (wall) =>
-          wall.normal[0] * line.normal[0] + wall.normal[1] * line.normal[1] > 0.98 &&
-          Math.abs(across(wall, ...pointOn(line, (from + to) / 2))) < settings.sameWall &&
-          Math.min(wall.high.at, to) - Math.max(wall.low.at, from) > (to - from) / 2,
-      )
-      if (twin) {
-        twin.spread = Math.max(twin.spread, Math.abs(across(twin, ...pointOn(line, (from + to) / 2))) / 2)
-        for (const i of own) taken.add(i)
-        continue
-      }
-      for (const i of own) taken.add(i)
-      const spread = Math.sqrt(
-        own.reduce((n, i) => n + pull(i) * across(line, p.at[3 * i], p.at[3 * i + 2]) ** 2, 0) /
-          own.reduce((n, i) => n + pull(i), 0),
-      )
-      const sigma = p.from === 'depth' ? settings.depthEdgeSigma : settings.edgeSigma
-      const end = (at: number, direction: number): WallEnd => {
-        const beyond = crossings.filter(([t, y]) => {
-          const d = (t - at) * direction
-          return d > 0.05 && d < 0.4 && y > bottom + 0.1 && y < high
-        }).length
-        return { at, sigma: Math.max(sigma, spread), is: beyond >= 20 ? 'edge' : 'open' }
-      }
-      walls.push({
-        ...line,
-        ids: own,
-        low: end(from, -1),
-        high: end(to, 1),
-        parts,
-        bottom: low,
-        top: high,
-        spread,
-        labelled,
-      })
+      build(labelled)
     }
   }
+  for (const sheet of sheets) sheet()
+  for (const wall of walls)
+    for (const i of upright) {
+      const d = across(wall, p.at[3 * i], p.at[3 * i + 2]),
+        t = p.at[3 * i] * wall.along[0] + p.at[3 * i + 2] * wall.along[1]
+      const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
+      if (taken.has(i) || p.label[i] !== label.door || facing < 0.7) continue
+      if (d > settings.wallBand || d < -settings.leafDepth || t < wall.low.at || t > wall.high.at) continue
+      wall.leaves.push(i)
+      taken.add(i)
+    }
+
   joinCorners(walls)
   return { walls, taken }
 }
@@ -663,15 +877,10 @@ function joinCorners(walls: Wall[]) {
     for (const side of ['low', 'high'] as const) {
       let best: { at: number; gap: number; other: Wall; sigma: number } | null = null
       for (const other of walls) {
-        const turn = wall.normal[0] * other.normal[1] - wall.normal[1] * other.normal[0]
-        if (other === wall || Math.abs(turn) < 0.35) continue
-        const x = (wall.offset * other.normal[1] - other.offset * wall.normal[1]) / turn,
-          z = (other.offset * wall.normal[0] - wall.offset * other.normal[0]) / turn
-        const at = x * wall.along[0] + z * wall.along[1],
-          there = x * other.along[0] + z * other.along[1]
+        const at = meeting(wall, wall[side].at, other)
+        if (at === null) continue
         const gap = Math.abs(at - wall[side].at)
-        if (gap > settings.corner || gap >= (best?.gap ?? Infinity)) continue
-        if (there < other.low.at - settings.corner || there > other.high.at + settings.corner) continue
+        if (gap >= (best?.gap ?? Infinity)) continue
         best = { at, gap, other, sigma: Math.max(settings.edgeSigma, other.spread / 2) }
       }
       if (!best) continue
@@ -692,6 +901,271 @@ function joinCorners(walls: Wall[]) {
   for (const join of joins) join()
 }
 
+type Hull = Line & {
+  low: number
+  high: number
+  bottom: number
+  top: number
+  labelled: boolean
+  walls: Wall[]
+}
+type Cover = Line & { low: number; high: number }
+
+const spanOn = (line: Line, from: Flat, to: Flat): Flat => {
+  const a = from[0] * line.along[0] + from[1] * line.along[1],
+    b = to[0] * line.along[0] + to[1] * line.along[1]
+  return [Math.min(a, b), Math.max(a, b)]
+}
+const alike = (a: Line, b: Line) => a.normal[0] * b.normal[0] + a.normal[1] * b.normal[1]
+
+function hullsOf(walls: Wall[]) {
+  const hulls: Hull[] = []
+  for (const wall of [...walls].sort((a, b) => b.high.at - b.low.at - (a.high.at - a.low.at))) {
+    const { normal, along, offset } = wall
+    hulls.push({
+      normal,
+      along,
+      offset,
+      low: wall.low.at,
+      high: wall.high.at,
+      bottom: wall.bottom,
+      top: wall.top,
+      labelled: wall.labelled,
+      walls: [wall],
+    })
+  }
+  for (let changed = true; changed; ) {
+    changed = false
+    for (let b = hulls.length - 1; b > 0 && !changed; b--)
+      for (let a = 0; a < b && !changed; a++) {
+        const one = hulls[a],
+          two = hulls[b]
+        const ends = [pointOn(two, two.low), pointOn(two, two.high)] as const
+        const [low, high] = spanOn(one, ...ends)
+        if (alike(one, two) < 0.99 || ends.some((at) => Math.abs(across(one, ...at)) > settings.collinear))
+          continue
+        if (Math.max(low - one.high, one.low - high) > settings.hullGap) continue
+        one.low = Math.min(one.low, low)
+        one.high = Math.max(one.high, high)
+        one.bottom = Math.min(one.bottom, two.bottom)
+        one.top = Math.max(one.top, two.top)
+        one.labelled ||= two.labelled
+        one.walls.push(...two.walls)
+        hulls.splice(b, 1)
+        changed = true
+      }
+  }
+  return hulls
+}
+
+function standsBefore(line: Line, from: number, to: number, hulls: Hull[]) {
+  const ends = [pointOn(line, from), pointOn(line, to)] as const
+  return hulls.some((hull) => {
+    const d = across(hull, ...mix(ends[0], ends[1], 0.5))
+    if (alike(hull, line) < 0.95 || d < settings.sameWall) return false
+    const [low, high] = spanOn(hull, ...ends)
+    const shared = Math.min(high, hull.high + 0.3) - Math.max(low, hull.low - 0.3)
+    if (shared < (high - low) / 2) return false
+    return hull.labelled || (d < 1.5 && hull.high - hull.low > to - from + 0.3)
+  })
+}
+
+function passedBySides(wall: Wall, walls: Wall[]) {
+  return walls.some((side) => {
+    if (!side.labelled || Math.abs(alike(wall, side)) > 0.35) return false
+    const ends = [side.low.at, side.high.at].map((t) => pointOn(side, t))
+    const [a, b] = ends.map((at) => across(wall, ...at))
+    if (Math.max(a, b) < 0.3 || Math.min(a, b) > -settings.sameWall) return false
+    const [x, z] = mix(ends[0], ends[1], a / (a - b))
+    const t = x * wall.along[0] + z * wall.along[1]
+    return t > wall.low.at - 0.6 && t < wall.high.at + 0.6
+  })
+}
+
+function namedBehind(p: Patches, seen: number[], wall: Wall) {
+  let area = 0
+  for (const i of seen) {
+    if (p.label[i] !== label.wall) continue
+    const x = p.at[3 * i],
+      z = p.at[3 * i + 2]
+    const t = x * wall.along[0] + z * wall.along[1],
+      d = across(wall, x, z)
+    const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
+    if (facing > 0.95 && d < -settings.sameWall && t > wall.low.at - 1 && t < wall.high.at + 1)
+      area += p.area[i]
+  }
+  return area > settings.namedArea
+}
+
+function recessesOf(p: Patches, seen: number[], hull: Hull) {
+  const parts = hull.walls
+    .flatMap((wall) =>
+      wall.parts.filter((part) => part.status === 'observed').map((part) => ({ wall, part })),
+    )
+    .map(({ wall, part }) => spanOn(hull, pointOn(wall, part.from), pointOn(wall, part.to)))
+    .sort((a, b) => a[0] - b[0])
+  const gaps: Flat[] = []
+  let reached = parts[0]?.[1] ?? 0
+  for (const [from, to] of parts) {
+    if (from - reached > 0.2) gaps.push([reached, from])
+    reached = Math.max(reached, to)
+  }
+  return gaps.map(([from, to]) => {
+    const depths = [
+      [from, 1],
+      [to, -1],
+    ].map(([edge, sign]) => {
+      const bins = new Map<number, number>()
+      for (const i of seen) {
+        const x = p.at[3 * i],
+          z = p.at[3 * i + 2]
+        const facing = (p.normal[3 * i] * hull.along[0] + p.normal[3 * i + 2] * hull.along[1]) * sign
+        if (facing < 0.7 || Math.abs(x * hull.along[0] + z * hull.along[1] - edge) > 0.15) continue
+        const k = Math.floor(-across(hull, x, z) / 0.1)
+        bins.set(k, (bins.get(k) ?? 0) + p.area[i])
+      }
+      let deep = 0
+      while ((bins.get(deep) ?? 0) > 0.03 || (bins.get(deep + 1) ?? 0) > 0.03) deep++
+      return deep * 0.1
+    })
+    const depth = Math.min(...depths)
+    return { from, to, depth: depth > settings.recess ? 0 : depth }
+  })
+}
+
+function reachOut(hull: Hull, walls: Wall[], side: 'low' | 'high') {
+  const sign = side === 'low' ? -1 : 1
+  if (!hull.labelled) return hull[side]
+  const loose = hull.walls.some((wall) =>
+    (['low', 'high'] as const).some((end) => {
+      const [x, z] = pointOn(wall, wall[end].at)
+      const t = x * hull.along[0] + z * hull.along[1]
+      return Math.abs(t - hull[side]) < 0.02 && wall[end].is !== 'corner'
+    }),
+  )
+  if (!loose) return hull[side]
+  let best = Infinity
+  for (const wall of walls) {
+    if (Math.abs(alike(hull, wall)) > 0.9) continue
+    const ends = [wall.low.at, wall.high.at].map((t) => pointOn(wall, t))
+    const [a, b] = ends.map((at) => across(hull, ...at))
+    if (Math.max(a, b) < 0.3 || Math.min(a, b) > -1) continue
+    const [x, z] = mix(ends[0], ends[1], a / (a - b))
+    const gap = (x * hull.along[0] + z * hull.along[1] - hull[side]) * sign
+    if (gap > 0.2 && gap < best) best = gap
+  }
+  return best < settings.hullGap ? hull[side] + sign * (best + 0.05) : hull[side]
+}
+
+const wentPast = (hull: Hull, eyes: XYZ[]) =>
+  eyes.some(([x, , z]) => {
+    const t = x * hull.along[0] + z * hull.along[1]
+    return across(hull, x, z) < -0.1 && t > hull.low && t < hull.high
+  })
+
+function beyondHulls(p: Patches, seen: number[], walls: Wall[], eyes: XYZ[]) {
+  const outside = new Map<number, Hull>()
+  if (!eyes.length) return outside
+  for (const own of hullsOf(walls)) {
+    const hull = { ...own, low: reachOut(own, walls, 'low'), high: reachOut(own, walls, 'high') }
+    if (wentPast(hull, eyes)) continue
+    const tall = hull.top - hull.bottom > 1.6
+    const behind = seen.filter((i) => {
+      const leaf = p.label[i] === label.door || p.label[i] === label.window
+      const level = p.normal[3 * i + 1] > 0.7
+      return (
+        across(hull, p.at[3 * i], p.at[3 * i + 2]) <
+        -(level ? 0.03 : leaf ? settings.leafDepth : settings.beyond)
+      )
+    })
+    if (!behind.length) continue
+    const recesses = recessesOf(p, seen, hull)
+    for (const i of behind) {
+      if (outside.has(i)) continue
+      const [x, y, z] = [p.at[3 * i], p.at[3 * i + 1], p.at[3 * i + 2]]
+      const d = across(hull, x, z),
+        t = x * hull.along[0] + z * hull.along[1]
+      const slack = p.normal[3 * i + 1] > 0.7 ? 0 : 0.2
+      if (recesses.some((r) => r.depth && t > r.from - 0.15 && t < r.to + 0.15 && -d < r.depth + slack))
+        continue
+      let all = 0,
+        past = 0
+      for (let n = 0; n < eyes.length; n++) {
+        if (!((p.views[i * p.stride + (n >> 3)] >> (n & 7)) & 1)) continue
+        all++
+        const [ex, ey, ez] = eyes[n]
+        const from = across(hull, ex, ez)
+        if (from <= 0) continue
+        const s = from / (from - d)
+        const at = (ex + s * (x - ex)) * hull.along[0] + (ez + s * (z - ez)) * hull.along[1]
+        if (at > hull.low && at < hull.high && (tall || ey + s * (y - ey) < hull.top + 0.05)) past++
+      }
+      if (all && past >= 0.9 * all) outside.set(i, hull)
+    }
+  }
+  return outside
+}
+
+function settleWalls(p: Patches, seen: number[], rays: Rays, bottom: number, eyes: XYZ[]) {
+  const barred = new Set<number>()
+  const covers: Cover[] = []
+  const outside = new Map<number, Hull>()
+  let inside = seen
+  for (let pass = 0; ; pass++) {
+    const found = findWalls(p, inside, rays, bottom, barred, covers)
+    const fronts = found.walls.filter(
+      (wall) =>
+        !wall.labelled &&
+        (namedBehind(p, inside, wall) ||
+          passedBySides(wall, found.walls) ||
+          standsBefore(
+            wall,
+            wall.low.at,
+            wall.high.at,
+            hullsOf(found.walls.filter((other) => other !== wall)),
+          )),
+    )
+    for (const { normal, along, offset, low, high, ids, leaves } of fronts) {
+      covers.push({ normal, along, offset, low: low.at, high: high.at })
+      for (const i of [...ids, ...leaves]) barred.add(i)
+    }
+    if (fronts.length && pass < 12) continue
+    const more =
+      fronts.length || pass >= 12 ? new Map<number, Hull>() : beyondHulls(p, inside, found.walls, eyes)
+    if (more.size) {
+      for (const [i, hull] of more) outside.set(i, hull)
+      inside = inside.filter((i) => !more.has(i))
+      continue
+    }
+    markCrossings(p, found.walls, outside)
+    return { ...found, inside, outside }
+  }
+}
+
+function markCrossings(p: Patches, walls: Wall[], outside: Map<number, Hull>) {
+  for (const wall of walls)
+    for (const side of ['low', 'high'] as const) {
+      const sign = side === 'low' ? -1 : 1
+      let area = 0
+      for (const i of outside.keys()) {
+        const x = p.at[3 * i],
+          z = p.at[3 * i + 2]
+        const past = (x * wall.along[0] + z * wall.along[1] - wall[side].at) * sign
+        const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
+        if (past > 0 && past < 2 && facing > 0.7 && Math.abs(across(wall, x, z)) < 0.1) area += p.area[i]
+      }
+      if (area < 0.1) continue
+      const [x, z] = pointOn(wall, wall[side].at)
+      const met = walls
+        .filter(
+          (other) => Math.abs(alike(wall, other)) < 0.93 && Math.abs(across(other, x, z)) < settings.corner,
+        )
+        .sort((a, b) => Math.abs(across(a, x, z)) - Math.abs(across(b, x, z)))[0]
+      const { at, sigma } = wall[side]
+      wall[side] = { at, sigma, is: 'crossing', ...(met ? { with: met } : {}) }
+    }
+}
+
 type Side = Status
 type Rect = {
   u: Flat
@@ -700,11 +1174,14 @@ type Rect = {
   across: Span
   sides: [Side, Side, Side, Side]
   walled: number[]
+  taken?: { side: number; seen: number }
   fill: number
 }
 type Thing = {
+  id: string
   kind: 'table' | 'seat' | 'door' | 'object'
   ids: number[]
+  level: number
   bottom: number
   top: number
   topSeen: boolean
@@ -916,7 +1393,10 @@ function clumpsOf(p: Patches, ids: number[], yaw: number, unlabelled = false): C
   const found = [...groups]
     .map(([n, own]) => clumpOf(p, cells[n].kind, own, yaw))
     .sort((a, b) => b.area - a.area)
-  return unlabelled ? found : joinClumps(p, clearTables(p, found, yaw), yaw)
+  if (unlabelled) return found
+  const rest = found.splice(settings.mostClumps)
+  const joined = joinClumps(p, clearTables(p, found, yaw).slice(0, settings.mostClumps), yaw)
+  return [...joined, ...rest]
 }
 
 function joinClumps(p: Patches, clumps: Clump[], yaw: number) {
@@ -979,6 +1459,104 @@ function topOf(p: Patches, { ids, top, box, kind }: Clump) {
   return { top: level, topSeen: true }
 }
 
+function boardOf(p: Patches, ids: number[], top: number) {
+  const level = ids.filter((i) => p.at[3 * i + 1] > top - 0.08)
+  const named = level.filter((i) => p.label[i] === label.table)
+  const area = (list: number[]) => list.reduce((n, i) => n + p.area[i], 0)
+  return area(named) > area(level) / 2 ? named : level
+}
+
+type Ground = {
+  levels: number[]
+  base: number
+  under: (x: number, z: number) => number
+  step: (x: number, z: number) => number
+  left: number
+}
+
+function levelUnder(p: Patches, ids: number[], ground: Ground) {
+  if (ground.levels.length < 2) return 0
+  const areas = ground.levels.map(() => 0)
+  for (const i of ids) areas[ground.under(p.at[3 * i], p.at[3 * i + 2])] += p.area[i]
+  return areas.indexOf(Math.max(...areas))
+}
+
+function groundOf(p: Patches, seen: number[], floor: number | null, base: number): Ground {
+  if (floor === null) return { levels: [], base, under: () => 0, step: () => base, left: 0 }
+  const levels = [floor]
+  const area = (ids: number[]) => ids.reduce((n, i) => n + p.area[i], 0)
+  const classed = seen.filter((i) => p.label[i] === label.floor && p.normal[3 * i + 1] > 0.8)
+  let rest = classed.filter((i) => Math.abs(p.at[3 * i + 1] - floor) > settings.floorStep)
+  while (levels.length < 8 && area(rest) > settings.floorArea) {
+    const bins = new Map<number, number>()
+    for (const i of rest) {
+      const k = Math.floor(p.at[3 * i + 1] / 0.04)
+      for (const at of [k - 1, k, k + 1]) bins.set(at, (bins.get(at) ?? 0) + p.area[i])
+    }
+    const [peak, most] = [...bins].reduce((a, b) => (b[1] > a[1] ? b : a))
+    if (most < settings.floorArea) break
+    const y = quantiles(
+      rest
+        .filter((i) => Math.abs(p.at[3 * i + 1] - (peak + 0.5) * 0.04) < 0.07)
+        .map((i): Flat => [p.at[3 * i + 1], p.area[i]]),
+      [0.5],
+    )[0]
+    levels.push(y)
+    rest = rest.filter((i) => Math.abs(p.at[3 * i + 1] - y) > settings.floorStep)
+  }
+  const left = area(rest)
+  if (levels.length === 1) return { levels, base, under: () => 0, step: () => floor, left }
+  const cell = 0.1
+  let x0 = Infinity,
+    z0 = Infinity,
+    x1 = -Infinity,
+    z1 = -Infinity
+  for (const i of seen) {
+    x0 = Math.min(x0, p.at[3 * i])
+    x1 = Math.max(x1, p.at[3 * i])
+    z0 = Math.min(z0, p.at[3 * i + 2])
+    z1 = Math.max(z1, p.at[3 * i + 2])
+  }
+  const columns = Math.floor((x1 - x0) / cell) + 1,
+    rows = Math.floor((z1 - z0) / cell) + 1
+  const votes = levels.map(() => new Float32Array(columns * rows))
+  const cellOf = (x: number, z: number) =>
+    Math.min(rows - 1, Math.max(0, Math.floor((z - z0) / cell))) * columns +
+    Math.min(columns - 1, Math.max(0, Math.floor((x - x0) / cell)))
+  for (const i of classed) {
+    const n = levels.findIndex((y) => Math.abs(p.at[3 * i + 1] - y) <= settings.floorStep)
+    if (n >= 0) votes[n][cellOf(p.at[3 * i], p.at[3 * i + 2])] += p.area[i]
+  }
+  const map = new Int8Array(columns * rows).fill(-1)
+  let edge: number[] = []
+  for (let k = 0; k < map.length; k++) {
+    const own = votes.map((v) => v[k])
+    const most = Math.max(...own)
+    if (most <= 0) continue
+    map[k] = own.indexOf(most)
+    edge.push(k)
+  }
+  while (edge.length) {
+    const next: number[] = []
+    for (const k of edge)
+      for (const other of [k - 1, k + 1, k - columns, k + columns]) {
+        if (other < 0 || other >= map.length || map[other] >= 0) continue
+        if (Math.abs((other % columns) - (k % columns)) > 1) continue
+        map[other] = map[k]
+        next.push(other)
+      }
+    edge = next
+  }
+  const under = (x: number, z: number) => Math.max(0, map[cellOf(x, z)])
+  const step = (x: number, z: number) => {
+    let top = -Infinity
+    for (const dx of [-cell, 0, cell])
+      for (const dz of [-cell, 0, cell]) top = Math.max(top, levels[under(x + dx, z + dz)])
+    return top
+  }
+  return { levels, base, under, step, left }
+}
+
 function meetWalls(rect: Rect, walls: Wall[]) {
   const middle: Flat = mix(rectCorners(rect)[0], rectCorners(rect)[2], 0.5)
   for (const [axis, span] of [
@@ -999,26 +1577,44 @@ function meetWalls(rect: Rect, walls: Wall[]) {
     }
 }
 
-function findThings(p: Patches, ids: number[], walls: Wall[], floor: number | null, yaw: number) {
+function findThings(p: Patches, ids: number[], walls: Wall[], ground: Ground, yaw: number) {
   const clumps = clumpsOf(p, ids, yaw)
   const names = ['object', 'table', 'seat', 'door'] as const
-  const base = floor ?? Math.min(...clumps.map((c) => c.bottom))
   const yaws = [yaw, ...walls.map((wall) => Math.atan2(wall.normal[1], wall.normal[0]))]
   const pairs: [Thing, Clump][] = []
-  let small = 0
+  let small = 0,
+    fragments = 0
   for (const clump of clumps) {
-    const rect = fitRect(p, clump.ids, yaws)
+    if (clump.area < settings.objectArea / 2) {
+      small++
+      continue
+    }
+    const top = topOf(p, clump)
+    const board = clump.kind === 1 ? boardOf(p, clump.ids, top.top) : []
+    const rect = fitRect(p, board.length ? board : clump.ids, yaws)
     meetWalls(rect, walls)
     const long = rect.along.high.at - rect.along.low.at
     if (clump.area < settings.objectArea / 2 || long < settings.objectSide) {
       small++
       continue
     }
+    const wallish = clump.ids.reduce((n, i) => n + (p.label[i] === label.wall ? p.area[i] : 0), 0)
+    const centre = mix(rectCorners(rect)[0], rectCorners(rect)[2], 0.5)
+    if (
+      clump.kind === 0 &&
+      wallish > clump.area / 2 &&
+      (rect.across.high.at - rect.across.low.at < settings.thin || beyondWall(walls, ...centre, Infinity))
+    ) {
+      fragments++
+      continue
+    }
     const thing: Thing = {
+      id: '',
       kind: names[clump.kind],
       ids: clump.ids,
+      level: levelUnder(p, clump.ids, ground),
       bottom: clump.bottom,
-      ...topOf(p, clump),
+      ...top,
       rect,
     }
     pairs.push([thing, clump])
@@ -1026,6 +1622,7 @@ function findThings(p: Patches, ids: number[], walls: Wall[], floor: number | nu
   const furniture: Thing[] = [],
     items: Thing[] = []
   for (const [thing, clump] of pairs) {
+    const base = ground.levels[thing.level] ?? ground.base
     const host = pairs.find(
       ([other, under]) =>
         other !== thing && clump.bottom > other.top - 0.12 && overlap(clump.box, under.box) >= 0.5,
@@ -1047,7 +1644,7 @@ function findThings(p: Patches, ids: number[], walls: Wall[], floor: number | nu
     if (stands && !thing.on) furniture.push(thing)
     else items.push(thing)
   }
-  return { furniture, items, small }
+  return { furniture, items, small, fragments }
 }
 
 type Grid = {
@@ -1059,7 +1656,7 @@ type Grid = {
   owner: Int32Array
   low: Float32Array
 }
-const cellState = { unknown: 0, floor: 1, covered: 2, unseen: 3, beyond: 4 }
+const cellState = { unknown: 0, floor: 1, covered: 2, unseen: 3, beyond: 4, outside: 5 }
 
 function gridOver(points: Flat[]): Grid {
   const { cell } = settings
@@ -1095,6 +1692,48 @@ const centreOf = (g: Grid, k: number): Flat => [
   g.x + ((k % g.columns) + 0.5) * settings.cell,
   g.z + (Math.floor(k / g.columns) + 0.5) * settings.cell,
 ]
+
+function reachWall(thing: Thing, n: number, walls: Wall[], g: Grid) {
+  const { rect } = thing
+  const { u, v, along, across: depth } = rect
+  if (depth.high.at - depth.low.at > settings.thin) return
+  const middle = mix(rectCorners(rect)[0], rectCorners(rect)[2], 0.5)
+  const sides = [
+    { out: v, edge: depth.low, sign: -1, side: u, span: along },
+    { out: u, edge: along.high, sign: 1, side: v, span: depth },
+    { out: v, edge: depth.high, sign: 1, side: u, span: along },
+    { out: u, edge: along.low, sign: -1, side: v, span: depth },
+  ]
+  for (const [index, { out, edge, sign, side, span }] of sides.entries()) {
+    if (rect.taken || rect.sides[index] !== 'inferred' || rect.sides[(index + 2) % 4] !== 'observed') continue
+    if (rect.walled.includes(index)) continue
+    for (const wall of walls) {
+      const turn = (wall.normal[0] * out[0] + wall.normal[1] * out[1]) * sign
+      const t = middle[0] * wall.along[0] + middle[1] * wall.along[1]
+      if (turn > -0.98 || t < wall.low.at || t > wall.high.at) continue
+      const from = middle[0] * out[0] + middle[1] * out[1]
+      const at = from + sign * across(wall, ...middle)
+      const gap = (at - edge.at) * sign
+      if (gap <= 0 || gap > settings.hiddenDepth) continue
+      let cells = 0,
+        known = 0
+      for (let s = span.low.at + 0.05; s < span.high.at; s += settings.cell)
+        for (let d = 0.05; d < gap - 0.05; d += settings.cell) {
+          const k = cellAt(
+            g,
+            out[0] * (edge.at + sign * d) + side[0] * s,
+            out[1] * (edge.at + sign * d) + side[1] * s,
+          )
+          cells++
+          if (k >= 0 && (g.state[k] === cellState.floor || (g.owner[k] >= 0 && g.owner[k] !== n))) known++
+        }
+      if (known > 0.15 * cells) continue
+      rect.taken = { side: index, seen: edge.at }
+      edge.at = at
+      break
+    }
+  }
+}
 
 function hullOf(points: Flat[]) {
   const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -1167,6 +1806,14 @@ export function outlines(grid: Grid, state: number): Flat[][] {
   return rings
 }
 
+const ringArea = (ring: Flat[]) =>
+  Math.abs(
+    ring.reduce((n, [x, z], at) => {
+      const [a, b] = ring[(at + 1) % ring.length]
+      return n + x * b - a * z
+    }, 0),
+  ) / 2
+
 function simple(ring: Flat[]): Flat[] {
   const keep = new Uint8Array(ring.length)
   let far = 0
@@ -1204,20 +1851,16 @@ function simple(ring: Flat[]): Flat[] {
 function markUnseen(g: Grid, walls: Wall[]) {
   const { state, columns } = g
   const known: Flat[] = []
-  for (let k = 0; k < state.length; k++) if (state[k]) known.push(centreOf(g, k))
+  const inside = (k: number) => state[k] && state[k] !== cellState.outside
+  for (let k = 0; k < state.length; k++) if (inside(k)) known.push(centreOf(g, k))
   for (const wall of walls) known.push(pointOn(wall, wall.low.at), pointOn(wall, wall.high.at))
   const hull = hullOf(known)
-  const behind = (x: number, z: number) =>
-    walls.some((wall) => {
-      const d = across(wall, x, z),
-        t = x * wall.along[0] + z * wall.along[1]
-      return d < 0.01 && d > -0.8 && t > wall.low.at - 0.5 && t < wall.high.at + 0.5
-    })
   const far = Math.round(settings.unseenBand / settings.cell)
   const steps = new Int32Array(state.length).fill(-1)
   let edge: number[] = []
   for (let k = 0; k < state.length; k++)
-    if (state[k]) {
+    if (state[k] === cellState.outside) steps[k] = 0
+    else if (state[k]) {
       steps[k] = 0
       edge.push(k)
     }
@@ -1227,7 +1870,7 @@ function markUnseen(g: Grid, walls: Wall[]) {
       for (const other of [k - 1, k + 1, k - columns, k + columns]) {
         if (other < 0 || other >= state.length || Math.abs((other % columns) - (k % columns)) > 1) continue
         const centre = centreOf(g, other)
-        if (behind(...centre)) continue
+        if (beyondWall(walls, ...centre, 0.8, 0.5)) continue
         const inside = insideHull(hull, centre)
         const step = inside ? steps[k] : steps[k] + 1
         if (step > far || (steps[other] >= 0 && steps[other] <= step)) continue
@@ -1258,7 +1901,7 @@ function sourceOf(p: Patches, scan: Scan, ids: number[]) {
     }
     for (let b = 0; b < p.stride; b++) {
       const bits = p.views[i * p.stride + b]
-      for (let k = 0; bits >> k; k++) if ((bits >> k) & 1) frames[8 * b + k]++
+      for (let k = 0; bits >> k; k++) if ((bits >> k) & 1) frames[(8 * b + k) * p.step]++
     }
   }
   const saw = [...frames.keys()].filter((n) => frames[n] > 0)
@@ -1294,6 +1937,7 @@ export type PlanMeasurement = {
   low: number
   high: number | null
   atLeast: boolean
+  atMost?: boolean
   how: string
   from: XYZ
   to: XYZ
@@ -1317,6 +1961,7 @@ function measured(
   how: string,
   [from, to]: [XYZ, XYZ],
   source: PlanSource,
+  seen: number | null = null,
 ): PlanMeasurement {
   const metres = Math.abs(b.at - a.at)
   const plusMinus = settings.coverageFactor * Math.hypot(settings.scaleSigma * metres, a.sigma, b.sigma)
@@ -1325,9 +1970,10 @@ function measured(
     of: id,
     what,
     metres: round(metres),
-    low: round(Math.max(0, metres - plusMinus)),
+    low: round(Math.max(0, (seen ?? metres) - plusMinus)),
     high: atLeast ? null : round(metres + plusMinus),
     atLeast,
+    ...(seen === null ? {} : { atMost: true }),
     how,
     from: from.map((v) => round(v)) as XYZ,
     to: to.map((v) => round(v)) as XYZ,
@@ -1395,7 +2041,7 @@ function yawOf(p: Patches, walls: Wall[], seen: number[]) {
 
 function openingsOf(p: Patches, wall: Wall) {
   return (['window', 'door'] as const).flatMap((kind) => {
-    const ids = wall.ids.filter((i) => p.label[i] === label[kind])
+    const ids = wall.ids.concat(wall.leaves).filter((i) => p.label[i] === label[kind])
     if (ids.reduce((n, i) => n + p.area[i], 0) < 0.1) return []
     return runsOf(profileOf(p, ids, wall.along), 0.2, 0.15)
       .filter(([a, b]) => b - a >= 0.25)
@@ -1409,40 +2055,56 @@ function openingsOf(p: Patches, wall: Wall) {
   })
 }
 
-export async function observePlan(opened: OpenedScan, scan: Scan) {
+async function readRoom(scan: Scan) {
   const issues: { code: string; message: string }[] = []
-  const mesh = scan.meshes.length > 0
-  if (!mesh && !scan.frames.length)
+  if (!scan.meshes.length && !scan.frames.length)
     throw new Refusal(
       'missing_metric_reference',
       'This scan has no depth and no surfaces, so nothing in it can be drawn to scale. Scan the room again with Kumo on iPhone.',
       'unavailable',
     )
-  const p = mesh ? await meshPatches(scan) : await depthPatches(scan)
+  const cut = scan.meshes.length ? await meshPatches(scan) : null
+  const mesh = cut !== null && cut.count > 0
+  const p: Patches = mesh || !scan.frames.length ? (cut as Patches) : await depthPatches(scan)
+  if (cut?.damaged)
+    issues.push({
+      code: 'damaged_sections_left_out',
+      message: `${cut.damaged} mesh section${cut.damaged === 1 ? '' : 's'} could not be read and ${cut.damaged === 1 ? 'is' : 'are'} left out.`,
+    })
+  if (cut?.skipped)
+    issues.push({
+      code: 'damaged_surfaces_left_out',
+      message: `${cut.skipped} surface triangle${cut.skipped === 1 ? '' : 's'} over ${settings.largestSide} m across cannot be real and ${cut.skipped === 1 ? 'is' : 'are'} left out.`,
+    })
+  if (cut?.coarse)
+    issues.push({
+      code: 'coarse_surfaces',
+      message: 'This mesh is very large, so it was read in bigger pieces and edges are less exact.',
+    })
   let rays: Rays = { count: 0, eye: new Float32Array(0), end: new Float32Array(0) }
-  let seen: number[] = []
+  let everything: number[] = []
   const all = Array.from({ length: p.count }, (_, i) => i)
   if (scan.frames.length) {
     rays = await look(scan, p, 1)
-    seen = all.filter((i) => p.hits[i])
-    if (!seen.length) {
+    everything = all.filter((i) => p.hits[i])
+    if (!everything.length) {
       rays = await look(scan, p, 0)
-      seen = all.filter((i) => p.hits[i])
-      if (seen.length)
+      everything = all.filter((i) => p.hits[i])
+      if (everything.length)
         issues.push({
           code: 'low_confidence',
           message: 'Every depth reading that supports this plan has low confidence. Check sizes with a tape.',
         })
     }
   } else {
-    seen = all
+    everything = all
     issues.push({
       code: 'no_camera_frames',
       message:
         'This scan kept surfaces but no camera frames, so Kumo cannot check which surfaces a camera saw. Unseen areas may be missing from the plan.',
     })
   }
-  if (!seen.length)
+  if (!everything.length)
     throw new Refusal(
       'missing_depth',
       'No depth reading in this scan supports a surface, so there is no plan to draw. Look at its pictures with ./kumo sheet, or scan the room again.',
@@ -1452,22 +2114,59 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     issues.push({
       code: 'missing_mesh',
       message:
-        'This scan has depth but no surface mesh. Walls and furniture come from shape alone: kinds such as table or seat, windows and doors are lost, things that touch are drawn as one, and furniture may be larger than shown.',
+        'This scan has depth but no usable surface mesh. Walls and furniture come from shape alone: kinds such as table or seat, windows and doors are lost, things that touch are drawn as one, and furniture may be larger than shown.',
     })
   if (!scan.end)
     issues.push({
       code: 'partial_recording',
       message: 'The recording stopped before it was finished. Only the part that was saved is drawn.',
     })
+  if (p.step > 1)
+    issues.push({
+      code: 'frames_skipped',
+      message: `This scan is long, so one camera frame in ${p.step} was checked against its surfaces.`,
+    })
+  const eyes = scan.frames.flatMap((f, n): XYZ[] =>
+    n % p.step ? [] : [[f.pose[12], f.pose[13], f.pose[14]]],
+  )
+  const reach = [0, 1, 2].map((k) => {
+    let low = Infinity,
+      high = -Infinity
+    for (const i of everything) {
+      low = Math.min(low, p.at[3 * i + k])
+      high = Math.max(high, p.at[3 * i + k])
+    }
+    return high - low
+  })
+  if (eyes.some((eye) => eye.some((v) => Math.abs(v) > settings.farthest)))
+    throw new Refusal(
+      'positions_out_of_range',
+      'The camera positions in this scan are too far from its origin to keep centimetres. The recording is damaged or was moved. Scan the room again.',
+      'invalid',
+    )
+  if (Math.max(...reach) > settings.widest)
+    throw new Refusal(
+      'scan_too_wide',
+      `What this scan saw spreads over ${Math.round(Math.max(...reach))} m, more than the ${settings.widest} m a plan can hold. The camera position may have jumped. Scan one room at a time.`,
+      'unsupported',
+    )
+  const lowestOf = (ids: number[]) => ids.reduce((n, i) => Math.min(n, p.at[3 * i + 1]), Infinity)
+  const settled = settleWalls(p, everything, rays, floorLevel(p, everything) ?? lowestOf(everything), eyes)
+  const { walls, taken, inside: seen, outside } = settled
   const floor = floorLevel(p, seen)
+  const base = floor ?? lowestOf(seen)
   if (floor === null)
     issues.push({
       code: 'no_floor',
       message:
         'No floor was seen, so heights above the floor are unknown. Scan again with the floor in view.',
     })
-  const lowest = seen.reduce((n, i) => Math.min(n, p.at[3 * i + 1]), Infinity)
-  const base = floor ?? lowest
+  const ground = groundOf(p, seen, floor, base)
+  if (ground.left > 0.5)
+    issues.push({
+      code: 'floor_heights_left_out',
+      message: `About ${round(ground.left, 1)} square metres of floor at other heights, such as stairs, is drawn as seen floor but not measured as a level.`,
+    })
   const overhead = seen.filter(
     (i) =>
       p.label[i] === label.ceiling || (!mesh && p.normal[3 * i + 1] < -0.8 && p.at[3 * i + 1] > base + 1.9),
@@ -1479,27 +2178,24 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           [0.5],
         )[0]
       : null
-  const cut = ceiling === null ? Infinity : ceiling - 0.08
-  const { walls, taken } = findWalls(p, seen, rays, base)
+  const cap = ceiling === null ? Infinity : ceiling - 0.08
   walls.sort((a, b) => b.high.at - b.low.at - (a.high.at - a.low.at))
   const yaw = yawOf(p, walls, seen)
-  const under = (x: number, z: number) =>
-    walls.some((wall) => {
-      const t = x * wall.along[0] + z * wall.along[1],
-        d = across(wall, x, z)
-      return d < 0 && d > -0.2 && t > wall.low.at - 0.1 && t < wall.high.at + 0.1
-    })
+  const groundAt = (i: number) => ground.levels[ground.under(p.at[3 * i], p.at[3 * i + 2])] ?? base
   const onFloor = seen.filter(
     (i) =>
       floor !== null &&
-      !under(p.at[3 * i], p.at[3 * i + 2]) &&
+      !beyondWall(walls, p.at[3 * i], p.at[3 * i + 2], 0.2, 0.1) &&
       p.normal[3 * i + 1] > 0.7 &&
-      Math.abs(p.at[3 * i + 1] - floor) < (p.label[i] === label.floor ? 0.2 : settings.aboveFloor),
+      (p.label[i] === label.floor || Math.abs(p.at[3 * i + 1] - groundAt(i)) < settings.aboveFloor),
   )
   const beside = (i: number) =>
     walls.some((wall) => {
       const t = p.at[3 * i] * wall.along[0] + p.at[3 * i + 2] * wall.along[1]
       const d = across(wall, p.at[3 * i], p.at[3 * i + 2])
+      const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
+      if (p.label[i] === label.wall && Math.abs(d) < settings.wallBand && facing > 0.7)
+        return t > wall.low.at - 1.5 && t < wall.high.at + 1.5
       return (
         t > wall.low.at - 0.05 && t < wall.high.at + 0.05 && d < settings.besideWall && d > -settings.sameWall
       )
@@ -1507,21 +2203,126 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
   const loose = seen.filter(
     (i) =>
       !taken.has(i) &&
-      p.at[3 * i + 1] > base + settings.aboveFloor &&
-      p.at[3 * i + 1] < cut &&
+      p.at[3 * i + 1] >
+        (Math.abs(p.normal[3 * i + 1]) < 0.35 ? ground.step(p.at[3 * i], p.at[3 * i + 2]) : groundAt(i)) +
+          settings.aboveFloor &&
+      p.at[3 * i + 1] < cap &&
       ![label.floor, label.ceiling].includes(p.label[i]) &&
       !beside(i),
   )
-  const { furniture, items, small } = findThings(p, loose, walls, floor, yaw)
+  const { furniture, items, small, fragments } = findThings(p, loose, walls, ground, yaw)
+  if (fragments)
+    issues.push({
+      code: 'wall_fragments_left_out',
+      message: `${fragments} loose piece${fragments === 1 ? '' : 's'} of wall, thin or beyond a wall that was seen, ${fragments === 1 ? 'is' : 'are'} not drawn.`,
+    })
+  if (small)
+    issues.push({
+      code: 'small_surfaces_left_out',
+      message: `${small} surface${small === 1 ? '' : 's'} too small or too little seen to size ${small === 1 ? 'is' : 'are'} not drawn.`,
+    })
+  const counts = new Map<string, number>()
+  const name = (kind: string) => {
+    const n = (counts.get(kind) ?? 0) + 1
+    counts.set(kind, n)
+    return `${kind}-${n}`
+  }
+  for (const wall of walls) {
+    wall.id = name('wall')
+    const gaps = wall.parts.filter((part) => part.status === 'opening')
+    const walked = hullsOf(walls).some((hull) => hull.walls.includes(wall) && wentPast(hull, eyes))
+    wall.openings = [
+      ...openingsOf(p, wall),
+      ...gaps.map(({ from, to }) => ({
+        kind: 'opening' as const,
+        walked,
+        ids: wall.ids,
+        span: { low: { at: from, sigma: wall.low.sigma }, high: { at: to, sigma: wall.low.sigma } },
+      })),
+    ].map((opening) => ({ id: name(opening.kind), ...opening }))
+  }
+  for (const thing of [...furniture, ...items]) thing.id = name(thing.kind)
+  const further = new Map<Hull, number>()
+  for (const [i, hull] of outside)
+    if (across(hull, p.at[3 * i], p.at[3 * i + 2]) < -0.3)
+      further.set(hull, (further.get(hull) ?? 0) + p.area[i])
+  const wide = [...further].filter(([, area]) => area > 0.2).map(([hull]) => hull)
+  if (wide.length) {
+    const past = walls.filter((wall) =>
+      wide.some(
+        (hull) =>
+          alike(hull, wall) > 0.98 &&
+          Math.abs(across(hull, ...pointOn(wall, wall.low.at))) < settings.sameWall &&
+          Math.abs(across(hull, ...pointOn(wall, wall.high.at))) < settings.sameWall,
+      ),
+    )
+    issues.push({
+      code: 'seen_past_wall',
+      message: `What the camera saw only through or past ${past.map((wall) => wall.id).join(', ') || 'a wall'} is left out. It may be a further room, something outside a window, or a reflection in a mirror. Scan from the other side to include a real room.`,
+    })
+  }
+  const floors = ground.levels.map((y, n) => ({ id: `floor-${n + 1}`, y }))
+  return { p, floor, floors, ground, base, ceiling, walls, yaw, onFloor, furniture, items, outside, issues }
+}
 
+export type RoomThing = {
+  id: string
+  kind: Thing['kind']
+  standing: boolean
+  on: string | null
+  floor: number | null
+  corners: Flat[]
+  bottom: number
+  top: number
+  triangles: number[]
+}
+
+export async function roomThings(scan: Scan): Promise<RoomThing[]> {
+  const { p, floors, furniture, items } = await readRoom(scan)
+  const things = [...furniture, ...items]
+  const owners = new Map<number, { thing: Thing; area: number }>()
+  for (const thing of things) {
+    const areas = new Map<number, number>()
+    for (const i of thing.ids)
+      if (p.from === 'mesh') areas.set(p.triangle[i], (areas.get(p.triangle[i]) ?? 0) + p.area[i])
+    for (const [triangle, area] of areas)
+      if (area > (owners.get(triangle)?.area ?? 0)) owners.set(triangle, { thing, area })
+  }
+  const triangles = new Map(things.map((thing) => [thing, [] as number[]]))
+  for (const [triangle, { thing }] of owners) triangles.get(thing)?.push(triangle)
+  return things.map((thing) => ({
+    id: thing.id,
+    kind: thing.kind,
+    standing: furniture.includes(thing),
+    on: thing.on?.id ?? null,
+    floor: floors[thing.level] ? round(floors[thing.level].y) : null,
+    corners: rectCorners(thing.rect).map(flat),
+    bottom: round(thing.bottom),
+    top: round(thing.top),
+    triangles: (triangles.get(thing) ?? []).sort((a, b) => a - b),
+  }))
+}
+
+export async function observePlan(opened: OpenedScan, scan: Scan) {
+  const { p, floor, floors, ground, base, ceiling, walls, yaw, onFloor, furniture, items, outside, issues } =
+    await readRoom(scan)
   const grid = gridOver([
     ...onFloor.map((i): Flat => [p.at[3 * i], p.at[3 * i + 2]]),
     ...[...furniture, ...items].flatMap((t) => rectCorners(t.rect)),
     ...walls.flatMap((w) => [pointOn(w, w.low.at), pointOn(w, w.high.at)]),
   ])
+  const levelMap = new Int8Array(grid.state.length).fill(-1)
+  const nearest = (y: number) =>
+    ground.levels.reduce(
+      (best, level, n) => (Math.abs(level - y) < Math.abs(ground.levels[best] - y) ? n : best),
+      0,
+    )
   for (const i of onFloor) {
     const k = cellAt(grid, p.at[3 * i], p.at[3 * i + 2])
-    if (k >= 0) grid.state[k] = cellState.floor
+    if (k >= 0) {
+      grid.state[k] = cellState.floor
+      levelMap[k] = nearest(p.at[3 * i + 1])
+    }
     if (p.corners)
       for (let c = 9 * i; c < 9 * i + 9; c += 3) {
         const x = (2 * p.corners[c] + p.at[3 * i]) / 3,
@@ -1571,7 +2372,9 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
         const t = p.at[3 * i] * side[0] + p.at[3 * i + 2] * side[1]
         good.add(Math.floor((t - span.low.at) / settings.cell))
       }
-      for (let slot = 0; slot < slots; slot++) {
+      const thick = index % 2 ? along : depth
+      const thin = thick.high.at - thick.low.at < settings.thin
+      for (let slot = 0; slot < slots && !thin; slot++) {
         const t = mid(span) + ((slot + 0.5) / slots - 0.5) * (span.high.at - span.low.at)
         for (const beyond of [0.05, 0.1]) {
           const d = edge + sign * beyond
@@ -1589,13 +2392,17 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       }
       return good.size >= 0.4 * slots ? 'observed' : 'inferred'
     }) as Rect['sides']
+    reachWall(thing, n, walls, grid)
+  }
+  for (const i of outside.keys()) {
+    const k = cellAt(grid, p.at[3 * i], p.at[3 * i + 2])
+    if (k >= 0 && !grid.state[k]) grid.state[k] = cellState.outside
   }
   markUnseen(grid, walls)
 
   const measurements: PlanMeasurement[] = []
   const lift = ([x, z]: Flat, y = base): XYZ => [x, y, z]
   const method = p.from === 'mesh' ? 'surfaces a camera saw' : 'depth points'
-  const wallName = (n: number) => `wall-${n + 1}`
   const openings: {
     id: string
     kind: 'window' | 'door' | 'opening'
@@ -1604,83 +2411,70 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     to: Flat
     bottom: number | null
     top: number | null
+    walked?: boolean
   }[] = []
-  const wallList = walls.map((wall, n) => {
-    const id = wallName(n)
+  const wallList = walls.map((wall) => {
+    const { id } = wall
     const source = sourceOf(p, scan, wall.ids)
     const [from, to] = [pointOn(wall, wall.low.at), pointOn(wall, wall.high.at)]
-    const atLeast = wall.low.is === 'open' || wall.high.is === 'open'
+    const atLeast = [wall.low, wall.high].some((e) => e.is === 'open' || e.is === 'crossing')
+    const stop = (e: WallEnd) =>
+      ({
+        corner: 'a corner',
+        edge: 'its end',
+        open: 'where the scan stops',
+        crossing: `the line of ${e.with?.id ?? 'another wall'}, past which more was seen`,
+      })[e.is]
     measurements.push(
       measured(
         id,
         'length',
         [wall.low, wall.high],
         atLeast,
-        `Straight line fitted to ${method}, between ${wall.low.is === 'corner' ? 'a corner' : wall.low.is === 'edge' ? 'its end' : 'where the scan stops'} and ${wall.high.is === 'corner' ? 'a corner' : wall.high.is === 'edge' ? 'its end' : 'where the scan stops'}.`,
+        `Straight line fitted to ${method}, between ${stop(wall.low)} and ${stop(wall.high)}.`,
         [lift(from), lift(to)],
         source,
       ),
     )
-    for (const opening of openingsOf(p, wall)) {
-      const name = `${opening.kind}-${openings.filter((o) => o.kind === opening.kind).length + 1}`
-      const [bottom, top] = quantiles(
-        opening.ids.map((i): Flat => [p.at[3 * i + 1], p.area[i]]),
-        [0.01, 0.99],
-      )
-      const ends: [Flat, Flat] = [pointOn(wall, opening.span.low.at), pointOn(wall, opening.span.high.at)]
+    for (const { id: name, kind, ids, span, walked } of wall.openings) {
+      const gap = kind === 'opening'
+      const [bottom, top] = gap
+        ? [base, null]
+        : quantiles(
+            ids.map((i): Flat => [p.at[3 * i + 1], p.area[i]]),
+            [0.01, 0.99],
+          )
+      const ends: [Flat, Flat] = [pointOn(wall, span.low.at), pointOn(wall, span.high.at)]
       openings.push({
         id: name,
-        kind: opening.kind,
+        kind,
         wall: id,
         from: flat(ends[0]),
         to: flat(ends[1]),
-        bottom: floor === null ? null : round(bottom - floor),
-        top: floor === null ? null : round(top - floor),
+        bottom: floor === null || gap ? null : round(bottom - floor),
+        top: floor === null || top === null ? null : round(top - floor),
+        ...(gap ? { walked: walked === true } : {}),
       })
       measurements.push(
         measured(
           name,
           'width',
-          [opening.span.low, opening.span.high],
+          [span.low, span.high],
           false,
-          `Extent of the part of ${id} the phone labelled as a ${opening.kind}.`,
+          gap
+            ? walked
+              ? `Gap in ${id} that the camera went past.`
+              : `Gap in ${id} that the camera saw through. It may be a doorway, glass or a mirror.`
+            : `Extent of the part of ${id} the phone labelled as a ${kind}.`,
           [lift(ends[0], bottom), lift(ends[1], bottom)],
-          sourceOf(p, scan, opening.ids),
-        ),
-      )
-    }
-    for (const part of wall.parts) {
-      if (part.status !== 'opening') continue
-      const name = `opening-${openings.filter((o) => o.kind === 'opening').length + 1}`
-      const ends: [Flat, Flat] = [pointOn(wall, part.from), pointOn(wall, part.to)]
-      openings.push({
-        id: name,
-        kind: 'opening',
-        wall: id,
-        from: flat(ends[0]),
-        to: flat(ends[1]),
-        bottom: null,
-        top: null,
-      })
-      measurements.push(
-        measured(
-          name,
-          'width',
-          [
-            { at: part.from, sigma: wall.low.sigma },
-            { at: part.to, sigma: wall.low.sigma },
-          ],
-          false,
-          `Gap in ${id} that the camera saw through.`,
-          [lift(ends[0]), lift(ends[1])],
-          source,
+          sourceOf(p, scan, ids),
         ),
       )
     }
     const end = (e: WallEnd, at: Flat) => ({
       at: flat(at),
       is: e.is,
-      ...(e.with === undefined ? {} : { with: wallName(walls.indexOf(e.with)) }),
+      ...(e.with === undefined ? {} : { with: e.with.id }),
     })
     return {
       id,
@@ -1699,23 +2493,28 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       source,
     }
   })
-  const counts = new Map<string, number>()
-  const byThing = new Map<Thing, string>()
-  for (const thing of [...furniture, ...items]) {
-    const n = (counts.get(thing.kind) ?? 0) + 1
-    counts.set(thing.kind, n)
-    byThing.set(thing, `${thing.kind}-${n}`)
-  }
   const shapeOf = (thing: Thing) => {
     const own: Grid = { ...grid, state: new Uint8Array(grid.state.length) }
     for (const i of thing.ids) {
       const k = cellAt(own, p.at[3 * i], p.at[3 * i + 2])
       if (k >= 0) own.state[k] = cellState.covered
     }
-    return outlines(own, cellState.covered).map((ring) => ring.map(flat))
+    const { u, v, along, across: depth } = thing.rect
+    const hold = (value: number, { low, high }: Span) => Math.min(high.at, Math.max(low.at, value))
+    return outlines(own, cellState.covered)
+      .map((ring) =>
+        ring.map(([x, z]): Flat => {
+          const a = hold(x * u[0] + z * u[1], along),
+            b = hold(x * v[0] + z * v[1], depth)
+          return [u[0] * a + v[0] * b, u[1] * a + v[1] * b]
+        }),
+      )
+      .filter((ring) => ringArea(ring) > 0.02)
+      .map((ring) => ring.map(flat))
   }
   const describeThing = (thing: Thing, measure: boolean) => {
-    const id = byThing.get(thing) ?? thing.kind
+    const own = floors[thing.level]?.y ?? floor
+    const { id } = thing
     const source = sourceOf(p, scan, thing.ids)
     const { rect } = thing
     const corners = rectCorners(rect)
@@ -1723,11 +2522,20 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     if (measure) {
       const how = `Rectangle fitted from above to ${method}. ${uneven ? `What was seen fills ${Math.round(rect.fill * 100)}% of it, so see its outline. ` : ''}`
       const walled = (a: number, b: number) => rect.walled.includes(a) || rect.walled.includes(b)
+      const hidden = (a: number, b: number) => rect.taken?.side === a || rect.taken?.side === b
+      const reach = (a: number, b: number, span: Span) =>
+        rect.taken && hidden(a, b)
+          ? Math.abs((rect.taken.side === a ? span.high.at : span.low.at) - rect.taken.seen)
+          : null
       const open = (a: number, b: number) =>
-        p.from === 'depth' || [a, b].some((n) => rect.sides[n] === 'inferred' && !rect.walled.includes(n))
+        !hidden(a, b) &&
+        (p.from === 'depth' || [a, b].some((n) => rect.sides[n] === 'inferred' && !rect.walled.includes(n)))
       const tail = (a: number, b: number) =>
         [
-          p.from === 'depth'
+          hidden(a, b)
+            ? 'Nothing between it and the wall behind was seen, so this is the most it can be. The range starts at the part that was seen.'
+            : '',
+          p.from === 'depth' && !hidden(a, b)
             ? 'Depth alone loses thin and distant edges, so it may be larger.'
             : open(a, b)
               ? 'One side was not seen, so it may go further.'
@@ -1745,6 +2553,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           how + tail(1, 3),
           [lift(corners[3], thing.top), lift(corners[2], thing.top)],
           source,
+          reach(3, 1, rect.along),
         ),
         measured(
           id,
@@ -1754,23 +2563,24 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           how + tail(0, 2),
           [lift(corners[1], thing.top), lift(corners[2], thing.top)],
           source,
+          reach(0, 2, rect.across),
         ),
       )
       const middle: Flat = [(corners[0][0] + corners[2][0]) / 2, (corners[0][1] + corners[2][1]) / 2]
-      if (floor !== null)
+      if (own !== null)
         measurements.push(
           measured(
             id,
             'height',
             [
-              { at: floor, sigma: settings.edgeSigma },
+              { at: own, sigma: settings.edgeSigma },
               { at: thing.top, sigma: thing.topSeen ? settings.edgeSigma : 0.02 },
             ],
             !thing.topSeen,
             thing.topSeen
               ? 'From the floor to its highest level surface.'
               : 'From the floor to the highest part seen. Its top was not seen from above.',
-            [lift(middle, floor), lift(middle, thing.top)],
+            [lift(middle, own), lift(middle, thing.top)],
             source,
           ),
         )
@@ -1781,12 +2591,13 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       corners: corners.map(flat),
       sides: rect.sides,
       ...(rect.walled.length ? { wallSides: rect.walled } : {}),
-      top: floor === null ? null : round(thing.top - floor),
-      bottom: floor === null ? null : round(thing.bottom - floor),
+      ...(floors[thing.level] ? { floor: floors[thing.level].id } : {}),
+      top: own === null ? null : round(thing.top - own),
+      bottom: own === null ? null : round(thing.bottom - own),
       fill: round(rect.fill, 2),
       ...(uneven ? { outline: shapeOf(thing) } : {}),
-      ...(thing.on ? { on: byThing.get(thing.on) } : {}),
-      ...(thing.wall ? { against: wallName(walls.indexOf(thing.wall)) } : {}),
+      ...(thing.on ? { on: thing.on.id } : {}),
+      ...(thing.wall ? { against: thing.wall.id } : {}),
       source,
     }
   }
@@ -1796,6 +2607,14 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
   const count = (state: number) => grid.state.reduce((n, s) => n + Number(s === state), 0)
   const area = (state: number) => round(count(state) * settings.cell ** 2, 2)
   const seenArea = area(cellState.floor)
+  const levelAt = (k: number) => (levelMap[k] >= 0 ? levelMap[k] : ground.under(...centreOf(grid, k)))
+  const levelArea = (level: number) => {
+    let cells = 0
+    for (let k = 0; k < grid.state.length; k++)
+      if (grid.state[k] === cellState.floor && levelAt(k) === level) cells++
+    return cells * settings.cell ** 2
+  }
+  const levels = grid.state.map((state, k) => (state === cellState.floor ? levelAt(k) : 0))
   let floorEnds: { side: string; is: 'wall' | 'open'; with?: string }[] = []
   if (floor !== null && seenArea > 0.3) {
     const source = sourceOf(p, scan, onFloor)
@@ -1823,7 +2642,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
         stops.map((wall, side) => ({
           side: `${what} ${side ? 'to' : 'from'}`,
           is: wall >= 0 ? 'wall' : 'open',
-          ...(wall >= 0 ? { with: wallName(wall) } : {}),
+          ...(wall >= 0 ? { with: walls[wall].id } : {}),
         })),
       )
       measurements.push(
@@ -1850,16 +2669,11 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       code: 'open_walls',
       message: `The scan stops at ${openEnds} wall end${openEnds === 1 ? '' : 's'}. Those lengths are at least what is shown, and nothing is drawn past them.`,
     })
-  if (mesh && walls.some((w) => !w.labelled))
+  if (p.from === 'mesh' && walls.some((w) => !w.labelled))
     issues.push({
       code: 'walls_by_shape',
       message:
         'Some walls carry no wall label and were recognised by shape. A tall cabinet can look the same.',
-    })
-  if (small)
-    issues.push({
-      code: 'small_surfaces_left_out',
-      message: `${small} surface${small === 1 ? '' : 's'} too small or too little seen to size ${small === 1 ? 'is' : 'are'} not drawn.`,
     })
   const kept = [...walls, ...furniture, ...items].flatMap((x) => x.ids).concat(onFloor)
   const meta = metadata(scan)
@@ -1880,6 +2694,12 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     },
     walls: wallList,
     openings,
+    floors: floors.map(({ id, y }, n) => ({
+      id,
+      height: round(y),
+      aboveFirst: round(y - floors[0].y),
+      seenSquareMetres: round(levelArea(n), 2),
+    })),
     furniture: furnitureList,
     items: itemList,
     floor:
@@ -1894,7 +2714,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           },
     measurements,
     issues,
-    grid,
+    grid: { ...grid, level: levels },
   }
 }
 

@@ -148,6 +148,7 @@ export function dimension(
     width: w,
   })
   const half = Math.max(0, long - textWidth(text, style.size, true) - 16) / 2
+  const guides: Slab[] = []
   const marks: Mark[] = [
     line([a, [a[0] + u[0] * half, a[1] + u[1] * half]]),
     line([[b[0] - u[0] * half, b[1] - u[1] * half], b]),
@@ -156,16 +157,14 @@ export function dimension(
     [a, from, -1, ends[0]],
     [b, to, 1, ends[1]],
   ] as const) {
-    if (away > 10)
-      marks.push(
-        line(
-          [
-            [base[0] + o[0] * 6, base[1] + o[1] * 6],
-            [end[0] + o[0] * tick, end[1] + o[1] * tick],
-          ],
-          1,
-        ),
-      )
+    if (away > 10) {
+      const guide: Point[] = [
+        [base[0] + o[0] * 6, base[1] + o[1] * 6],
+        [end[0] + o[0] * tick, end[1] + o[1] * tick],
+      ]
+      marks.push(line(guide, 1))
+      guides.push(lineSlab(guide, 4))
+    }
     if (kind === 'tick') {
       const d: Point = [((u[0] - u[1]) * tick) / 1.42, ((u[1] + u[0]) * tick) / 1.42]
       marks.push(
@@ -202,6 +201,7 @@ export function dimension(
     marks,
     label: textSlab(label, 5),
     line: lineSlab([a, b], 2 * tick),
+    guides,
     room: long - textWidth(text, style.size, true) - 6 * tick,
   }
 }
@@ -249,11 +249,15 @@ function markSvg(mark: Mark) {
     const halo = mark.halo ? ` stroke="${mark.halo}" stroke-width="${haloWidth / 2}"` : ''
     return `<circle${id} cx="${number(mark.at[0])}" cy="${number(mark.at[1])}" r="${number(mark.radius)}" fill="${mark.fill}"${halo}/>`
   }
-  const halo = mark.halo
-    ? ` stroke="${mark.halo}" stroke-width="${haloWidth}" stroke-linejoin="round" paint-order="stroke"`
-    : ''
   const turn = mark.angle ? ` rotate(${number(mark.angle)})` : ''
-  return `<text${id} transform="translate(${number(mark.at[0])} ${number(mark.at[1])})${turn}" y="${number(mark.size * capMiddle)}" font-size="${number(mark.size)}" fill="${mark.color}" text-anchor="${mark.anchor ?? 'start'}"${mark.bold ? ' font-weight="700"' : ''}${halo}>${escaped(mark.text)}</text>`
+  const write = (paint: string) =>
+    `<text${id} transform="translate(${number(mark.at[0])} ${number(mark.at[1])})${turn}" y="${number(mark.size * capMiddle)}" font-size="${number(mark.size)}" text-anchor="${mark.anchor ?? 'start'}"${mark.bold ? ' font-weight="700"' : ''} ${paint}>${escaped(mark.text)}</text>`
+  const halo = mark.halo
+    ? write(
+        `aria-hidden="true" fill="${mark.halo}" stroke="${mark.halo}" stroke-width="${haloWidth}" stroke-linejoin="round"`,
+      )
+    : ''
+  return halo + write(`fill="${mark.color}"`)
 }
 
 export function svg({ width, height, background, backdrop, marks }: Drawing) {

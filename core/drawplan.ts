@@ -38,6 +38,7 @@ export const ink = {
   edge: '#4e5a54',
   item: '#9aa59f',
   low: '#e4e9e4',
+  raised: '#e0e2d6',
   measure: '#1f6a57',
   inferred: '#b8651b',
   unseen: '#bcc2bd',
@@ -55,19 +56,43 @@ const layout = {
   wall: 8,
 }
 
-function planCamera({ grid, heights }: ObservedPlan): PlanCamera {
+const blank = [cellState.unknown, cellState.beyond, cellState.outside]
+
+function planExtent({ grid, walls, furniture, items }: ObservedPlan) {
   let x0 = Infinity,
     z0 = Infinity,
     x1 = -Infinity,
     z1 = -Infinity
   for (let k = 0; k < grid.state.length; k++) {
-    if (grid.state[k] === cellState.unknown || grid.state[k] === cellState.beyond) continue
+    if (blank.includes(grid.state[k])) continue
     const [x, z] = centreOf(grid, k)
     x0 = Math.min(x0, x - planCell / 2)
     x1 = Math.max(x1, x + planCell / 2)
     z0 = Math.min(z0, z - planCell / 2)
     z1 = Math.max(z1, z + planCell / 2)
   }
+  for (const [x, z] of [
+    ...walls.flatMap((wall) => [wall.from.at, wall.to.at]),
+    ...[...furniture, ...items].flatMap((thing) => thing.corners),
+  ]) {
+    x0 = Math.min(x0, x)
+    x1 = Math.max(x1, x)
+    z0 = Math.min(z0, z)
+    z1 = Math.max(z1, z)
+  }
+  if (!Number.isFinite(x0))
+    throw new Refusal(
+      'nothing_to_draw',
+      'Nothing in this scan is large enough or seen well enough to draw. Look at its pictures with ./kumo sheet, or scan the room again.',
+      'unavailable',
+    )
+  return { x0, x1, z0, z1 }
+}
+
+function planCamera(plan: ObservedPlan): PlanCamera {
+  const { heights, floors } = plan
+  const { x0, x1, z0, z1 } = planExtent(plan)
+  const lowest = floors.length ? Math.min(...floors.map((level) => level.height)) : heights.top - 2
   const { width, side, header, footer, around, maxScale, maxHeight, minHeight } = layout
   const frame = header + footer + 2 * around
   const pixelsPerMetre = Math.max(
@@ -86,9 +111,36 @@ function planCamera({ grid, heights }: ObservedPlan): PlanCamera {
       tidy(z0 - (header + around + spare / 2) / pixelsPerMetre),
     ],
     pixelsPerMetre,
-    low: tidy((heights.floor ?? heights.top - 2) - 0.1),
+    low: tidy(lowest - 0.1),
     high: tidy(heights.top + 0.01),
   }
+}
+
+function requireRoom(plan: ObservedPlan, camera: PlanCamera, own: PlanCamera) {
+  if (Math.abs(camera.low - own.low) > 0.005 || Math.abs(camera.high - own.high) > 0.005)
+    throw new Refusal(
+      'invalid_reference',
+      `A plan always draws every height in the scan. Leave low at ${own.low} and high at ${own.high} in the reference.`,
+      'request',
+      { low: own.low, high: own.high },
+    )
+  const { x0, x1, z0, z1 } = planExtent(plan)
+  const s = camera.width / layout.width
+  const corner = project(camera, [x0, camera.low, z0]) as { x: number; y: number },
+    far = project(camera, [x1, camera.low, z1]) as { x: number; y: number }
+  if (
+    corner.x >= -1 &&
+    far.x <= camera.width + 1 &&
+    corner.y >= layout.header * s - 1 &&
+    far.y <= camera.height - layout.footer * s + 1
+  )
+    return
+  throw new Refusal(
+    'invalid_reference',
+    `The camera in this reference cannot show the whole plan, which needs ${Math.ceil(far.x - corner.x)} × ${Math.ceil(far.y - corner.y)} pixels at ${camera.pixelsPerMetre} pixels per metre, between a ${Math.round(layout.header * s)} pixel title and a ${Math.round(layout.footer * s)} pixel key. Lower pixelsPerMetre, enlarge the picture or move origin.`,
+    'request',
+    { extent: { x: [x0, x1], z: [z0, z1] } },
+  )
 }
 
 function readPlanReference(value: unknown): PlanReference {
@@ -162,10 +214,11 @@ function hatch(grid: Grid, camera: PlanCamera, gap: number): Mark[] {
   return lines
 }
 
-const metresText = (m: Pick<PlanMeasurement, 'metres' | 'atLeast'>) =>
-  `${m.atLeast ? 'at least ' : ''}${m.metres.toFixed(2)} m`
+const limitText = (m?: Pick<PlanMeasurement, 'atLeast' | 'atMost'>) =>
+  m?.atLeast ? 'at least ' : m?.atMost ? 'up to ' : ''
+const metresText = (m: PlanMeasurement) => `${limitText(m)}${m.metres.toFixed(2)} m`
 
-type Try = { marks: Mark[]; slabs: Slab[]; cost?: number }
+type Try = { marks: Mark[]; slabs: Slab[]; guides?: Slab[]; cost?: number }
 
 export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { unlabelled: string[] } {
   const s = camera.width / layout.width
@@ -191,7 +244,8 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
       if (outside || option.slabs.some((slab) => labels.some((other) => slabsTouch(slab, other)))) continue
       const cost =
         (option.cost ?? 0) +
-        order * 0.05 +
+        Math.min(order, 60) * 0.05 +
+        (option.guides ?? []).filter((slab) => labels.some((other) => slabsTouch(slab, other))).length * 4 +
         solids.reduce(
           (n, solid) =>
             n +
@@ -205,12 +259,20 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
     }
     if (!best || least >= 10) return false
     labels.push(...best.slabs)
+    solids.push(...(best.guides ?? []).map((slab) => ({ id: '', slab, weight: 2 })))
     marks.push(...best.marks)
     return true
   }
 
   const floor = outlines(plan.grid, cellState.floor).map((ring) => ring.map(at))
   if (floor.length) marks.push({ kind: 'area', id: 'floor', rings: floor, fill: ink.floor })
+  for (const [n, level] of plan.floors.entries()) {
+    if (!n || !level.seenSquareMetres) continue
+    const own = { ...plan.grid, state: plan.grid.level.map((v) => Number(v === n)) }
+    const rings = outlines(own, 1).map((ring) => ring.map(at))
+    if (rings.length)
+      marks.push({ kind: 'area', id: level.id, rings, fill: ink.raised, stroke: ink.item, width: 1.5 * s })
+  }
   const under = outlines(plan.grid, cellState.covered).map((ring) => ring.map(at))
   if (under.length) marks.push({ kind: 'area', rings: under, fill: ink.low })
   marks.push(...hatch(plan.grid, camera, 11 * s))
@@ -242,7 +304,7 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
     const corners = item.corners.map(at)
     solids.push({
       id: item.id,
-      weight: 0.4,
+      weight: 1.5,
       slab: lineSlab(
         [mix(corners[0], corners[3], 0.5), mix(corners[1], corners[2], 0.5)],
         Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1]),
@@ -335,10 +397,9 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
     const m = find(`${wall.id}.length`)
     if (!m) continue
     const [fx, fz] = wall.facing
-    const ends = [wall.from, wall.to].map((end) => (end.is === 'open' ? 'arrow' : 'tick')) as [
-      'arrow' | 'tick',
-      'arrow' | 'tick',
-    ]
+    const ends = [wall.from, wall.to].map((end) =>
+      end.is === 'open' || end.is === 'crossing' ? 'arrow' : 'tick',
+    ) as ['arrow' | 'tick', 'arrow' | 'tick']
     const tries = [-42, -70, 34, 64].map((d): Try => {
       const made = dimension(
         m.id,
@@ -351,6 +412,7 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
       return {
         marks: made.marks,
         slabs: [made.label, made.line],
+        guides: made.guides,
         cost: (made.room < 0 ? 10 : 0) + (d > 0 ? 1 : 0),
       }
     })
@@ -446,7 +508,12 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
               style,
               m.atLeast ? sideEnds(thing, n) : ['tick', 'tick'],
             )
-            return { marks: made.marks, slabs: [made.label, made.line], cost: d < 0 ? 0.5 : 0 }
+            return {
+              marks: made.marks,
+              slabs: [made.label, made.line],
+              guides: made.guides,
+              cost: d < 0 ? 0.5 : 0,
+            }
           })
         })
         if (!settle(thing.id, tries)) all = false
@@ -479,7 +546,7 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
     const across = pair.map((m) => m?.metres.toFixed(2))
     const both = pair.every((m) => m?.atLeast)
       ? `at least ${across.join(' × ')} m`
-      : `${pair.map((m, n) => (m?.atLeast ? `at least ${across[n]}` : across[n])).join(' × ')} m`
+      : `${pair.map((m, n) => limitText(m) + across[n]).join(' × ')} m`
     const full = [name, both, high]
     const compact = [`${name} ${full[1]}`, high]
     if ([0, lean].some((angle) => [compact, full].some((lines) => settle(thing.id, within(lines, angle)))))
@@ -513,6 +580,32 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
       }
     if (!settle(thing.id, around)) unlabelled.push(thing.id)
   }
+  for (const [n, level] of plan.floors.entries()) {
+    if (!n || !level.seenSquareMetres) continue
+    const spots: Flat[] = []
+    for (let k = 0; k < plan.grid.level.length; k += 7)
+      if (plan.grid.level[k] === n) spots.push(centreOf(plan.grid, k))
+    const text = `Floor ${Math.abs(level.aboveFirst).toFixed(2)} m ${level.aboveFirst > 0 ? 'up' : 'down'}`
+    const mean = [0, 1].map((k) => spots.reduce((sum, spot) => sum + spot[k], 0) / spots.length)
+    const far = (spot: Flat) => Math.hypot(spot[0] - mean[0], spot[1] - mean[1])
+    const tries = spots
+      .sort((a, b) => far(a) - far(b))
+      .slice(0, 400)
+      .map((spot): Try => {
+        const mark: Extract<Mark, { kind: 'text' }> = {
+          kind: 'text',
+          id: level.id,
+          at: at(spot),
+          text,
+          size: size * 0.91,
+          color: ink.quiet,
+          anchor: 'middle',
+          halo: ink.raised,
+        }
+        return { marks: [mark], slabs: [textSlab(mark, 4)] }
+      })
+    if (!settle(level.id, tries)) unlabelled.push(level.id)
+  }
   if (!plan.walls.length)
     for (const id of ['floor.length', 'floor.width']) {
       const m = find(id)
@@ -531,7 +624,7 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
           style,
           ['arrow', 'arrow'],
         )
-        return { marks: made.marks, slabs: [made.label, made.line] }
+        return { marks: made.marks, slabs: [made.label, made.line], guides: made.guides }
       })
       if (!settle('floor', tries)) unlabelled.push(id)
     }
@@ -573,14 +666,14 @@ function furnitureOfPage(plan: ObservedPlan, camera: PlanCamera, s: number, miss
     return textWidth(text, more.size ?? small, more.bold)
   }
   write('Plan from above', [left, 42 * s], { size: 30 * s, bold: true, color: ink.text })
-  const errors = plan.measurements.filter((m) => m.of !== 'floor').map((m) => m.metres - m.low)
+  const errors = plan.measurements.filter((m) => m.of !== 'floor' && !m.atMost).map((m) => m.metres - m.low)
   const date = /^\d{4}-\d{2}-\d{2}/.exec(plan.recordedAt)?.[0]
   const parts = [
     ...(date ? [`Scanned ${date}`] : []),
     ...(errors.length ? [`sizes likely within ${Math.max(...errors).toFixed(2)} m`] : []),
   ]
-  const open = plan.walls.some((w) => w.from.is === 'open' || w.to.is === 'open')
-  if (open) parts.push('arrows mark where the scan stops')
+  const open = plan.walls.some((w) => [w.from, w.to].some((e) => e.is === 'open' || e.is === 'crossing'))
+  if (open) parts.push('arrows mark where it may go on')
   if (missing) parts.push(`${missing} label${missing === 1 ? '' : 's'} left out`)
   write(parts.join('  ·  '), [left, 78 * s])
 
@@ -691,7 +784,9 @@ export async function answerPlan(opened: OpenedScan, scan: Scan, saved?: unknown
       { expected: wanted.recordingId, actual: opened.recordingId },
     )
   const plan = await observePlan(opened, scan)
-  const camera = wanted?.camera ?? planCamera(plan)
+  const own = planCamera(plan)
+  const camera = wanted?.camera ?? own
+  if (wanted) requireRoom(plan, camera, own)
   const { unlabelled, ...drawing } = drawPlan(plan, camera)
   const pixel = (at: XYZ): Flat => {
     const q = project(camera, at) as { x: number; y: number }
