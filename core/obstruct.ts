@@ -856,7 +856,8 @@ function behindFaces(pieces: Piece[], arc: Float64Array, faces: Face[][], radius
     if (f) {
       const small =
         f.height > -routeLimits.surfaceMetres &&
-        !(f.loose && f.height > -doubtMetres) &&
+        (f.height <= -doubtMetres ||
+          !(f.loose || faces[node].some((g) => g.from === 'mesh' && g.covered && infront(g)))) &&
         extent(node, f).small
       for (const piece of around) {
         if (small)
