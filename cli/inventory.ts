@@ -66,26 +66,31 @@ type Room = {
   notes: Notes | null
 }
 
-const held = new Map<string, Base>()
+const digests = new WeakMap<Scan, Promise<string>>()
 
-async function baseOf(opened: OpenedScan, scan: Scan, sha256: string) {
-  const found = held.get(sha256)
-  if (found) return found
-  const base = await instances(opened, scan)
-  held.set(sha256, base)
-  for (const key of [...held.keys()].slice(0, -2)) held.delete(key)
-  return base
+async function hashOf({ source }: Scan) {
+  const hash = createHash('sha256')
+  for (let at = 0; at < source.size; at += 1 << 23)
+    hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
+  return hash.digest('hex')
+}
+
+function digestOf(scan: Scan) {
+  let digest = digests.get(scan)
+  if (!digest) {
+    digest = hashOf(scan)
+    digests.set(scan, digest)
+    digest.catch(() => digests.delete(scan))
+  }
+  return digest
 }
 
 function withRoom<T>(input: string, use: (room: Room) => Promise<T>) {
   return withScan(input, async ({ path, opened, scan }) => {
-    const hash = createHash('sha256')
-    const { source } = scan
-    for (let at = 0; at < source.size; at += 1 << 23)
-      hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
-    const recording = { recordingId: opened.recordingId, sha256: hash.digest('hex'), bytes: source.size }
+    const sha256 = await digestOf(scan)
+    const recording = { recordingId: opened.recordingId, sha256, bytes: scan.source.size }
     const notes = await loadNotes(recording.recordingId)
-    return use({ path, opened, scan, recording, base: await baseOf(opened, scan, recording.sha256), notes })
+    return use({ path, opened, scan, recording, base: await instances(opened, scan), notes })
   })
 }
 
@@ -165,7 +170,8 @@ export function listThings(
       revision: room.notes?.edits.length ?? 0,
       things: shown.map((k) => (full ? described(inventory, k) : brief(inventory, k))),
       ...(sheet && sheet.pages > 1 ? { page: sheet.page, pages: sheet.pages, inPicture: sheet.shown } : {}),
-      leftOut: things.length - shown.length,
+      leftOut: things.length - shown.length + inventory.building,
+      leftOutAs: { seenTooPoorly: things.length - shown.length, wallOrCeiling: inventory.building },
       limits:
         'Kumo does not know what a thing is. Two touching things may be listed as one, and very small, flat or hidden things are missing.',
     }
@@ -302,13 +308,14 @@ export function traceCable(
     const inventory = await inventoryOf(room)
     const view = roomOf(inventory)
     let traces: Trace[]
+    let more: { tangles: number; skipped: number } | null = null
     let start: number | null = null
     if (from.pixel) traces = [await follow(scan, view, await seedAt(scan, from.pixel))]
     else {
       start = indexOf(inventory, from.thing as string)
       const p = inventory.cloud.positions
       const points = inventory.things[start].points.map((i): XYZ => [p[3 * i], p[3 * i + 1], p[3 * i + 2]])
-      traces = await followFrom(scan, view, start, points)
+      ;({ traces, ...more } = await followFrom(scan, view, start, points))
     }
     const ids = new Set(
       traces
@@ -331,6 +338,14 @@ export function traceCable(
         ? { from: from.pixel }
         : { thing: inventory.things[start].id, name: called(inventory, inventory.things[start].id) }),
       cables,
+      ...(more?.tangles || more?.skipped
+        ? {
+            notFollowed: `More strands reach it than are listed: ${[
+              ...(more.tangles ? ['some are too tangled with others that look alike'] : []),
+              ...(more.skipped ? [`${more.skipped} shorter ones were left out`] : []),
+            ].join(', and ')}. Start from a pixel on one of them to try it alone.`,
+          }
+        : {}),
       ...(cables.length
         ? {}
         : {

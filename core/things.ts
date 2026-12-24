@@ -7,11 +7,12 @@ import { toStored, uprightSize, uprightTurn } from './upright.ts'
 import { unproject } from './capture.ts'
 import type { Flat } from './plan.ts'
 import { Refusal } from './select.ts'
-import { chromaGap, lightRatio, Near, type Room, spaced } from './trace.ts'
+import { chromaGap, evenly, lightRatio, Near, type Room, spaced } from './trace.ts'
 
 const settings = {
   rests: 0.035,
   floor: 0.05,
+  reaches: 0.5,
   touches: 0.025,
   sample: 1200,
   nearest: 3,
@@ -23,6 +24,8 @@ const settings = {
   around: 0.09,
   beyond: 0.035,
   beside: 0.06,
+  disc: 0.05,
+  face: 4,
 }
 
 export const tidy = (v: number, places = 3) => Number(v.toFixed(places)) + 0
@@ -51,7 +54,7 @@ export function sized(metres: number, error: number, open: boolean, slack = 0): 
 
 const axes: Record<'width' | 'height' | 'depth', Side[]> = {
   width: ['left', 'right'],
-  height: ['top'],
+  height: ['top', 'bottom'],
   depth: ['back', 'front'],
 }
 
@@ -97,17 +100,27 @@ function within({ base, width, depth, yawDegrees }: Placed, [x, z]: Flat, margin
 }
 
 export type Support =
-  | { on: string; how: 'stands on' | 'hangs on'; gapMetres: number; evidence: string }
+  | { on: string; how: 'stands on' | 'hangs on'; known: 'seen' | 'worked out'; gapMetres: number; evidence: string }
   | { on: null; how: 'unknown'; evidence: string }
 
+function touchesWall({ box }: Thing, { from, to, facing }: Inventory['plan']['walls'][number]) {
+  const long = Math.hypot(to.at[0] - from.at[0], to.at[1] - from.at[1])
+  return footprint(box).some(([x, z]) => {
+    const off = (x - from.at[0]) * facing[0] + (z - from.at[1]) * facing[1]
+    const along = Math.abs((z - from.at[1]) * facing[0] - (x - from.at[0]) * facing[1])
+    return Math.abs(off) < 0.08 && along < long + 0.1
+  })
+}
+
 export function supportOf(inventory: Inventory, k: number): Support {
-  const { things, levels, plan } = inventory
-  const { box, wall } = things[k]
+  const { things, levels, plan, spare } = inventory
+  const { box, wall, standing, under: below, slack } = things[k]
   const bottom = box.base[1]
   if (wall)
     return {
       on: wall,
       how: 'hangs on',
+      known: 'seen',
       gapMetres: 0,
       evidence: 'It lies flat against that wall, above the floor.',
     }
@@ -119,7 +132,7 @@ export function supportOf(inventory: Inventory, k: number): Support {
   const samples = [middle, ...corners.map((c): Flat => [(c[0] + middle[0]) / 2, (c[1] + middle[1]) / 2])]
   const under = levels
     .filter(({ thing, height }) => {
-      if (thing === k || things[thing].wall || Math.abs(bottom - height) > settings.rests) return false
+      if (thing === k || things[thing].wall || Math.abs(bottom - height) > settings.rests + spare / 2) return false
       return samples.filter((s) => within(things[thing].box, s)).length >= 3
     })
     .map(({ thing, height }) => ({ id: things[thing].id, gap: Math.abs(bottom - height) }))
@@ -128,22 +141,44 @@ export function supportOf(inventory: Inventory, k: number): Support {
     return {
       on: under.id,
       how: 'stands on',
+      known: 'seen',
       gapMetres: tidy(under.gap),
       evidence: `Its lowest point is ${Math.round(under.gap * 100)} cm from the top of ${under.id}, and it stands inside its outline.`,
     }
-  if (ground && ground.gap <= settings.floor)
+  if (ground && ground.gap <= settings.floor + spare)
     return {
       on: ground.id,
       how: 'stands on',
+      known: 'seen',
       gapMetres: tidy(ground.gap),
       evidence: `Its lowest point is ${Math.round(ground.gap * 100)} cm from the floor.`,
+    }
+  if (ground && ground.gap === below.gap && (standing || below.filled) && ground.gap <= settings.reaches)
+    return {
+      on: ground.id,
+      how: 'stands on',
+      known: 'worked out',
+      gapMetres: tidy(ground.gap),
+      evidence: `Worked out, not seen: what was seen of it stops ${Math.round(ground.gap * 100)} cm above the floor, and ${below.filled ? 'other parts under it reach down to the floor' : 'the plan found it standing there with nothing between'}.`,
+    }
+  const [side] = Object.entries(slack).filter(([, gap]) => gap <= settings.floor)
+  const back = side && plan.walls.find((w) => touchesWall(things[k], w))
+  if (back && ground && ground.gap > settings.reaches)
+    return {
+      on: back.id,
+      how: 'hangs on',
+      known: 'worked out',
+      gapMetres: tidy(side[1]),
+      evidence: 'Worked out, not seen: nothing was seen under it, and its back is at that wall.',
     }
   return { on: null, how: 'unknown', evidence: 'No surface was seen under it, and it is not against a wall.' }
 }
 
 const at = (p: Float32Array, i: number): XYZ => [p[3 * i], p[3 * i + 1], p[3 * i + 2]]
-const apart = (a: ArrayLike<number>, b: ArrayLike<number>) =>
-  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+const apart = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  const [x, y, z] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+  return Math.sqrt(x * x + y * y + z * z)
+}
 
 export function closest(inventory: Inventory, a: number, b: number) {
   const { things, cloud } = inventory
@@ -307,7 +342,7 @@ export function inView(inventory: Inventory, camera: Camera, a: number, b: numbe
 
 export function roomOf(inventory: Inventory): Room {
   const { cloud, owned, things, whose } = inventory
-  const p = cloud.positions
+  const { positions: p, normals: n } = cloud
   let grid: Near | null = null
   const all = () => {
     if (grid) return grid
@@ -315,8 +350,38 @@ export function roomOf(inventory: Inventory): Room {
     for (let i = 0; i < p.length / 3; i++) grid.add(p.subarray(3 * i, 3 * i + 3), i)
     return grid
   }
+  const solid = (q: XYZ, colour: ArrayLike<number>) => {
+    let faces = 0,
+      strands = 0
+    for (const i of all().around(q)) {
+      if (apart(at(p, i), q) > settings.disc) continue
+      const c = cloud.colors.subarray(3 * i, 3 * i + 3)
+      if (chromaGap(c, colour) > 0.13 || lightRatio(c, colour) > 1.8) continue
+      if (n[3 * i] || n[3 * i + 1] || n[3 * i + 2]) faces++
+      else strands++
+    }
+    return faces >= settings.face && faces > 1.5 * strands
+  }
+  const bodies = new Map<number, boolean>()
+  const hasBody = (k: number) => {
+    let body = bodies.get(k)
+    if (body === undefined) {
+      const some = evenly(things[k].points, 80)
+      const full = some.filter((i) => solid(at(p, i), cloud.colors.subarray(3 * i, 3 * i + 3)))
+      body = full.length > 0.6 * some.length
+      bodies.set(k, body)
+    }
+    return body
+  }
   return {
     whose,
+    solid,
+    partOfFace: (q, colour) => {
+      const k = whose(q)
+      if (k < 0) return false
+      const tint = things[k].colour
+      return chromaGap(tint, colour) < 0.13 && lightRatio(tint, colour) < 3 && hasBody(k)
+    },
     name: (k) => (k >= 0 ? things[k].id : k === -1 ? null : 'the floor or a wall'),
     furniture: (k) => k >= 0 && ['table', 'seat'].includes(things[k].kind),
     touches: (k, q) => {
@@ -412,6 +477,7 @@ export function described(inventory: Named, k: number) {
     size,
     hiddenSides: t.open,
     support,
+    ...(t.overlaps.length ? { mayBeOneWith: t.overlaps } : {}),
     nearest: nearestTo(inventory, k),
     confidence: t.confidence,
     ...(t.why.length ? { why: t.why } : {}),
@@ -439,8 +505,9 @@ export function brief(inventory: Named, k: number) {
     say: `${width.say} wide; ${height.say} tall; ${depth.say} deep`,
     centre: d.centre,
     where: d.support.on
-      ? `${d.support.how} ${called(inventory, d.support.on)}`
+      ? `${d.support.how} ${called(inventory, d.support.on)}${d.support.known === 'seen' ? '' : ' (worked out, not seen)'}`
       : 'unknown: nothing was seen under it',
+    ...(d.mayBeOneWith ? { mayBeOneWith: d.mayBeOneWith } : {}),
     nearest: d.nearest.slice(0, 2).map((n) => `${called(inventory, n.id)}, ${n.metres.toFixed(2)} m`),
     sure: d.confidence,
     photographs: d.photographs.map(({ frame, box }) => ({ frame, box })),

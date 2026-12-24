@@ -37,7 +37,14 @@ const settings = {
   mostCrossing: 0.45,
   armLong: 0.25,
   mostEdge: 0.4,
-  searchFrames: 200,
+  beadFrames: 170,
+  endFrames: 80,
+  throughFrames: 160,
+  coloursHere: 3,
+  beadsOfColour: 15000,
+  mostBeads: 12000,
+  mostFollowed: 8,
+  tangleLong: 0.3,
   atThing: 0.05,
   palette: 16,
   paletteHits: 40,
@@ -47,10 +54,10 @@ const settings = {
 export const light = (c: ArrayLike<number>) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
 
 export function chromaGap(a: ArrayLike<number>, b: ArrayLike<number>) {
-  const p = Math.hypot(a[0], a[1], a[2]) || 1,
-    q = Math.hypot(b[0], b[1], b[2]) || 1
-  const trust = Math.min(1, Math.max(p, q) / settings.dark)
-  return trust * Math.hypot(a[0] / p - b[0] / q, a[1] / p - b[1] / q, a[2] / p - b[2] / q)
+  const p = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) || 1,
+    q = Math.sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) || 1
+  const [x, y, z] = [a[0] / p - b[0] / q, a[1] / p - b[1] / q, a[2] / p - b[2] / q]
+  return Math.min(1, Math.max(p, q) / settings.dark) * Math.sqrt(x * x + y * y + z * z)
 }
 
 export function lightRatio(a: ArrayLike<number>, b: ArrayLike<number>) {
@@ -62,7 +69,9 @@ export function lightRatio(a: ArrayLike<number>, b: ArrayLike<number>) {
 export const coloured = (c: ArrayLike<number>) => chromaGap(c, [128, 128, 128]) > 0.15
 
 export function sameStrand(a: ArrayLike<number>, b: ArrayLike<number>) {
-  return chromaGap(a, b) < 0.13 && lightRatio(a, b) < (coloured(a) && coloured(b) ? 2.4 : 1.6)
+  const ratio = lightRatio(a, b)
+  if (ratio >= 2.4 || chromaGap(a, b) >= 0.13) return false
+  return ratio < 1.6 || (coloured(a) && coloured(b))
 }
 
 export type Seen = {
@@ -177,85 +186,160 @@ function thinPixels(seen: Seen, like?: Colour) {
   const { width, height, z, level, rgba } = seen
   const kept = new Uint8Array(z.length)
   const tints = tintsOf(seen)
-  let edge: number[] = []
+  const own = [0, 0, 0],
+    other = [0, 0, 0]
+  const tint = (into: number[], i: number) => {
+    into[0] = rgba[4 * i]
+    into[1] = rgba[4 * i + 1]
+    into[2] = rgba[4 * i + 2]
+    return into
+  }
+  const all: number[] = []
   for (let i = 0; i < z.length; i++) {
     if (!z[i] || !level[i]) continue
-    if (like && !sameStrand(like, rgba.subarray(4 * i, 4 * i + 3))) continue
-    if (thinAt(seen, tints, i, !!like)) kept[i] = edge.push(i) && 1
+    if (like && !sameStrand(like, tint(own, i))) continue
+    if (!thinAt(seen, tints, i, !!like)) continue
+    kept[i] = 1
+    all.push(i)
   }
-  const all = [...edge]
+  let from = 0
   for (let round = 0; round < settings.grown; round++) {
-    const next: number[] = []
-    for (const i of edge) {
+    const to = all.length
+    for (; from < to; from++) {
+      const i = all[from]
       const x = i % width,
         y = (i - x) / width
-      for (const [dx, dy] of [...ways, ...ways.map(([a, b]) => [-a, -b])]) {
-        const u = x + dx,
-          v = y + dy
-        const j = v * width + u
-        if (u < 0 || v < 0 || u >= width || v >= height || kept[j] || !z[j] || !level[j]) continue
-        if (Math.abs(z[j] - z[i]) > settings.sideNearer) continue
-        if (!sameStrand(rgba.subarray(4 * i, 4 * i + 3), rgba.subarray(4 * j, 4 * j + 3))) continue
-        kept[j] = 1
-        next.push(j)
-      }
+      tint(own, i)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const u = x + dx,
+            v = y + dy
+          const j = v * width + u
+          if (u < 0 || v < 0 || u >= width || v >= height || kept[j] || !z[j] || !level[j]) continue
+          if (Math.abs(z[j] - z[i]) > settings.sideNearer || !sameStrand(own, tint(other, j))) continue
+          kept[j] = 1
+          all.push(j)
+        }
     }
-    all.push(...next)
-    edge = next
   }
   return all
 }
 
 export class Near {
-  private cells = new Map<number, number[]>()
   private size: number
+  private keys = new Float64Array(1 << 10)
+  private heads = new Int32Array(1 << 10).fill(-1)
+  private ids = new Int32Array(1 << 10)
+  private next = new Int32Array(1 << 10)
+  private cells = 0
+  private count = 0
   constructor(size: number) {
     this.size = size
   }
-  private key(x: number, y: number, z: number) {
+  private slot(key: number) {
+    const { keys, heads } = this
+    const mask = keys.length - 1
+    const high = Math.floor(key / 1048576)
+    let h = Math.imul(key - high * 1048576, 0x9e3779b1) ^ Math.imul(high, 0x85ebca6b)
+    h = (h ^ (h >>> 15)) & mask
+    while (heads[h] >= 0 && keys[h] !== key) h = (h + 1) & mask
+    return h
+  }
+  private keyOf(p: ArrayLike<number>) {
+    const { size } = this
+    const [x, y, z] = [Math.floor(p[0] / size), Math.floor(p[1] / size), Math.floor(p[2] / size)]
     return ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
   }
-  private cell = (v: number) => Math.floor(v / this.size)
+  private widen() {
+    const { keys, heads } = this
+    this.keys = new Float64Array(2 * keys.length)
+    this.heads = new Int32Array(2 * keys.length).fill(-1)
+    for (let h = 0; h < keys.length; h++) {
+      if (heads[h] < 0) continue
+      const to = this.slot(keys[h])
+      this.keys[to] = keys[h]
+      this.heads[to] = heads[h]
+    }
+  }
   add(p: ArrayLike<number>, id: number) {
-    const key = this.key(this.cell(p[0]), this.cell(p[1]), this.cell(p[2]))
-    const held = this.cells.get(key)
-    if (held) held.push(id)
-    else this.cells.set(key, [id])
+    if (this.count === this.ids.length) {
+      const [ids, next] = [new Int32Array(2 * this.count), new Int32Array(2 * this.count)]
+      ids.set(this.ids)
+      next.set(this.next)
+      this.ids = ids
+      this.next = next
+    }
+    if (2 * this.cells > this.keys.length) this.widen()
+    const key = this.keyOf(p)
+    const h = this.slot(key)
+    if (this.heads[h] < 0) {
+      this.keys[h] = key
+      this.cells++
+    }
+    this.ids[this.count] = id
+    this.next[this.count] = this.heads[h]
+    this.heads[h] = this.count++
+  }
+  private gather(key: number, found: number[]) {
+    for (let at = this.heads[this.slot(key)]; at >= 0; at = this.next[at]) found.push(this.ids[at])
   }
   around(p: ArrayLike<number>) {
-    const [x, y, z] = [this.cell(p[0]), this.cell(p[1]), this.cell(p[2])]
+    const middle = this.keyOf(p)
     const found: number[] = []
     for (let dx = -1; dx <= 1; dx++)
-      for (let dy = -1; dy <= 1; dy++) {
-        const row = this.key(x + dx, y + dy, z - 1)
-        for (let k = 0; k < 3; k++) {
-          const held = this.cells.get(row + k)
-          if (held) for (const id of held) found.push(id)
-        }
-      }
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) this.gather(middle + (dx * 131072 + dy) * 131072 + dz, found)
     return found
   }
-  here(p: ArrayLike<number>) {
-    return this.cells.get(this.key(this.cell(p[0]), this.cell(p[1]), this.cell(p[2]))) ?? []
+  closest(p: ArrayLike<number>, positions: ArrayLike<number>, within: number) {
+    const middle = this.keyOf(p)
+    let best = -1
+    let least = within * within
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const slot = this.slot(middle + (dx * 131072 + dy) * 131072 + dz)
+          for (let at = this.heads[slot]; at >= 0; at = this.next[at]) {
+            const i = this.ids[at]
+            const [x, y, z] = [positions[3 * i] - p[0], positions[3 * i + 1] - p[1], positions[3 * i + 2] - p[2]]
+            const away = x * x + y * y + z * z
+            if (away >= least) continue
+            least = away
+            best = i
+          }
+        }
+    return best
   }
+  here(p: ArrayLike<number>) {
+    const found: number[] = []
+    this.gather(this.keyOf(p), found)
+    return found
+  }
+}
+
+export function evenly<T>(all: T[], most: number) {
+  const every = Math.max(1, Math.ceil(all.length / most))
+  return all.filter((_, n) => n % every === 0)
 }
 
 export type Bead = { at: XYZ; colour: Colour; hits: number; frames: number; last: number }
 
-export async function beads(scan: Scan, { like, most = Infinity }: { like?: Colour; most?: number } = {}) {
+async function readBeads(scan: Scan, like?: Colour) {
   const grid = new Near(settings.voxel)
   const all: Bead[] = []
-  const every = Math.max(1, Math.ceil(scan.frames.length / most))
-  for (let n = 0; n < scan.frames.length; n += every) {
+  const frames = evenly([...scan.frames.keys()], settings.beadFrames)
+  for (const n of frames) {
     const f = scan.frames[n]
     const seen = await seenIn(scan, f)
     for (const i of thinPixels(seen, like)) {
-      const colour = seen.rgba.subarray(4 * i, 4 * i + 3)
+      const colour: Colour = [seen.rgba[4 * i], seen.rgba[4 * i + 1], seen.rgba[4 * i + 2]]
       const at = unproject(f, i % f.width, Math.floor(i / f.width), seen.z[i])
-      const held = grid.here(at).find((id) => sameStrand(all[id].colour, colour))
+      const here = grid.here(at)
+      const held = here.find((id) => sameStrand(all[id].colour, colour))
       if (held === undefined) {
+        if (here.length >= settings.coloursHere) continue
         grid.add(at, all.length)
-        all.push({ at, colour: [colour[0], colour[1], colour[2]], hits: 1, frames: 1, last: n })
+        all.push({ at, colour, hits: 1, frames: 1, last: n })
         continue
       }
       const bead = all[held]
@@ -268,24 +352,39 @@ export async function beads(scan: Scan, { like, most = Infinity }: { like?: Colo
       bead.last = n
     }
   }
+  const least = frames.length < 60 ? 1 : frames.length < 120 ? 2 : 3
+  return least > 1 ? all.filter((b) => b.frames >= least) : all
+}
+
+const kept = new WeakMap<Scan, Promise<Bead[]>>()
+
+export function beads(scan: Scan) {
+  let all = kept.get(scan)
+  if (!all) {
+    all = readBeads(scan)
+    kept.set(scan, all)
+    all.catch(() => kept.delete(scan))
+  }
   return all
 }
 
-export type Edge = { to: number; long: number }
+function surest(all: Bead[], ids: number[], most = settings.beadsOfColour) {
+  if (ids.length <= most) return ids
+  return [...ids]
+    .sort((a, b) => all[b].hits - all[a].hits || a - b)
+    .slice(0, most)
+    .sort((a, b) => a - b)
+}
 
 export function strung(all: Bead[]) {
   const grid = new Near(settings.link)
   for (const [i, bead] of all.entries()) grid.add(bead.at, i)
-  const edges = all.map((): Edge[] => [])
+  const edges = all.map((): number[] => [])
   for (const [i, a] of all.entries())
     for (const j of grid.around(a.at)) {
-      if (j <= i) continue
-      const b = all[j]
-      const [dx, dy, dz] = [a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]]
-      const long = Math.sqrt(dx * dx + dy * dy + dz * dz)
-      if (long > settings.link || !sameStrand(a.colour, b.colour)) continue
-      edges[i].push({ to: j, long })
-      edges[j].push({ to: i, long })
+      if (j <= i || gap(a.at, all[j].at) > settings.link || !sameStrand(a.colour, all[j].colour)) continue
+      edges[i].push(j)
+      edges[j].push(i)
     }
   const group = new Int32Array(all.length).fill(-1)
   const groups: number[][] = []
@@ -294,7 +393,7 @@ export function strung(all: Bead[]) {
     const members = [i]
     group[i] = groups.length
     for (const at of members)
-      for (const { to } of edges[at])
+      for (const to of edges[at])
         if (group[to] < 0) {
           group[to] = groups.length
           members.push(to)
@@ -304,7 +403,7 @@ export function strung(all: Bead[]) {
   return { edges, groups }
 }
 
-function reach(edges: Edge[][], from: number) {
+function reach(all: Bead[], edges: number[][], from: number) {
   const far = new Map<number, number>([[from, 0]])
   const back = new Map<number, number>()
   const heap: [number, number][] = [[0, from]]
@@ -329,8 +428,8 @@ function reach(edges: Edge[][], from: number) {
       }
     }
     if (d > (far.get(at) as number)) continue
-    for (const { to, long } of edges[at]) {
-      const next = d + long
+    for (const to of edges[at]) {
+      const next = d + gap(all[at].at, all[to].at)
       if (next >= (far.get(to) ?? Infinity)) continue
       far.set(to, next)
       back.set(to, at)
@@ -348,7 +447,10 @@ function reach(edges: Edge[][], from: number) {
   return { far, back, end }
 }
 
-const gap = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+const gap = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+  const [x, y, z] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+  return Math.sqrt(x * x + y * y + z * z)
+}
 const lengthOf = (line: XYZ[]) => line.slice(1).reduce((sum, p, i) => sum + gap(p, line[i]), 0)
 
 function straightened(line: XYZ[], within: number): XYZ[] {
@@ -385,9 +487,9 @@ export type Strand = {
   branches: { at: XYZ; metres: number }[]
 }
 
-export function strandOf(all: Bead[], edges: Edge[][], members: number[], from?: number): Strand {
-  const start = from ?? reach(edges, members[0]).end
-  const { far, back, end } = reach(edges, start)
+export function strandOf(all: Bead[], edges: number[][], members: number[], from?: number): Strand {
+  const start = from ?? reach(all, edges, members[0]).end
+  const { far, back, end } = reach(all, edges, start)
   const route = [end]
   while (route[route.length - 1] !== start) route.push(back.get(route[route.length - 1]) as number)
   route.reverse()
@@ -413,18 +515,22 @@ export function strandOf(all: Bead[], edges: Edge[][], members: number[], from?:
   const branches: Strand['branches'] = []
   const outside = off.size / members.length
   const beyond = [...off]
-  for (const first of off) {
-    off.delete(first)
-    const queue = [first]
-    let nearest = first
-    const reachOf = (i: number) =>
-      Math.min(...route.filter((_, k) => k % 3 === 0).map((j) => gap(all[i].at, all[j].at)))
-    for (const i of queue) for (const { to } of edges[i]) if (off.delete(to)) queue.push(to)
-    const away = queue.map(reachOf)
-    const metres = Math.max(...away)
-    nearest = queue[away.indexOf(Math.min(...away))]
-    if (metres > settings.branch) branches.push({ at: all[nearest].at, metres })
-  }
+  const posts = outside > settings.crossing ? [] : route.filter((_, k) => k % 3 === 0).map((j) => all[j].at)
+  if (posts.length)
+    for (const first of off) {
+      off.delete(first)
+      const queue = [first]
+      let nearest = { i: first, away: Infinity }
+      let metres = 0
+      for (const i of queue) {
+        for (const to of edges[i]) if (off.delete(to)) queue.push(to)
+        let away = Infinity
+        for (const post of posts) away = Math.min(away, gap(all[i].at, post))
+        if (away < nearest.away) nearest = { i, away }
+        metres = Math.max(metres, away)
+      }
+      if (metres > settings.branch) branches.push({ at: all[nearest.i].at, metres })
+    }
   return { members, line, metres: lengthOf(line), thick: outside, off: beyond, branches }
 }
 
@@ -434,6 +540,8 @@ export type Room = {
   wider: (line: XYZ[], colour: Colour) => number
   touches: (k: number, q: XYZ) => boolean
   furniture: (k: number) => boolean
+  solid: (q: XYZ, colour: Colour) => boolean
+  partOfFace: (q: XYZ, colour: Colour) => boolean
   near: (q: XYZ) => number
   nearest: (k: number, q: XYZ) => XYZ | null
 }
@@ -560,9 +668,15 @@ async function shownThrough(
   also: (q: XYZ) => boolean = () => false,
 ) {
   const tally = points.map(() => ({ on: 0, off: 0 }))
-  for (const f of scan.frames) {
+  const near = scan.frames.filter((f) => {
+    const pixel = f.imageWidth / f.width / f.intrinsics[0]
+    return points.some((point) => {
+      const q = depthPixel(f, point)
+      return q && q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height && q.z * pixel <= settings.fine
+    })
+  })
+  for (const f of evenly(near, settings.throughFrames)) {
     const placed = points.map((q) => depthPixel(f, q))
-    if (!placed.some((q) => q && q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height)) continue
     const seen = await seenIn(scan, f)
     for (const [k, q] of placed.entries()) {
       if (!q || q.z * seen.pixel > settings.fine) continue
@@ -614,9 +728,16 @@ export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour)
   const reach = gap(end, back) || 1
   const way = end.map((v, k) => (v - back[k]) / reach) as XYZ
   const votes: Vote[] = []
-  for (const [n, f] of scan.frames.entries()) {
-    const at = depthPixel(f, end)
-    if (!at || at.x < -2 || at.y < -2 || at.x > f.width + 1 || at.y > f.height + 1) continue
+  const showing = scan.frames
+    .flatMap((f, n) => {
+      const at = depthPixel(f, end)
+      if (!at || at.x < -2 || at.y < -2 || at.x > f.width + 1 || at.y > f.height + 1) return []
+      return [{ n, f, z: at.z }]
+    })
+    .sort((a, b) => a.z - b.z || a.n - b.n)
+    .slice(0, settings.endFrames)
+    .sort((a, b) => a.n - b.n)
+  for (const { n, f } of showing) {
     const vote = voteIn(scan, n, await seenIn(scan, f), room, end, way, colour)
     if (vote) votes.push(vote)
   }
@@ -736,7 +857,7 @@ export function isCord(all: Bead[], members: number[], strand: Strand, thick: nu
   })
 }
 
-function palette(all: Bead[]) {
+function palette(all: Bead[], least = settings.paletteHits, most = settings.palette) {
   const found: { sum: number[]; n: number }[] = []
   for (const { colour, hits } of all) {
     const near = found.find(({ sum, n }) => {
@@ -746,12 +867,12 @@ function palette(all: Bead[]) {
     if (near) {
       for (let k = 0; k < 3; k++) near.sum[k] += colour[k] * hits
       near.n += hits
-    } else if (hits > 1) found.push({ sum: colour.map((v) => v * hits), n: hits })
+    } else if (hits > 1 || least < settings.paletteHits) found.push({ sum: colour.map((v) => v * hits), n: hits })
   }
   return found
-    .filter(({ n }) => n > settings.paletteHits)
+    .filter(({ n }) => n > least)
     .sort((a, b) => b.n - a.n)
-    .slice(0, settings.palette)
+    .slice(0, most)
     .map(({ sum, n }) => sum.map((v) => v / n) as Colour)
 }
 
@@ -765,11 +886,9 @@ export function strandsIn(
   const found: Found[] = []
   const used = new Set<number>()
   for (const like of palette(all)) {
-    const ids = all.flatMap((b, i) => (sameStrand(like, b.colour) ? [i] : []))
-    const some = ids.map((i) => all[i])
-    const { edges, groups } = strung(some)
+    const { some, ids, edges, groups } = alikeIn(all, like)
     for (const members of groups) {
-      if (members.length < 12) continue
+      if (members.length < 12 || members.length > settings.mostBeads) continue
       const strand = strandOf(some, edges, members)
       if (strand.metres < least || !wanted(strand, some, members)) continue
       const own = members.map((i) => ids[i])
@@ -779,6 +898,15 @@ export function strandsIn(
     }
   }
   return found
+}
+
+function alikeIn(all: Bead[], like: Colour) {
+  const ids = surest(
+    all,
+    all.flatMap((b, i) => (sameStrand(like, b.colour) ? [i] : [])),
+  )
+  const some = ids.map((i) => all[i])
+  return { some, ids, ...strung(some) }
 }
 
 export type Trace = {
@@ -794,6 +922,10 @@ export type Trace = {
 
 const cableLike = (s: Strand) =>
   s.metres >= settings.shortest && s.thick <= (s.branches.length ? settings.crossing : settings.mostThick)
+const isFace = (points: XYZ[], colour: Colour, room: Room) => {
+  const some = evenly(points, 60)
+  return some.filter((q) => room.solid(q, colour) || room.partOfFace(q, colour)).length > 0.5 * some.length
+}
 const isEdge = (line: XYZ[], colour: Colour, room: Room) => room.wider(line, colour) > settings.mostEdge
 
 export function spaced(line: XYZ[], step: number) {
@@ -814,14 +946,22 @@ function endsApart(a: XYZ[], b: XYZ[]) {
   return best
 }
 
+const tangled = (near?: XYZ) =>
+  new Refusal(
+    'cables_too_tangled',
+    'So many strands that look alike meet here that Kumo cannot tell one cable from the next. Start from a pixel on one cable where it runs alone, with trace --pixel or pixel in trace_cable. Follow it by eye in the photographs where it does not.',
+    'unavailable',
+    near ? { near: near.map((v) => Number(v.toFixed(3))) } : {},
+  )
+
 export async function follow(
   scan: Scan,
   room: Room,
   seed: { at: XYZ; colour: Colour },
   from?: XYZ,
 ): Promise<Trace> {
-  const all = await beads(scan, { like: seed.colour })
-  const { edges, groups } = strung(all)
+  const every = await readBeads(scan, seed.colour)
+  const { some: all, edges, groups } = alikeIn(every, seed.colour)
   let chosen = -1,
     least = settings.seedReach
   for (const [g, members] of groups.entries()) {
@@ -833,6 +973,7 @@ export async function follow(
       chosen = g
     }
   }
+  if (chosen >= 0 && groups[chosen].length > settings.mostBeads) throw tangled(seed.at)
   const start =
     from && chosen >= 0
       ? groups[chosen].reduce((a, b) => (gap(all[a].at, from) <= gap(all[b].at, from) ? a : b))
@@ -845,6 +986,12 @@ export async function follow(
       'request',
       { near: seed.at.map((v) => Number(v.toFixed(3))) },
     )
+  const face = isFace(
+    path.members.map((i) => all[i].at),
+    seed.colour,
+    room,
+  )
+  if (!cableLike(path) && !face && path.metres >= settings.tangleLong) throw tangled(seed.at)
   if (!cableLike(path) || isEdge(path.line, seed.colour, room))
     throw new Refusal(
       'not_a_cable',
@@ -859,7 +1006,9 @@ export async function follow(
   ]
   const others = groups
     .filter(
-      (members, g) => g !== chosen && members.length >= 12 && sameStrand(middleColour(all, members), colour),
+      (members, g) => g !== chosen && members.length >= 12 &&
+        members.length <= settings.mostBeads &&
+        sameStrand(middleColour(all, members), colour),
     )
     .map((members) => strandOf(all, edges, members))
     .filter((s) => cableLike(s) && !s.branches.length && !isEdge(s.line, colour, room))
@@ -883,27 +1032,57 @@ export async function follow(
 }
 
 export async function followFrom(scan: Scan, room: Room, thing: number, points: XYZ[]) {
-  const all = await beads(scan, { most: settings.searchFrames })
+  const all = await beads(scan)
   const near = new Near(settings.atThing)
   for (const [i, p] of points.entries()) near.add(p, i)
-  const away = (p: XYZ) => near.around(p).reduce((least, i) => Math.min(least, gap(points[i], p)), Infinity)
+  const away = (p: XYZ) => {
+    let least = Infinity
+    for (const i of near.around(p)) least = Math.min(least, gap(points[i], p))
+    return least
+  }
   const reaches = (p: XYZ) => away(p) <= settings.atThing
+  const candidates: { seed: { at: XYZ; colour: Colour }; metres: number; from?: XYZ }[] = []
+  const used = new Set<number>()
+  let tangles = 0
+  for (const like of palette(
+    all.filter((b) => reaches(b.at)),
+    2,
+    2 * settings.palette,
+  )) {
+    const { some, ids, edges, groups } = alikeIn(all, like)
+    for (const members of groups) {
+      if (members.length < 12) continue
+      const first = members.find((i) => reaches(some[i].at))
+      if (first === undefined || members.filter((i) => used.has(ids[i])).length > 0.5 * members.length) continue
+      const strand = members.length > settings.mostBeads ? null : strandOf(some, edges, members)
+      if (!strand || (strand.metres >= settings.tangleLong && !cableLike(strand))) {
+          if (!isFace(members.map((i) => some[i].at), like, room)) tangles++
+        for (const i of members) used.add(ids[i])
+        continue
+      }
+      if (strand.metres < 0.15 || !cableLike(strand)) continue
+      const crossing = strand.branches.length > 0
+      const nearest = members.reduce((a, b) => (away(some[a].at) <= away(some[b].at) ? a : b))
+      const ends = crossing ? [some[nearest].at] : [strand.line[0], strand.line[strand.line.length - 1]]
+      if (!ends.some(reaches)) continue
+      const colour = middleColour(some, members)
+      if (isEdge(strand.line, colour, room)) continue
+      for (const i of members) used.add(ids[i])
+      const seed = members.reduce((best, i) => (some[i].hits > some[best].hits ? i : best), members[0])
+      candidates.push({
+        seed: { at: some[seed].at, colour },
+        metres: strand.metres,
+        from: crossing ? some[nearest].at : undefined,
+      })
+    }
+  }
+  candidates.sort((a, b) => b.metres - a.metres)
   const found: Trace[] = []
-  for (const { strand, colour, ids } of strandsIn(all, 0.15, cableLike)) {
-    const crossing = strand.branches.length > 0
-    const nearest = ids.reduce((a, b) => (away(all[a].at) <= away(all[b].at) ? a : b))
-    const ends = crossing ? [all[nearest].at] : [strand.line[0], strand.line[strand.line.length - 1]]
-    if (!ends.some(reaches)) continue
-    if (isEdge(strand.line, colour, room)) continue
-    const seed = ids.reduce((best, i) => (all[i].hits > all[best].hits ? i : best), ids[0])
-    const trace = await follow(
-      scan,
-      room,
-      { at: all[seed].at, colour },
-      crossing ? all[nearest].at : undefined,
-    ).catch((e) => {
-      if (e instanceof Refusal) return null
-      throw e
+  for (const { seed, from, metres } of candidates.slice(0, settings.mostFollowed)) {
+    const trace = await follow(scan, room, seed, from).catch((e) => {
+      if (!(e instanceof Refusal)) throw e
+      if (e.issue.code === 'cables_too_tangled' && metres >= settings.tangleLong) tangles++
+      return null
     })
     if (
       !trace ||
@@ -915,7 +1094,9 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
     if (trace.ends.some((e) => e.thing === room.name(thing) || e.hiddenBy === room.name(thing)))
       found.push(trace)
   }
-  return found.sort((a, b) => b.metres - a.metres)
+  if (!found.length && tangles) throw tangled()
+  const skipped = Math.max(0, candidates.length - settings.mostFollowed)
+  return { traces: found.sort((a, b) => b.metres - a.metres), tangles, skipped }
 }
 
 export function verdict({ ends, branches, breaks }: Trace) {
