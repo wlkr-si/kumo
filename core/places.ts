@@ -475,13 +475,13 @@ const up = (n: number) => Math.ceil(n * 1e9 - 1e-3) / 1e9 || 0
 
 type Doubt = Pick<SpaceVersion, 'uncertaintyMetres' | 'uncertaintyDegrees' | 'pivot'>
 
-function reach({ uncertaintyMetres, uncertaintyDegrees, pivot }: Doubt, placed: number[]) {
+export function reach({ uncertaintyMetres, uncertaintyDegrees, pivot }: Doubt, placed: number[]) {
   if (uncertaintyMetres === null || uncertaintyDegrees === null || pivot === null) return null
   const lever = Math.hypot(...placed.map((v, i) => v - pivot[i]))
   return up(uncertaintyMetres + 2 * lever * Math.sin((Math.min(uncertaintyDegrees, 180) * Math.PI) / 360))
 }
 
-const added = (a: number | null, b: number | null) => (a === null || b === null ? null : up(a + b))
+export const added = (a: number | null, b: number | null) => (a === null || b === null ? null : up(a + b))
 
 export function mapSpace(link: Link, time?: number, version?: string) {
   const found = spaceAt(link, time, version)

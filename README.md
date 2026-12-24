@@ -43,7 +43,7 @@ Drag to turn, scroll to zoom and use the slider to lower the height that is show
 2. Allow camera access. Wait for **Tracking**, tap the record button and walk a slow arc around a desk for 15–30 seconds. Keep some of the previous view in sight. Tap stop.
 3. Use **Share recording** to AirDrop the file to your Mac. Keep a private backup. Recordings contain full camera images, including objects outside a later crop.
 
-KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Kumo also reads ordinary H.264 MP4 and MOV clips for images and timing. They cannot be measured without a scan or a known length. Automatic object search and alignment across recordings are planned.
+KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Kumo also reads ordinary H.264 MP4 and MOV clips for images and timing. They cannot be measured without a scan or a known length. Two scans that overlap [fit together without picks or labels](docs/align.md). Automatic object search is planned.
 
 ## Work with a recording
 
