@@ -9,7 +9,8 @@ type PictureOutput = { width: number; height: number; panels: PanelRect[]; jpeg?
 
 export const drawPicture = (spec: PictureSpec) => runHelper(spec)
 
-export const drawMarks = (drawing: Drawing, out?: string) => runHelper({ drawing: drawingSpec(drawing), out })
+export const drawMarks = (drawing: Drawing, out?: string, most?: number) =>
+  runHelper({ drawing: drawingSpec(drawing), out, most })
 
 function runHelper(spec: object): Promise<PictureOutput> {
   const helper = fileURLToPath(new URL('./kumo-picture', import.meta.url))

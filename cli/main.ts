@@ -37,6 +37,7 @@ import { quality } from '../core/quality.ts'
 import { decodeFrame, decodeImage } from './decode.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
+import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
 import { home } from './home.ts'
@@ -111,6 +112,9 @@ const usage = [
   '  ./kumo proposal list|create|show|revise|move|compare|hide|unhide|delete|restore SCAN PROPOSAL',
   '          Proposed equipment and paths in metres, Y up, kept beside the settings. The scan is never',
   '          changed. Changes take --dry-run, revise and move take --revision N. See docs/proposals.md.',
+  '  ./kumo overlay SCAN PROPOSAL ALTERNATIVE NEW_FOLDER [--revision N] [--only plan|view|photograph]...',
+  '          Mark one revision on the plan, a 3D view and an original photograph. --frame N picks the',
+  '          photograph and --view JSON_OR_FILE the 3D view. See docs/overlays.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -782,6 +786,7 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   home,
+  overlay,
   picture,
   plan,
   places: (argv) => (argv[0] === 'align' ? align(argv.slice(1)) : places(argv)),
