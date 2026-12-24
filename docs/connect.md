@@ -24,7 +24,7 @@ For Claude Desktop and Cursor, replace `/absolute/path/to/kumo` with the executa
 
 Ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where and when did you last see my monitor?”
 
-The app starts Kumo on demand over standard input and output. It opens no network port. The five read-only tools work with room names and IDs. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
+The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and only read the scan. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
 
 If no rooms appear, put a `.kumo` scan in Downloads or another watched folder. If the app cannot find Node.js 22 or newer, include its bin folder in the server’s `env.PATH`. Kumo checks standard Homebrew and nvm installations.
 
