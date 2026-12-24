@@ -2,7 +2,7 @@
 
 Kumo gives AI agents the ability to see, understand and plan changes to the physical world. Judge a change by the request an agent can now fulfill and the result a person can see.
 
-**Current goal** — [Draw my room](https://github.com/wlkr-si/kumo/milestone/8). Start with [#58, a scaled overhead plan](https://github.com/wlkr-si/kumo/issues/58) or [#59, agent-controlled views](https://github.com/wlkr-si/kumo/issues/59). Together they let an agent answer one request with a drawing and two views. Next, [plan a router installation](https://github.com/wlkr-si/kumo/milestone/9) with a measured cable route.
+**Current goal** — [Plan inside my room](https://github.com/wlkr-si/kumo/milestone/9). An agent can already draw a scanned room to scale with two matching views. Next it plans a [router installation](https://github.com/wlkr-si/kumo/issues/64) with a measured cable route, shown on the plan, in 3D and on a photograph.
 
 The owner records a place and asks a question. Agents handle inspection, alignment, calculations and rendering. Deliver images and supporting data directly to the calling agent. Keep the iPhone focused on capture and reuse external tools such as Blender through Baku where useful. For current operations, see [asking questions](docs/ask.md), [connecting an AI app](docs/connect.md) and [opening a 3D view](docs/view.md).
 
@@ -28,8 +28,8 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Rooms and answers | `core/rooms.ts`, `cli/rooms.ts`, `core/answer.ts` |
 | Overhead plan and drawings | `core/plan.ts`, `core/drawplan.ts`, `core/drawing.ts`, `cli/plan.ts`, [plan guide](docs/plan.md) |
 | Places, clocks and transforms | `core/places.ts`, `cli/places.ts`, `web/places.ts`, [places guide](docs/places.md) |
+| Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, `cli/keep.ts`, `cli/moment.ts`, [ask guide](docs/ask.md) |
 | Fitting two recordings together | `core/align.ts`, `cli/align.ts`, [align guide](docs/align.md) |
-| Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, [ask guide](docs/ask.md) |
 | Website | `site/`, [how it is made](site/README.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 | Proposed equipment and paths | `core/proposal.ts`, `cli/proposal.ts`, [proposals guide](docs/proposals.md) |

@@ -7,7 +7,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 **Today** you can:
 
 - **See your room.** Scan it with a LiDAR iPhone and AirDrop the scan to your Mac. `./kumo open "my office"` shows it [in 3D](docs/view.md), in full colour, with the ceiling out of the way.
-- **Ask an AI about it.** [Connect Claude, ChatGPT, Codex, Gemini or Cursor](docs/connect.md) in one step, then ask how wide the desk is, whether something fits or where you last saw your keys.
+- **Ask an AI about it.** [Connect Claude, ChatGPT, Codex, Gemini or Cursor](docs/connect.md) in one step, then ask it to [draw your office to scale with two views](docs/ask.md#ask-for-a-drawing), whether something fits or where you last saw your keys.
 - **Draw it from above.** `./kumo plan "my office" office.png` makes [a plan to scale](docs/plan.md) with sizes, and marks what the scan did not see.
 - **Get a picture back.** `./kumo view "my office" room.png` [draws the room](docs/view.md#get-a-picture-without-a-window) from above, from inside or from any place you choose, without opening a window.
 - **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
@@ -15,7 +15,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 
 Scans stay on your devices. Pictures leave only when you share them or connect an AI app, which receives the ones it asks for.
 
-**What we're building next** — Ask an agent to [draw your office to scale](https://github.com/wlkr-si/kumo/milestone/8), then [plan a router installation](https://github.com/wlkr-si/kumo/milestone/9). You should see where the router goes, how the cable reaches your computer and how much to buy. The first whole-home goal is comparing two-router layouts across rooms.
+**What we're building next** — Ask an agent to [plan a router installation](https://github.com/wlkr-si/kumo/milestone/9). You should see where the router goes, how the cable reaches your computer and how much to buy. The first whole-home goal is comparing two-router layouts across rooms.
 
 [Tracking issue](https://github.com/wlkr-si/kumo/issues/1) · [Roadmap](docs/roadmap.md) · [Agent guide](AGENTS.md)
 

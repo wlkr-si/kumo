@@ -27,7 +27,6 @@ Choose work by the numbered titles below. GitHub assigns milestone URLs independ
 
 | Milestone | What the agent can deliver |
 | --- | --- |
-| [05 · Draw my room](https://github.com/wlkr-si/kumo/milestone/8) | A dimensioned plan, two matching perspectives and an explanation of missing coverage. |
 | [06 · Plan inside my room](https://github.com/wlkr-si/kumo/milestone/9) | A router placement and cable purchase recommendation illustrated on a plan, a render and a photograph. |
 | [07 · Understand my home](https://github.com/wlkr-si/kumo/milestone/4) | A connected plan assembled from overlapping recordings, with uncertain joins and gaps visible. |
 | [08 · Plan my network](https://github.com/wlkr-si/kumo/milestone/10) | Two-router alternatives with estimated coverage, cable runs and installation tradeoffs. Compare with measured signal readings where available. |
@@ -46,6 +45,6 @@ Choose work by the numbered titles below. GitHub assigns milestone URLs independ
 
 ## Completed work and backlog
 
-Milestones [01](https://github.com/wlkr-si/kumo/milestone/1) through [04](https://github.com/wlkr-si/kumo/milestone/7) established [scan and video access](video.md), [continuous iPhone capture](continuous.md), [measurement and sighting answers](ask.md) and [named rooms](rooms.md) accessible to agents and the [3D viewer](view.md). Use a KUMO/1 keyframe scan for the first planning work.
+Milestone [05](https://github.com/wlkr-si/kumo/milestone/8) lets one sentence get a [plan to scale](plan.md) and two [matching views](view.md). Milestones [01](https://github.com/wlkr-si/kumo/milestone/1) through [04](https://github.com/wlkr-si/kumo/milestone/7) established [scan and video access](video.md), [continuous iPhone capture](continuous.md), [measurement and sighting answers](ask.md) and [named rooms](rooms.md) accessible to agents and the [3D viewer](view.md). Use a KUMO/1 keyframe scan for the first planning work.
 
 [Deferred issues](https://github.com/wlkr-si/kumo/issues?q=is%3Aissue%20is%3Aopen%20label%3Adeferred) preserve the fixed-camera, key-finding and archive work, wider continuous-format support and remaining inspection improvements. Revisit them when a specific user request needs them.
