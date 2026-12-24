@@ -34,7 +34,6 @@ import { toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
 
 const settings = {
   sharper: 1.5,
-  enough: 0.3,
   photographs: 14,
   continued: 6,
   tries: 3,
@@ -120,11 +119,7 @@ export async function traceFrom(
     return byDepth
   }
   const passes = !(byDepth instanceof Refusal) && passesBy(scan, byDepth.line, pick)
-  if (
-    passes &&
-    ((byDepth as Trace).metres >= settings.enough || verdict(byDepth as Trace).status === 'verified')
-  )
-    return byDepth as Trace
+  if (passes && verdict(byDepth as Trace).status === 'verified') return byDepth as Trace
   const byPhotograph = await attempt(() => followPhotographs(scan, room, read, pick))
   if (byPhotograph instanceof Refusal) {
     if (passes) return byDepth as Trace
