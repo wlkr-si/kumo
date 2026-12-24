@@ -449,12 +449,14 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
   const outweighed = (c: Cell) => {
     const least = routeLimits.outweighed * c.count
     if (least > dense) return false
+    const normal = unit(c.normal)
     const place = Math.floor(c.key / sides)
     for (const [axis, stride] of [cy * cz, cz, 1].entries())
       for (const step of [-3, -2, -1, 1, 2, 3])
         for (const side of [2 * axis, 2 * axis + 1]) {
           const other = index.get((place + step * stride) * sides + side)
-          if (other !== undefined && cells[other].count >= least) return true
+          if (other === undefined || cells[other].count < least) continue
+          if (dot(unit(cells[other].normal), normal) > 0) return true
         }
     return false
   }
@@ -825,7 +827,7 @@ function settle(
   if (open && !shallowBetween(open.piece, pieces.length - 1, open.normal)) block(open)
 }
 
-function behindFaces(pieces: Piece[], arc: Float64Array, faces: Face[][], radius: number) {
+function behindFaces(pieces: Piece[], arc: Float64Array, faces: Face[][]) {
   const { errorMetres, solidMetres } = routeLimits
   const last = faces.length - 1
   const inner = faces.map((list) => {
@@ -871,11 +873,16 @@ function behindFaces(pieces: Piece[], arc: Float64Array, faces: Face[][], radius
       }
       continue
     }
-    const close = faces[node].find(
-      (g) => g.from === 'depth' && g.covered && g.height < Math.min(doubtMetres, radius + doubtMetres),
+    const mesh = faces[node].some((g) => g.from === 'mesh')
+    const close = faces[node].some(
+      (g) =>
+        g.from === 'depth' &&
+        g.covered &&
+        (g.loose
+          ? Math.abs(g.height) < doubtMetres
+          : infront(g) && g.height < doubtMetres && !mesh && extent(node, g).small),
     )
-    if (close && infront(close) && extent(node, close).small && !faces[node].some((g) => g.from === 'mesh'))
-      for (const piece of around) piece.reason ??= 'too_close'
+    if (close) for (const piece of around) piece.reason ??= 'too_close'
   }
 }
 
@@ -972,7 +979,7 @@ export async function inspect(
   }
   settle(meshCrossings(nodes, arc, near), pieces, under('mesh'), sided)
   settle(depthCrossings(nodes, arc, faces), pieces, under('depth'), true)
-  behindFaces(pieces, arc, faces, radius)
+  behindFaces(pieces, arc, faces)
 
   const reachEnd = Math.min(endMetres, endShare * total)
   const ends = ([0, last] as const).map((node, k) => {
