@@ -6,8 +6,11 @@ import { renderPicture } from '../cli/picture.ts'
 import { findRoom, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
+import { renderView } from '../cli/view.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
+import { looks, presets } from '../core/render.ts'
 import { axes } from '../core/size.ts'
+import type { XYZ } from '../core/capture.ts'
 
 const instructions = [
   'List rooms, then look over the room before looking closer. Read the grid in full-resolution upright pixels from the top left, even when zoomed.',
@@ -32,6 +35,8 @@ const picks = z
   .max(6)
 const along = z.enum(axes)
 const fit = z.number().positive().describe('Length to fit, in metres.')
+const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
+const mostImageBytes = 650_000
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
 
 function reply(data: Record<string, unknown>, jpeg?: string, summary = data): CallToolResult {
@@ -192,6 +197,49 @@ function createServer() {
       }),
     },
     ({ reference }) => attempt(() => measure(reference.recordingId, { saved: reference })),
+  )
+  server.registerTool(
+    'view_room',
+    {
+      description:
+        'Draw the room in 3D from any place, as a picture made from the scan rather than a photograph. Use preset overview, top or inside, or give eye and target with fov in degrees. inside stands where the phone stood, which may not be a doorway. look colour draws the depth points, surface draws the labelled mesh. Grey hatching means no scanned surface is there in this look, so never call it empty space. Pale blue with dots means a scanned surface was left out because it faces away or is above the cut. Pass points to learn where known places land and whether something drawn is in front. Read notes. cut hides everything above that many metres from the floor, null keeps the ceiling. Pass reference from an earlier view to draw it again, alone or with another look or points.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        preset: z.enum(presets).optional(),
+        eye: spot.optional(),
+        target: spot.optional(),
+        fov: z.number().optional().describe('Vertical field of view in degrees.'),
+        look: z.enum(looks).optional(),
+        cut: z.number().nullable().optional(),
+        width: z.int().optional(),
+        height: z.int().optional(),
+        points: z.array(spot).optional(),
+        reference: z.record(z.string(), z.unknown()).optional(),
+      }),
+    },
+    ({ room, reference, look, points, ...camera }) =>
+      attempt(async () => {
+        if (reference && Object.values(camera).some((v) => v !== undefined))
+          throw new Refusal(
+            'invalid_argument',
+            'Pass a reference without another camera, cut or size. look and points can go with it.',
+            'request',
+          )
+        const { path } = await findRoom(room)
+        const shared = { look, points: points as XYZ[] | undefined }
+        const { image, result } = await renderView(
+          path,
+          reference
+            ? { ...shared, saved: reference }
+            : { ...shared, ...camera, eye: camera.eye as XYZ, target: camera.target as XYZ },
+          mostImageBytes,
+        )
+        const { camera: _, ...summary } = result
+        const answer = reply(result, undefined, summary)
+        answer.content.push({ type: 'image', mimeType: 'image/png', data: image.toString('base64') })
+        return answer
+      }),
   )
   return server
 }
