@@ -1,22 +1,40 @@
-import { mapSpace, mapTime, type PlaceRecord, stateOf } from '../core/places.ts'
+import {
+  conflictMessage,
+  mapSpace,
+  mapTime,
+  type PlaceRecord,
+  sameRecording,
+  stateOf,
+} from '../core/places.ts'
 
-export function placements(records: Iterable<PlaceRecord>, recordingId: string, time: number | undefined) {
-  return [...records].flatMap(({ id, name, recordings }) => {
+const unmatched = { known: false as const, reason: 'recording_conflict', message: conflictMessage }
+
+export function placements(
+  records: Iterable<PlaceRecord>,
+  recordingId: string,
+  mark: string | null,
+  time: number | undefined,
+) {
+  const found = [...records].flatMap(({ id, name, recordings }) => {
     const link = recordings.find((r) => r.recordingId === recordingId && !r.unlinkedAt)
     if (!link) return []
+    const same = sameRecording(link, recordingId, mark)
     return {
       id,
       name,
+      same,
       poses: link.recorded.poses,
-      state: stateOf(link, time),
-      time: time === undefined ? null : mapTime(link, time),
-      space: mapSpace(link, time),
+      state: same ? stateOf(link, time) : { space: 'unknown' as const, clock: 'unknown' as const },
+      time: !same ? unmatched : time === undefined ? null : mapTime(link, time),
+      space: same ? mapSpace(link, time) : unmatched,
     }
   })
+  return found.sort((a, b) => Number(a.same) - Number(b.same))
 }
 type Placement = ReturnType<typeof placements>[number]
 
-function alignment({ state, poses }: Placement) {
+function alignment({ state, poses, same }: Placement) {
+  if (!same) return 'Different recording'
   if (state.space === 'aligned') return 'Aligned'
   if (state.space === 'partly_aligned') return 'Partly aligned'
   return poses ? 'Not aligned' : 'Pose unknown'
@@ -27,6 +45,8 @@ function clock({ state, time }: Placement) {
   if (state.clock === 'known') return 'Time known'
   return state.clock === 'partly_known' ? 'Partly timed' : 'Time unknown'
 }
+
+const summary = (p: Placement) => (p.same ? `${alignment(p)} · ${clock(p)}` : alignment(p))
 
 function moment({ time }: Placement) {
   if (!time?.known) return null
@@ -49,8 +69,10 @@ export function drawPlacements(line: HTMLElement, rows: HTMLElement, found: Plac
   if (!found.length) return
   const [first, ...others] = found
   const where = others.length ? `${first.name} +${others.length}` : first.name
-  line.append(element('span', where, 'where'), element('span', `${alignment(first)} · ${clock(first)}`, 'what'))
-  line.title = [first.name, alignment(first), moment(first) ?? clock(first)].join(' · ')
+  line.append(element('span', where, 'where'), element('span', summary(first), first.same ? 'what' : 'what other'))
+  line.title = first.same
+    ? [first.name, alignment(first), moment(first) ?? clock(first)].join(' · ')
+    : `${first.name} · ${conflictMessage}`
   for (const each of found) {
     const mapped = [each.space, each.time].flatMap((m) => (m?.known ? m.mapping : []))
     for (const [term, value] of [

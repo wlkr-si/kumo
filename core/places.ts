@@ -1,5 +1,8 @@
-import { Refusal, sha256 } from './recording.ts'
-import { fold } from './rooms.ts'
+import type { OpenedContinuous } from './continuous.ts'
+import type { Source as Bytes } from './capture.ts'
+import { readMessage } from './mcap.ts'
+import { type Opened, Refusal, sha256 } from './recording.ts'
+import { fold, sighting } from './rooms.ts'
 
 export const authors = ['measured', 'inferred', 'stated'] as const
 export type Author = (typeof authors)[number]
@@ -20,6 +23,7 @@ export type SpaceVersion = Version & {
   transform: number[] | null
   uncertaintyMetres: number | null
   uncertaintyDegrees: number | null
+  pivot: number[] | null
 }
 export type Source = {
   id: string
@@ -42,7 +46,8 @@ export type Seen = {
   mark: string | null
   recorded: Recorded
 }
-export type Link = Seen & {
+export type Link = Omit<Seen, 'mark'> & {
+  mark: string
   sourceId: string
   linkedAt: string
   unlinkedAt: string | null
@@ -63,6 +68,7 @@ export type Proposed = Range & { by: Author; evidence: string } & (
         transform: number[] | null
         uncertaintyMetres: number | null
         uncertaintyDegrees: number | null
+        pivot?: number[] | null
       }
   )
 
@@ -80,6 +86,55 @@ function placeName(text: string) {
       `Give a place name of up to ${longestName} characters without slashes. It cannot start with . ~ - or place-.`,
     )
   return name
+}
+
+const hex = async (bytes: Uint8Array) =>
+  Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice())), (b) =>
+    b.toString(16).padStart(2, '0'),
+  )
+    .join('')
+    .slice(0, 16)
+
+async function continuousMark({ continuous }: OpenedContinuous) {
+  for (const id of ['pose', 'image', 'depth', 'calibration'] as const) {
+    const sample = continuous.streams.get(id)?.samples[0]
+    if (!sample) continue
+    const { source, mcap } = continuous.sensors
+    const bytes = sample.ref ? new Uint8Array(await readMessage(source, mcap, sample.ref)) : []
+    return hex(new TextEncoder().encode(JSON.stringify([id, String(sample.captureNs), sample.movie?.bytes, [...bytes]])))
+  }
+  return null
+}
+
+export async function recordingMark(opened: Opened | OpenedContinuous, source: Bytes) {
+  if ('continuous' in opened) return continuousMark(opened)
+  if (opened.format === 'KUMO') {
+    const { frames, meshes } = opened.index
+    return frames.length || meshes.length ? (await sighting(opened, '', 0)).mark : null
+  }
+  const first = opened.video.track.samples[0]
+  return opened.frameTimes.length && first ? hex(await source.bytes(first.offset, first.size)) : null
+}
+
+export const sameRecording = (link: Link, recordingId: string, mark: string | null) =>
+  link.recordingId === recordingId && link.mark === mark
+
+export const conflictMessage =
+  'This is a different recording from the one linked under that ID: their headers match and their first frames differ.'
+
+export function requireSame(link: Link, seen: Seen) {
+  if (link.mark !== seen.mark)
+    throw refuse('recording_conflict', `${conflictMessage} Nothing was changed.`, { recordingId: link.recordingId })
+}
+
+export function fullerCopy(link: Link, seen: Seen) {
+  const [was, now] = [link.recorded, seen.recorded]
+  const end = (span: Recorded['span']) => span?.[1] ?? 0
+  if (now.frames <= was.frames && end(now.span) <= end(was.span)) return null
+  return {
+    recorded: now,
+    changes: { frames: [was.frames, now.frames], span: [was.span, now.span] },
+  }
 }
 
 export function createPlace(places: Place[], wanted: string, id: string, now: string) {
@@ -134,21 +189,21 @@ export async function linkRecording(
 ) {
   const name = sourceName === null ? null : placeName(sourceName)
   const existing = place.recordings.find((r) => r.recordingId === seen.recordingId)
-  if (existing?.mark && seen.mark && existing.mark !== seen.mark)
-    throw refuse(
-      'recording_conflict',
-      'A different recording with the same ID is already linked: both headers match but their first frames differ. Link it to another place, or keep only one of them.',
-      { recordingId: seen.recordingId },
-    )
+  if (existing) requireSame(existing, seen)
+  const { mark } = seen
+  if (mark === null)
+    throw refuse('missing_samples', 'This recording holds no samples yet, so Kumo could not tell it apart from another. Link it once it does.')
   const source = name || !existing ? await sourceFor(seen.recorded.device, name, seen.recordingId) : null
   if (source && !place.sources.some((s) => s.id === source.id)) place.sources.push(source)
   let link = existing
   let restored = false
   let moved = false
   let changed = !link
+  const fuller = existing ? fullerCopy(existing, seen) : null
   if (!link) {
     link = {
       ...seen,
+      mark,
       sourceId: (source as Source).id,
       path,
       linkedAt: now,
@@ -160,16 +215,15 @@ export async function linkRecording(
   } else {
     restored = link.unlinkedAt !== null
     moved = link.path !== path
-    const fuller = seen.recorded.frames > link.recorded.frames
     const renamed = !!source && source.id !== link.sourceId
-    changed = restored || moved || fuller || renamed
+    changed = restored || moved || !!fuller || renamed
     link.unlinkedAt = null
     link.path = path
-    if (fuller) link.recorded = seen.recorded
+    if (fuller) link.recorded = fuller.recorded
     if (renamed) link.sourceId = (source as Source).id
   }
   place.sources = place.sources.filter((s) => place.recordings.some((r) => r.sourceId === s.id))
-  return { changed, restored, moved, link }
+  return { changed, restored, moved, refreshed: fuller?.changes, link }
 }
 
 export function unlinkRecording(link: Kept, now: string) {
@@ -203,21 +257,38 @@ export function instant(text: string) {
 const tidy = (n: number) => Number(n.toFixed(9)) || 0
 const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
-export function rigid(m: number[]) {
-  const notRigid = () =>
-    refuse(
-      'not_rigid',
-      'Give a rigid transform: 16 numbers in column-major order with a pure rotation, no scale or mirroring, metres of translation and a last row of 0 0 0 1.',
-    )
-  if (m.length !== 16 || !m.every((v) => Number.isFinite(v) && Math.abs(v) < 1e7)) throw notRigid()
+const rigidWithin = 2e-4
+
+function rotationError(m: number[]) {
   const [x, y, z] = [0, 4, 8].map((at) => m.slice(at, at + 3))
   const cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
-  const square = [x, y, z].every((a, i) =>
-    [x, y, z].every((b, j) => Math.abs(dot(a, b) - (i === j ? 1 : 0)) < 1e-3),
+  const off = Math.max(
+    ...[x, y, z].flatMap((a, i) => [x, y, z].map((b, j) => Math.abs(dot(a, b) - (i === j ? 1 : 0)))),
   )
   const flat = [m[3], m[7], m[11], m[15] - 1].every((v) => Math.abs(v) < 1e-6)
-  if (!square || !flat || dot(cross, z) < 0) throw notRigid()
-  return m.map(tidy)
+  return flat && dot(cross, z) > 0 ? off : Infinity
+}
+
+const isRigid = (m: unknown): m is number[] =>
+  Array.isArray(m) &&
+  m.length === 16 &&
+  m.every((v) => Number.isFinite(v) && Math.abs(v) < 1e7) &&
+  rotationError(m) <= rigidWithin
+
+export function rigid(m: number[]) {
+  if (!isRigid(m))
+    throw refuse(
+      'not_rigid',
+      `Give a rigid transform: 16 numbers in column-major order with a pure rotation, metres of translation and a last row of 0 0 0 1. Scale, shear and mirroring are refused: the rotation must be orthonormal to within ${rigidWithin}.`,
+    )
+  let axes = [0, 4, 8].map((at) => m.slice(at, at + 3))
+  for (let pass = 0; pass < 3; pass++) {
+    const gram = axes.map((a) => axes.map((b) => dot(a, b)))
+    axes = axes.map((_, j) =>
+      [0, 1, 2].map((row) => axes.reduce((sum, a, i) => sum + a[row] * ((i === j ? 3 : 0) - gram[i][j]), 0) / 2),
+    )
+  }
+  return [...axes.flatMap((a) => [...a, 0]), m[12], m[13], m[14], 1].map(tidy)
 }
 
 export function turned(yawDegrees: number, [x, y, z]: number[]) {
@@ -225,6 +296,9 @@ export function turned(yawDegrees: number, [x, y, z]: number[]) {
   const [c, s] = [Math.cos(a), Math.sin(a)]
   return rigid([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, x, y, z, 1])
 }
+
+const move = (m: number[], [x, y, z]: number[]) =>
+  [0, 1, 2].map((row) => tidy(m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12]))
 
 const multiply = (a: number[], b: number[]) =>
   Array.from({ length: 16 }, (_, i) => {
@@ -247,7 +321,15 @@ function valueIn(p: Proposed | ClockVersion | SpaceVersion) {
         transform: (p as SpaceVersion).transform,
         uncertaintyMetres: (p as SpaceVersion).uncertaintyMetres,
         uncertaintyDegrees: (p as SpaceVersion).uncertaintyDegrees,
+        pivot: (p as SpaceVersion).pivot ?? null,
       }
+}
+
+function centred(proposed: Proposed): Proposed {
+  if (proposed.kind !== 'space') return proposed
+  const { transform, pivot } = proposed
+  if (!transform) return { ...proposed, pivot: null }
+  return { ...proposed, pivot: (pivot ?? transform.slice(12, 15)).map(tidy) }
 }
 
 function checked(proposed: Proposed) {
@@ -304,7 +386,7 @@ export function addMapping(link: Link, proposed: Proposed, target: string | null
       `Another current mapping already covers part of that time. Narrow this interval, or correct that mapping first with --mapping ${clash[0].mapping}.`,
       { mappings: clash.map((v) => v.mapping) },
     )
-  const value = valueIn(proposed)
+  const value = valueIn(centred(proposed))
   const fields = { from, to, by: proposed.by, evidence }
   if (replaced) {
     const before = { from: replaced.from, to: replaced.to, by: replaced.by, evidence: replaced.evidence }
@@ -389,46 +471,61 @@ export function mapTime(link: Link, time: number, version?: string) {
   }
 }
 
+const up = (n: number) => Math.ceil(n * 1e9 - 1e-3) / 1e9 || 0
+
+type Doubt = Pick<SpaceVersion, 'uncertaintyMetres' | 'uncertaintyDegrees' | 'pivot'>
+
+function reach({ uncertaintyMetres, uncertaintyDegrees, pivot }: Doubt, placed: number[]) {
+  if (uncertaintyMetres === null || uncertaintyDegrees === null || pivot === null) return null
+  const lever = Math.hypot(...placed.map((v, i) => v - pivot[i]))
+  return up(uncertaintyMetres + 2 * lever * Math.sin((Math.min(uncertaintyDegrees, 180) * Math.PI) / 360))
+}
+
+const added = (a: number | null, b: number | null) => (a === null || b === null ? null : up(a + b))
+
 export function mapSpace(link: Link, time?: number, version?: string) {
   const found = spaceAt(link, time, version)
   if (!found.known) return found
-  const { transform, uncertaintyMetres, uncertaintyDegrees, id, by } = found.mapping
+  const { transform, uncertaintyMetres, uncertaintyDegrees, pivot, id, by } = found.mapping
   return {
     known: true as const,
     transform: transform as number[],
-    uncertaintyMetres,
-    uncertaintyDegrees,
+    uncertainty: { metresAtPivot: uncertaintyMetres, degrees: uncertaintyDegrees, pivot: pivot as number[] },
     mapping: id,
     by,
     replaced: found.replaced,
   }
 }
 
-export function mapPoint(link: Link, point: number[], time?: number, version?: string) {
+function placedBy(link: Link, time: number | undefined, version: string | undefined) {
   const found = mapSpace(link, time, version)
   if (!found.known) return found
-  const { transform: m, ...rest } = found
-  const [x, y, z] = point
-  return {
-    ...rest,
-    recording: point,
-    place: [0, 1, 2].map((row) => tidy(m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12])),
-  }
+  const { transform, uncertainty, ...rest } = found
+  const { metresAtPivot, degrees, pivot } = uncertainty
+  const doubt = { uncertaintyMetres: metresAtPivot, uncertaintyDegrees: degrees, pivot }
+  return { known: true as const, transform, doubt, rest }
+}
+
+export function mapPoint(link: Link, point: number[], time?: number, version?: string) {
+  const found = placedBy(link, time, version)
+  if (!found.known) return found
+  const { transform, doubt, rest } = found
+  const place = move(transform, point)
+  return { ...rest, recording: point, place, ...doubt, uncertaintyMetres: reach(doubt, place) }
 }
 
 export function mapPose(link: Link, pose: number[], time?: number, version?: string) {
-  const found = mapSpace(link, time, version)
+  const found = placedBy(link, time, version)
   if (!found.known) return found
-  const { transform, ...rest } = found
-  return { ...rest, recording: pose, place: multiply(transform, pose) }
+  const { transform, doubt, rest } = found
+  const place = multiply(transform, pose)
+  return { ...rest, recording: pose, place, ...doubt, uncertaintyMetres: reach(doubt, place.slice(12, 15)) }
 }
-
-const added = (a: number | null, b: number | null) => (a === null || b === null ? null : tidy(a + b))
 
 type Side = { link: Link; time?: number; version?: string }
 
-export function relate(from: Side, to: Side) {
-  const [a, b] = [from, to].map((side) => ({ side, found: mapSpace(side.link, side.time, side.version) }))
+export function relate(from: Side, to: Side, point?: number[]) {
+  const [a, b] = [from, to].map((side) => ({ side, found: placedBy(side.link, side.time, side.version) }))
   const missing = [a, b].flatMap(({ side, found }) =>
     found.known ? [] : [{ recordingId: side.link.recordingId, reason: found.reason, message: found.message }],
   )
@@ -439,13 +536,37 @@ export function relate(from: Side, to: Side) {
       'unavailable',
       { missing },
     )
+  const into = invert(b.found.transform)
+  const transform = multiply(into, a.found.transform)
+  const sides = [
+    { link: from.link, ...a.found },
+    { link: to.link, ...b.found },
+  ]
+  const terms = sides.map(({ link, doubt, rest }) => ({
+    recordingId: link.recordingId,
+    mapping: rest.mapping,
+    metresAtPivot: doubt.uncertaintyMetres,
+    degrees: doubt.uncertaintyDegrees,
+    pivot: move(into, doubt.pivot),
+  }))
+  const degrees = added(a.found.doubt.uncertaintyDegrees, b.found.doubt.uncertaintyDegrees)
+  const placed = point && move(a.found.transform, point)
   return {
     from: from.link.recordingId,
     to: to.link.recordingId,
-    transform: multiply(invert(b.found.transform), a.found.transform),
-    uncertaintyMetres: added(a.found.uncertaintyMetres, b.found.uncertaintyMetres),
-    uncertaintyDegrees: added(a.found.uncertaintyDegrees, b.found.uncertaintyDegrees),
-    mappings: [a.found.mapping, b.found.mapping],
+    transform,
+    uncertainty: { degrees, terms },
+    ...(point && placed
+      ? {
+          point: {
+            from: point,
+            to: move(transform, point),
+            uncertaintyMetres: added(reach(a.found.doubt, placed), reach(b.found.doubt, placed)),
+            uncertaintyDegrees: degrees,
+          },
+        }
+      : {}),
+    mappings: terms.map((t) => t.mapping),
   }
 }
 
@@ -481,8 +602,9 @@ function isVersion(v: ClockVersion & SpaceVersion, kind: Kind) {
     return false
   if (kind === 'clock')
     return (v.zero === null || Number.isFinite(Date.parse(v.zero))) && numberOrNull(v.uncertaintySeconds)
+  const centre = Array.isArray(v.pivot) && v.pivot.length === 3 && v.pivot.every(Number.isFinite)
   return (
-    (v.transform === null || (Array.isArray(v.transform) && v.transform.length === 16 && v.transform.every(Number.isFinite))) &&
+    (v.transform === null ? v.pivot === null : isRigid(v.transform) && centre) &&
     numberOrNull(v.uncertaintyMetres) &&
     numberOrNull(v.uncertaintyDegrees)
   )
@@ -491,8 +613,7 @@ function isVersion(v: ClockVersion & SpaceVersion, kind: Kind) {
 function isLink(r: Link) {
   return (
     object(r) &&
-    [r.recordingId, r.format, r.sourceId, r.linkedAt].every(text) &&
-    textOrNull(r.mark) &&
+    [r.recordingId, r.format, r.mark, r.sourceId, r.linkedAt].every(text) &&
     textOrNull(r.unlinkedAt) &&
     object(r.recorded) &&
     typeof r.recorded.poses === 'boolean' &&
@@ -518,8 +639,21 @@ export function isPlace(p: Place) {
   )
 }
 
+export function newerThan(value: unknown, known: number) {
+  const version = (value as { version?: unknown } | null)?.version
+  return typeof version === 'number' && version > known
+}
+
+export const newer = (what: string) =>
+  new Refusal(
+    'places_newer',
+    `${what} was written by a newer Kumo. Update Kumo to read it. It was left untouched.`,
+    'unsupported',
+  )
+
 export function readPlaceRecord(value: unknown) {
   const record = value as PlaceRecord
+  if (record?.kind === 'kumo-place' && newerThan(record, 1)) throw newer('This place record')
   if (
     record?.kind !== 'kumo-place' ||
     record.version !== 1 ||

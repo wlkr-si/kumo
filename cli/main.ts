@@ -54,7 +54,8 @@ const usage = [
   '          Wherever a command reads a scan, give its path or its room name or ID.',
   '  ./kumo places [create NAME | show PLACE [RECORDING] | link|unlink PLACE RECORDING',
   '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
-  '          Recordings of one place, with versioned time and space mappings. See docs/places.md.',
+  '          Recordings of one place, with versioned time and space mappings. map-space takes',
+  '          --pivot X,Y,Z and combine takes --point X,Y,Z for a bound at that point. See docs/places.md.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -124,7 +125,7 @@ const usage = [
   '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
   '          name_taken and invalid_name.',
   '          Places add exit 8 place_not_found, recording_not_linked, mapping_not_found and version_not_found,',
-  '          and exit 1 no_recording_frame and unknown_alignment.',
+  '          exit 1 no_recording_frame and unknown_alignment, exit 2 recording_conflict and exit 4 places_newer.',
 ].join('\n')
 
 const flags = [

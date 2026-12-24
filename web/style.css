@@ -103,6 +103,9 @@ header {
 #place .what {
   flex-shrink: 0;
 }
+#place .other {
+  color: var(--ember);
+}
 #place .what::before {
   content: " · ";
   white-space: pre;

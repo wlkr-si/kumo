@@ -28,8 +28,11 @@ export function readPage(): RoomPage {
 }
 
 export function pagePlaces() {
-  const held = JSON.parse(document.getElementById('places')?.textContent || '[]') as unknown[]
-  return held.map(readPlaceRecord)
+  const held = JSON.parse(document.getElementById('places')?.textContent || '{}') as {
+    mark?: string | null
+    records?: unknown[]
+  }
+  return { mark: held.mark ?? null, records: (held.records ?? []).map(readPlaceRecord) }
 }
 
 export async function pagePoints({ points }: RoomPage) {

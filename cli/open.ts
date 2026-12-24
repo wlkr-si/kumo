@@ -9,6 +9,7 @@ import { gzip } from 'node:zlib'
 import { reopenSize, sameSizeReference, type SizeAnswer } from '../core/answer.ts'
 import { metadata, photo } from '../core/capture.ts'
 import { surface } from '../core/geometry.ts'
+import { conflictMessage, recordingMark } from '../core/places.ts'
 import { describeRecording, type OpenedScan, Refusal } from '../core/recording.ts'
 import { assemble, sighting } from '../core/rooms.ts'
 import { answerFrames, packPoints, roomCloud, type RoomPage, roomPicture, roomView } from '../core/view.ts'
@@ -88,22 +89,29 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
   ]
   for (const { frame } of pictures)
     parts.push(data(`picture-${frame}`, await photo(scan, scan.frames[frame])))
-  let places: Awaited<ReturnType<typeof placesHolding>> = []
+  const mark = await recordingMark(opened, scan.source)
+  let holding: Awaited<ReturnType<typeof placesHolding>> = { matched: [], different: [], records: [] }
   let placesError: Refusal['issue'] | undefined
   try {
-    places = await placesHolding(opened.recordingId)
+    holding = await placesHolding(opened.recordingId, mark)
   } catch (e) {
     if (!(e instanceof Refusal)) throw e
     placesError = e.issue
   }
-  if (places.length) parts.push(`<script type="application/json" id="places">${inert(places)}</script>`)
+  if (holding.different.length)
+    placesError = {
+      kind: 'request',
+      code: 'recording_conflict',
+      message: `${conflictMessage} Not shown as part of ${holding.different.map((p) => p.name).join(', ')}.`,
+    }
+  parts.push(`<script type="application/json" id="places">${inert({ mark, records: holding.records })}</script>`)
   const template = await readFile(new URL('./index.html', import.meta.url), 'utf8').catch(() => {
     throw new Refusal('missing_viewer', 'The viewer page is missing. Run npm run build.', 'missing')
   })
   const slot = /<script type="application\/octet-stream" id="fixture">[^<]*<\/script>/
   if (!slot.test(template))
     throw new Refusal('missing_viewer', 'The viewer page is out of date. Run npm run build.', 'missing')
-  return { page, places, placesError, html: template.replace(slot, () => parts.join('\n')) }
+  return { page, places: holding.matched, placesError, html: template.replace(slot, () => parts.join('\n')) }
 }
 
 async function place(html: string, path: string, replace: boolean) {
@@ -176,7 +184,7 @@ export async function open(argv: string[]) {
       name: page.name,
       source: page.source,
       status: page.status,
-      places: places.map(({ id, name }) => ({ id, name })),
+      places,
       ...(placesError ? { placesError } : {}),
       points: page.points.count,
       bytes: Buffer.byteLength(html),

@@ -2,7 +2,7 @@ import { readSizeReference, reopenSize, requireRecording, type SizeReference } f
 import { classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
 import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
-import { type PlaceRecord, readPlaceRecord } from '../core/places.ts'
+import { type PlaceRecord, readPlaceRecord, recordingMark } from '../core/places.ts'
 import {
   describeRecording,
   type Opened,
@@ -108,6 +108,7 @@ let showing: Load<Result> = newLoad('')
 let pending: Load<Result> | null = null
 const jobs = new Map<string, () => void>()
 const places = new Map<string, PlaceRecord>()
+let openedMark: string | null = null
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
 const answers = new Answers(
@@ -152,7 +153,7 @@ function describe(frame?: number) {
 
 function placed() {
   const id = page?.description.recordingId ?? opened?.recordingId
-  return id ? placements(places.values(), id, page ? undefined : selected?.actual) : []
+  return id ? placements(places.values(), id, openedMark, page ? undefined : selected?.actual) : []
 }
 const renderPlace = () => drawPlacements(byId('place'), byId('placement'), placed())
 
@@ -882,6 +883,7 @@ function forget() {
   answers.clear()
   page = undefined
   opened = undefined
+  openedMark = null
   file = undefined
   selected = null
   selectionError = null
@@ -997,9 +999,11 @@ async function read(mine: Load<Result>, from: Promise<Blob>) {
     const blob = await within(mine.signal, from)
     const source = sourceWithin(mine.signal, blob)
     const incoming = await openRecording(source, { video: true })
+    const mark = await recordingMark(incoming, source).catch(() => null)
     if (mine.signal.aborted) return
     take(mine)
     opened = incoming
+    openedMark = mark
     loadError = null
     file = blob
     filename = mine.name
@@ -1093,7 +1097,9 @@ async function openPage(mine: Load<Result>) {
     mode = 'points'
     view(false)
     for (const answer of incoming.answers) answers.add(answer)
-    for (const record of pagePlaces()) places.set(record.id, record)
+    const held = pagePlaces()
+    openedMark = held.mark
+    for (const record of held.records) places.set(record.id, record)
     const first = incoming.answers[0]?.picks[0].a.frame
     show(incoming.view, incoming.pictures.find((p) => p.frame === first)?.from ?? null)
     draw()
