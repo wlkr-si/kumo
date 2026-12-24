@@ -59,7 +59,8 @@ const fit = z.number().positive().describe('Length to fit, in metres.')
 const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
 const mostImageBytes = 650_000
 const mostSetBytes = 210_000
-const videos = 'An ordinary video is offered only from a folder the person added, never from Downloads.'
+const videos =
+  'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
 
 function reply(data: Record<string, unknown>): CallToolResult {
@@ -81,7 +82,7 @@ async function show(
 }
 
 async function scanOf(key: string) {
-  const found = await findRoom(key)
+  const found = await findRoom(key, true)
   if (found.source === 'video') throw unscaledRoom(found)
   return found.path
 }
@@ -430,7 +431,7 @@ function createServer() {
     'draw_plan',
     {
       description:
-        'Draw one room from above, to scale, with its measurements: wall lengths, where furniture stands and how big it is. Say each size as say gives it: "at least" means an end was not seen, "up to" that the back was hidden. frames are the photographs it was read from. Black walls were seen, orange was worked out and hatching was never seen. A wall end that is open or crossing is not a corner and may go on, so never describe walls that are not listed. Names come from the phone, so an object is something it could not name. Pass on seen_past_wall: a further room, window view or mirror was left out. point is a place on the scanned surface near the middle of each thing, in metres, ready for points in view_room, and inPlan is its pixel in this picture. Both are null when no surface was found there.',
+        'Draw one room from above, to scale, with its measurements: wall lengths, where furniture stands and how big it is. Say each size as say gives it: "at least" means an end was not seen, "up to" that the back was hidden. frames are the photographs it was read from. Black walls were seen, orange was worked out and hatching was never seen. A wall end that is open or crossing is not a corner and may go on, so never describe walls that are not listed. Names come from the phone, so an object is something it could not name. Pass on seen_past_wall: a further room, window view or mirror was left out. point is a place on that thing itself, as near its middle as Kumo could find, in metres and ready for points in view_room. It is null for an opening, and where Kumo could not be sure which surface belongs to the thing. inPlan is the pixel of point in this picture, or the middle of the outline when point is null.',
       annotations,
       inputSchema: z.strictObject({ room }),
     },

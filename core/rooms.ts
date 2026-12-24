@@ -160,6 +160,19 @@ export function assemble(seen: Seen[], kept: Kept[]): Entry[] {
   )
 }
 
+export function withVideos(scans: Entry[], videos: Entry[]): Entry[] {
+  const taken = new Set(scans.map((e) => fold(e.room.name)))
+  return [
+    ...scans,
+    ...videos.map((entry) => {
+      const { room } = entry
+      if (!taken.has(fold(room.name))) return entry
+      const tail = ` (${room.id})`
+      return { ...entry, room: { ...room, name: `${cut(room.name, longestName - tail.length)}${tail}` } }
+    }),
+  ]
+}
+
 export function unscaledRoom({ id, name, seconds }: Room) {
   return new Refusal(
     'missing_metric_reference',
@@ -179,8 +192,10 @@ export function matching(entries: Entry[], query: string) {
   tiers.push((r) => fold(r.name).includes(wanted))
   if (!wanted) return []
   for (const [at, tier] of tiers.entries()) {
-    const found = entries.filter((e) => tier(e.room))
-    if (!found.length) continue
+    const all = entries.filter((e) => tier(e.room))
+    if (!all.length) continue
+    const scans = all.filter((e) => e.room.source !== 'video')
+    const found = scans.length ? scans : all
     const present = found.filter((e) => e.room.status !== 'missing')
     return at === tiers.length - 1 && present.length ? present : found
   }

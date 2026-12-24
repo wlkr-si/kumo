@@ -16,7 +16,7 @@ You run no commands and pick no points. The app chooses the views and replies wi
 | Two perspectives | **Rendered** from the scan, usually one from above and one from inside | `view_room`, the same as [`./kumo view`](view.md) |
 | Photographs, when they help | What the phone's camera recorded | `look_over` and `look_closer` |
 
-The plan and the views use the recording's own coordinates, so a desk on the plan is the same place in a view. `draw_plan` gives a place on the scanned surface near the middle of each thing as `point`. The app passes it to `view_room`, which answers with its pixel in the view and whether something is in front. That is how one feature can be found in all three pictures.
+The plan and the views use the recording's own coordinates, so a desk on the plan is the same place in a view. `draw_plan` gives a place on each wall, window and thing as `point`. It is empty for an open gap, and where Kumo could not be sure which surface belongs to the thing, which happens more often without a mesh. The app passes it to `view_room`, which answers with its pixel in the view and whether something is in front. That is how one feature can be found in all three pictures.
 
 Expect each size with its likely range and the frames it was read from. "At least" means the scan stopped or a side was hidden. Hatching means nobody looked there. The reply should list those gaps, and a wall, door or ceiling that was never recorded stays unknown.
 
@@ -30,7 +30,7 @@ Expect each size with its likely range and the frames it was read from. "At leas
 | Ordinary video (`.mp4`, `.mov` or `.m4v`, H.264) | No | No | Yes, by time |
 | Continuous recording (`.kumoc`) | Not yet | Not yet | [By command only](continuous.md) |
 
-A video has no scale, depth or camera positions, so a plan drawn from it would have made-up sizes. The app is told so (`missing_metric_reference`), can still show frames with `look_closer` and should say what is missing. To get a plan, scan the same place with Kumo on iPhone. An app is offered a video only from [a folder you added](rooms.md#where-kumo-looks).
+A video has no scale, depth or camera positions, so a plan drawn from it would have made-up sizes. The app is told so (`missing_metric_reference`), can still show frames with `look_closer` and should say what is missing. To get a plan, scan the same place with Kumo on iPhone. An app is offered a video only from [a folder you chose for videos](rooms.md#videos).
 
 ## Work with commands
 
