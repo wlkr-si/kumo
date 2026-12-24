@@ -1198,7 +1198,6 @@ async function openPage(mine: Load<Result>) {
     points = { ...cloudPoints, count: cloudPoints.radii.length }
     mode = 'points'
     view(false)
-    for (const note of incoming.notes ?? []) warn(note)
     for (const answer of incoming.answers) answers.add(answer)
     const held = pagePlaces()
     openedMark = held.mark
@@ -1208,6 +1207,7 @@ async function openPage(mine: Load<Result>) {
     draw()
     card(null)
     noScene()
+    if (incoming.notes) hint(incoming.notes.join(' '))
     if (answers.count) await answers.select(1, { claim })
   } catch (e) {
     if (pending !== mine) return
