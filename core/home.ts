@@ -304,6 +304,7 @@ export type HomeOpening = Span & {
   best: OpeningReading
   readings: OpeningReading[]
   walked: Part[]
+  other: HomeOpening | null
 }
 type ThingReading = {
   part: Part
@@ -551,8 +552,8 @@ const looseness = ({ width, kind }: OpeningReading) =>
   (width?.atMost ? 5 - width.low : (width?.high ?? 9) - (width?.low ?? 0))
 
 export function bestReading({ openings }: Doorway) {
-  const [main] = [...openings].sort((a, b) => looseness(a.best) - looseness(b.best))
-  return main
+  const rough = ({ best }: HomeOpening) => Number(!!best.width?.atMost || !!best.width?.atLeast || !best.width)
+  return openings.reduce((a, b) => (rough(b) < rough(a) ? b : a))
 }
 
 export const openingMetres = ({ width, from, to }: OpeningReading) => width?.metres ?? to - from
@@ -569,6 +570,36 @@ function openingOf(wall: HomeWall, readings: OpeningReading[]): HomeOpening {
     best,
     readings,
     walked: [],
+    other: null,
+  }
+}
+
+function pairOpenings(openings: HomeOpening[]) {
+  for (const opening of openings) {
+    if (opening.kind === 'window' || opening.other) continue
+    const { wall } = opening
+    const other = openings.find((o) => {
+      if (o.kind === 'window' || o.other || dot(o.wall.normal, wall.normal) > -0.95) return false
+      const behind = wall.offset - dot(o.ends[0], wall.normal)
+      const over = spanOf(dot(o.ends[0], wall.along), dot(o.ends[1], wall.along))
+      const least = Math.min(opening.to - opening.from, over.to - over.from)
+      return behind > -0.03 && behind < settings.wallThickness && shared(opening, over) > 0.5 * least
+    })
+    if (other) {
+      opening.other = other
+      other.other = opening
+    }
+  }
+  for (const opening of openings) {
+    const all = [...opening.readings, ...(opening.other?.readings ?? [])]
+    const alike = (reading: OpeningReading) =>
+      all.filter((o) => !o.width?.atMost && Math.abs(openingMetres(o) - openingMetres(reading)) < 0.03).length
+    const rank = (o: OpeningReading) => (o.kind === 'door' ? 2 : 0) + (o.width?.atLeast || o.width?.atMost ? 1 : 0)
+    const [best] = [...opening.readings].sort(
+      (a, b) => rank(a) - rank(b) || alike(b) - alike(a) || looseness(a) - looseness(b),
+    )
+    const { from, to } = best
+    Object.assign(opening, { best, from, to, ends: [point(opening.wall, from), point(opening.wall, to)] })
   }
 }
 
@@ -645,6 +676,7 @@ export function layOut(parts: Part[]): Space {
   const walls = joinWalls(parts)
   endPassages(walls, parts)
   const openings = walls.flatMap((wall) => wall.openings)
+  pairOpenings(openings)
   findWalked(openings, parts)
   const { x0, z0, x1, z1 } = extentOf(parts, walls)
   const columns = Math.ceil((x1 - x0 + 1) / planCell)
@@ -1218,20 +1250,12 @@ function findDoorways(space: Space): Doorway[] {
   for (const opening of space.openings) {
     if (opening.kind === 'window' || taken.has(opening)) continue
     taken.add(opening)
-    const { wall, ends } = opening
-    const other = space.openings.find((o) => {
-      if (o.kind === 'window' || taken.has(o) || dot(o.wall.normal, wall.normal) > -0.95) return false
-      const behind = wall.offset - dot(o.ends[0], wall.normal)
-      const over = spanOf(dot(o.ends[0], wall.along), dot(o.ends[1], wall.along))
-      const both = shared(opening, over)
-      const least = Math.min(opening.to - opening.from, over.to - over.from)
-      return behind > -0.03 && behind < settings.wallThickness && both > 0.5 * least
-    })
+    const { other } = opening
     if (other) taken.add(other)
     const front = roomBeside(space, opening, facing(opening, 1), 0.05)
     const back = other
       ? roomBeside(space, other, facing(other, 1), 0.05)
-      : roomBeside(space, { ...opening, ends }, facing(opening, -1), 0.05)
+      : roomBeside(space, opening, facing(opening, -1), 0.05)
     const openings = other ? [opening, other] : [opening]
     out.push({
       id: opening.id,
