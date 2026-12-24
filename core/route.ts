@@ -1,7 +1,7 @@
 import type { PerspectiveCamera } from './camera.ts'
 import { classes, observations, type Scan, type XYZ } from './capture.ts'
 import { surface } from './geometry.ts'
-import { type Anchor, type Document, geometryOf, type Vertex } from './proposal.ts'
+import { type Anchor, type Document, geometryOf, type Vertex, type Weakness } from './proposal.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { type Geometry, locate, onTriangle, readyMesh, within } from './render.ts'
 import { endVariance, limits as sizeLimits, pickEnd, sharedSigma } from './size.ts'
@@ -47,6 +47,7 @@ type Element = {
   reach: number
   label: number
 }
+type PathLine = ReturnType<typeof geometryOf>['paths'][number]['vertices']
 type Support = { normal: XYZ; on: XYZ; height: number }
 type Contact = Support & { parallel: boolean }
 type Collision = { kind: 'passes_through' | 'within_clearance'; element: Element; point: XYZ; gap: number }
@@ -524,6 +525,7 @@ async function look(
       normals,
       points,
       beside,
+      resting: held.length > 0,
       slack: radius + surfaceMetres * (beside ? 2 : 1),
       open: new Uint8Array(points.length),
       hits: 0,
@@ -564,11 +566,11 @@ async function look(
     const sigma = (d: number, at: number) =>
       (sizeLimits.depthSigmaMetres + sizeLimits.depthSigmaPerMetre * d) *
       sizeLimits.confidenceFactor[confidence[at]]
-    const passes = (d: number, at: number) => {
+    const passes = (d: number, at: number, margin: number) => {
       for (const row of [-w, 0, w])
         for (const column of [-1, 0, 1]) {
           const seen = read(at + row + column)
-          if (!seen || seen - d < 3 * sigma(d, at + row + column)) return false
+          if (!seen || seen - d < margin * sigma(d, at + row + column)) return false
         }
       return true
     }
@@ -581,7 +583,7 @@ async function look(
           if (!k) break
           continue
         }
-        const open = passes(seen.d, seen.at)
+        const open = passes(seen.d, seen.at, k && place.resting ? -2 : 3)
         if (open && place.open[k] < 255) place.open[k]++
         if (k) continue
         place.image = true
@@ -692,26 +694,38 @@ function sourceOf(document: Document, vertex: Vertex): { anchor: Anchor | null; 
   return { anchor: vertex, name: 'a place given by hand' }
 }
 
-async function evidenceFor(scan: Scan, document: Document, vertices: Vertex[]) {
+type Doubt = 'assumed' | 'mesh_only' | Weakness
+
+async function evidenceFor(scan: Scan, document: Document, vertices: Vertex[], line: PathLine) {
   return Promise.all(
     vertices.map(async (vertex, i) => {
+      const { weakEvidence } = line[i]
       const { anchor, name } = sourceOf(document, vertex)
       const source = anchor?.status === 'observed' ? anchor.source : undefined
-      if (!source || source.kind === 'mesh')
-        return { name, source: source?.kind ?? null, end: null, off: null }
+      if (!source || source.kind === 'mesh') {
+        const because: Doubt[] = [source ? 'mesh_only' : 'assumed']
+        return { name, source: source?.kind ?? null, end: null, off: null, because }
+      }
       const pick = source.kind === 'pixel' ? source : source.reference[source.end][source.pair - 1]
       const end = await pickEnd(scan, { frame: pick.frame, x: pick.x, y: pick.y }, `Vertex ${i}`)
-      return { name, source: source.kind, end, off: minus((anchor as Anchor).at, end.world) }
+      const because: Doubt[] = weakEvidence
+      return { name, source: source.kind, end, off: minus((anchor as Anchor).at, end.world), because }
     }),
   )
 }
 
-async function measured(scan: Scan, document: Document, vertices: Vertex[], line: XYZ[]) {
-  const evidence = await evidenceFor(scan, document, vertices)
+async function measured(scan: Scan, document: Document, vertices: Vertex[], placed: PathLine) {
+  const evidence = await evidenceFor(scan, document, vertices, placed)
+  const line = placed.map((v) => v.at)
+  const doubts = (among: number[]) =>
+    among.flatMap((vertex) => {
+      const { because } = evidence[vertex]
+      return because.length ? [{ vertex, because }] : []
+    })
   const variance = (i: number, pull: XYZ) => {
-    const { end, off } = evidence[i]
+    const { end, off, because } = evidence[i]
     const strength = size(pull)
-    if (!end || !off) return null
+    if (!end || !off || because.length) return null
     if (!strength) return 0
     const { depth, pick } = endVariance(scan, end, unit(pull))
     return (depth + pick) * strength ** 2 + dot(off, pull) ** 2
@@ -729,19 +743,16 @@ async function measured(scan: Scan, document: Document, vertices: Vertex[], line
   }
   const zero: XYZ = [0, 0, 0]
   return {
-    segments: directions.map((u, i) => {
-      const missing = [i, i + 1].filter((v) => !evidence[v].end)
-      return {
-        plusMinusMetres: covered([variance(i, u), variance(i + 1, u)], [common(i)]),
-        unknownFrom: missing,
-      }
-    }),
+    segments: directions.map((u, i) => ({
+      plusMinusMetres: covered([variance(i, u), variance(i + 1, u)], [common(i)]),
+      unknownFrom: doubts([i, i + 1]),
+    })),
     total: {
       plusMinusMetres: covered(
         line.map((_, i) => variance(i, minus(directions[i - 1] ?? zero, directions[i] ?? zero))),
         directions.map((_, i) => common(i)),
       ),
-      unknownFrom: evidence.flatMap(({ end }, i) => (end ? [] : [i])),
+      unknownFrom: doubts([...evidence.keys()]),
     },
     vertices: evidence.map(({ name, source, end }) => ({
       name,
@@ -928,7 +939,7 @@ export async function checkRoute(
       : null
   const totals: Record<State, number> = { clear: 0, touching: 0, blocked: 0, unknown: 0 }
   const reasons: Partial<Record<Reason, number>> = {}
-  const uncertainty = await measured(scan, document, stored.vertices, line)
+  const uncertainty = await measured(scan, document, stored.vertices, path.vertices)
   const segments = lengths.map((long, segment) => {
     const own = pieces.filter((p) => p.segment === segment)
     const base = own.length ? arc[own[0].a] : 0
@@ -1015,6 +1026,7 @@ export async function checkRoute(
     end: k ? 'finish' : 'start',
     at: v.at,
     status: v.status,
+    weakEvidence: v.weakEvidence,
     connectsTo: v.equipment
       ? { equipment: v.equipment, anchor: v.anchor }
       : v.point
@@ -1032,6 +1044,12 @@ export async function checkRoute(
     hidden: 'something stood in front of it in every view',
     uncertain: 'the depth readings there were too few, too close to a surface or disagreed',
   }
+  const doubtWords: Record<Doubt, string> = {
+    assumed: 'assumed',
+    mesh_only: 'from the mesh, which records no error',
+    edge: 'picked on an edge between two surfaces',
+    low_confidence: 'low depth confidence',
+  }
   const purchase = buying(length, options)
   const attention = [
     ...blocked.map(({ segment, fromMetres, toMetres }) => ({
@@ -1044,9 +1062,17 @@ export async function checkRoute(
       metres: round(metres),
       message: `${round(metres)} m is unknown: ${words[reason as Reason]}. Look at it on site.`,
     })),
-    ...ends.flatMap(({ end, status, connectsTo }) => [
+    ...ends.flatMap(({ end, status, weakEvidence, connectsTo }) => [
       ...(status === 'assumed'
         ? [{ code: 'assumed_end', message: `The ${end} is an assumed place, not one seen in the scan.` }]
+        : []),
+      ...(weakEvidence.length
+        ? [
+            {
+              code: 'weak_end',
+              message: `The ${end} was seen, but not firmly: ${weakEvidence.map((w) => doubtWords[w]).join(' and ')}. Pick it again in a clearer view.`,
+            },
+          ]
         : []),
       ...(connectsTo
         ? []
@@ -1056,7 +1082,7 @@ export async function checkRoute(
       ? [
           {
             code: 'unknown_error',
-            message: `The length is exact for this proposal, but its error in the real room is unknown, because vertices ${uncertainty.total.unknownFrom.join(', ')} have no depth reading.`,
+            message: `The length is exact for this proposal, but its error in the real room is unknown, because these vertices have no firm depth reading: ${uncertainty.total.unknownFrom.map((u) => `${u.vertex} (${u.because.map((b) => doubtWords[b]).join(', ')})`).join(', ')}.`,
           },
         ]
       : []),

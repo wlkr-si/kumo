@@ -11,6 +11,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 - **Get a picture back.** `./kumo view "my office" room.png` [draws the room](docs/view.md#get-a-picture-without-a-window) from above, from inside or from any place you choose, without opening a window.
 - **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
 - **Try a change.** `./kumo proposal` keeps [options for new equipment and cable routes](docs/proposals.md) in the room's own metres, to compare and revise. The scan stays as it was.
+- **Plan a cable run.** `./kumo route` [measures a proposed path](docs/routes.md), works out what to buy and shows what is in the way or was never seen.
 
 Scans stay on your devices. Pictures leave only when you share them or connect an AI app, which receives the ones it asks for.
 
