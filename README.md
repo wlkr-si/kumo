@@ -12,6 +12,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 - **See how rooms connect.** `./kumo home` fits overlapping scans into [one plan of your home](docs/home.md), with a route between rooms and where you need a better view.
 - **Get a picture back.** `./kumo view "my office" room.png` [draws the room](docs/view.md#get-a-picture-without-a-window) from above, from inside or from any place you choose, without opening a window.
 - **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
+- **Move one thing.** `./kumo object` [picks a single desk or chair](docs/objects.md), exports it at real size and reads back where you moved it.
 - **Try a change.** `./kumo proposal` keeps [options for new equipment and cable routes](docs/proposals.md) in the room's own metres, to compare and revise. The scan stays as it was.
 - **See the change in place.** `./kumo overlay` marks one option on [the plan, a 3D view and an original photograph](docs/overlays.md), and shows which parts are behind something.
 

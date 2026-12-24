@@ -745,6 +745,31 @@ dialog p {
   font-family: inherit;
   font-size: 14px;
 }
+aside section#object {
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 3px 0 var(--green);
+}
+#object h2 {
+  font: 600 22px var(--mono);
+  letter-spacing: -0.03em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#object dl {
+  margin: 14px 0;
+  align-items: baseline;
+}
+#object .range {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+}
+#object p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--faint);
+}
 body:not([data-panel]) aside {
   display: none;
 }
@@ -904,6 +929,11 @@ body[data-flat] #home {
   font: 12px var(--mono);
   font-variant-numeric: tabular-nums;
   transition: background-color 140ms ease;
+}
+.object-tag {
+  display: flex;
+  pointer-events: none;
+  white-space: nowrap;
 }
 .tag::before {
   content: "";

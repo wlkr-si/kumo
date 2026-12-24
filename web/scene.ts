@@ -17,6 +17,21 @@ const radians = Math.PI / 180
 const field = 32
 const hiddenFacing = 0.15
 
+const liftedShader = `
+varying float vHeight;
+void main() {
+  vHeight = position.y;
+  vec4 seen = viewMatrix * vec4(position, 1.0);
+  seen.xyz *= 1.0 - 0.012 / max(length(seen.xyz), 0.1);
+  gl_Position = projectionMatrix * seen;
+}`
+const tintShader = `
+uniform float cut;
+varying float vHeight;
+void main() {
+  if (vHeight > cut) discard;
+  gl_FragColor = vec4(0.6, 0.984, 0.83, 0.38);
+}`
 const vertexShader = `
 uniform float scale, cut;
 attribute vec3 tint;
@@ -75,7 +90,9 @@ export class Scene {
   private picked: XYZ[] = []
   private measuring = false
   private down?: Screen
+  private tint?: T.Mesh<T.BufferGeometry, T.ShaderMaterial>
   onMeasure: (points: XYZ[], missed: boolean) => void = () => {}
+  onChoose: (point: XYZ | null) => void = () => {}
   onFrame: () => void = () => {}
   onLost: (lost: boolean) => void = () => {}
 
@@ -117,8 +134,10 @@ export class Scene {
       this.down = e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined
     })
     canvas.addEventListener('pointerup', (e) => {
-      if (this.measuring && this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6)
-        this.pick(e)
+      if (this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6) {
+        if (this.measuring) this.pick(e)
+        else if (e.button === 0) this.onChoose(this.under(e))
+      }
       this.down = undefined
     })
     canvas.addEventListener('keydown', (e) => {
@@ -227,8 +246,31 @@ export class Scene {
     this.world.add(this.object)
     this.invalidate()
   }
+  highlight(corners: Float32Array | null) {
+    this.tint?.removeFromParent()
+    this.tint?.geometry.dispose()
+    this.tint?.material.dispose()
+    this.tint = undefined
+    if (corners) {
+      const g = new T.BufferGeometry()
+      g.setAttribute('position', new T.BufferAttribute(corners, 3))
+      const m = new T.ShaderMaterial({
+        uniforms: { cut: { value: this.clip.constant } },
+        vertexShader: liftedShader,
+        fragmentShader: tintShader,
+        transparent: true,
+        depthWrite: false,
+        side: T.DoubleSide,
+      })
+      this.tint = new T.Mesh(g, m)
+      this.tint.frustumCulled = false
+      this.world.add(this.tint)
+    }
+    this.invalidate()
+  }
   show(count: number, cut: number) {
     this.clip.constant = Number.isFinite(cut) ? cut : 1e6
+    if (this.tint) this.tint.material.uniforms.cut.value = this.clip.constant
     if (this.material) this.material.uniforms.cut.value = this.clip.constant
     if (this.object instanceof T.Points) {
       this.object.geometry.setDrawRange(0, count)
@@ -238,6 +280,7 @@ export class Scene {
   }
   reset() {
     this.drop()
+    this.highlight(null)
     this.picked = []
     this.invalidate()
   }
@@ -405,11 +448,14 @@ export class Scene {
   get measurement() {
     return this.picked
   }
-  private pick(e: PointerEvent) {
+  private under(e: PointerEvent) {
     const rect = this.container.getBoundingClientRect()
     const x = e.clientX - rect.left,
       y = e.clientY - rect.top
-    const hit = this.cloud ? this.nearestPoint(x, y) : this.nearestFace(x, y, rect)
+    return this.cloud ? this.nearestPoint(x, y) : this.nearestFace(x, y, rect)
+  }
+  private pick(e: PointerEvent) {
+    const hit = this.under(e)
     if (hit) this.picked = this.picked.length === 2 ? [hit] : [...this.picked, hit]
     this.onMeasure(this.picked, !hit)
     this.invalidate()
