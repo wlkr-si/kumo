@@ -54,7 +54,7 @@ function isKept(k: Kept) {
     (k.recordedAt === null || text(k.recordedAt)) &&
     Number.isFinite(k.seconds) &&
     Number.isFinite(k.frames) &&
-    (k.source === 'arkit' || k.source === 'synthetic')
+    ['arkit', 'synthetic', 'video'].includes(k.source)
   )
 }
 
@@ -133,11 +133,12 @@ async function change<T>(edit: (settings: Settings) => T): Promise<T> {
   }
 }
 
+const downloads = () => join(homedir(), 'Downloads')
 const override = () => process.env.KUMO_FOLDERS
 const watched = (settings: Settings) =>
   override() !== undefined
     ? (override() as string).split(':').filter(Boolean).map(fullPath)
-    : (settings.folders ?? [join(homedir(), 'Downloads')])
+    : (settings.folders ?? [downloads()])
 
 async function entriesOf(path: string): Promise<Dirent[] | Folder['status']> {
   try {
@@ -147,7 +148,13 @@ async function entriesOf(path: string): Promise<Dirent[] | Folder['status']> {
   }
 }
 
-async function look(folder: string, files: Set<string>, skipped: Map<string, Skipped>, deeper: boolean) {
+async function look(
+  folder: string,
+  files: Set<string>,
+  skipped: Map<string, Skipped>,
+  videos: boolean,
+  deeper: boolean,
+) {
   const found = await entriesOf(folder)
   if (typeof found === 'string') return found
   const skip = (file: string, code: string, message: string) => skipped.set(file, { file, code, message })
@@ -167,9 +174,12 @@ async function look(folder: string, files: Set<string>, skipped: Map<string, Ski
         'Continuous recordings are not rooms yet. Use ./kumo describe with the path.',
       )
     else if (isDirectory) {
-      if (deeper && (await look(path, files, skipped, false)) === 'unreadable')
+      if (
+        deeper &&
+        (await look(path, files, skipped, videos && path !== downloads(), false)) === 'unreadable'
+      )
         skip(path, 'folder_unreadable', 'This folder cannot be read, so any scans in it are not listed.')
-    } else if (/\.kumo$/i.test(entry.name)) files.add(path)
+    } else if ((videos ? /\.(kumo|mp4|mov|m4v)$/i : /\.kumo$/i).test(entry.name)) files.add(path)
   }
   return 'ready' as const
 }
@@ -177,6 +187,7 @@ async function look(folder: string, files: Set<string>, skipped: Map<string, Ski
 async function read(path: string): Promise<Seen | Skipped> {
   const skip = (code: string, message: string) => ({ file: path, code, message })
   const copying = 'If it is still copying, look again when it finishes.'
+  const video = !/\.kumo$/i.test(path)
   let file: FileHandle | undefined
   try {
     const info = await stat(path)
@@ -185,16 +196,19 @@ async function read(path: string): Promise<Seen | Skipped> {
     const source = fileSource(file, info.size)
     if (!info.size) return skip('empty_file', `The file is empty. ${copying}`)
     const head = Buffer.from(await source.bytes(0, Math.min(7, info.size))).toString()
-    if (!'KUMO/1\n'.startsWith(head))
+    if (!video && !'KUMO/1\n'.startsWith(head))
       return skip('not_a_scan', 'The name ends in .kumo but this is not a KUMO/1 scan.')
     if (info.size < 7) return skip('missing_samples', `No complete frames yet. ${copying}`)
-    return await sighting(await openRecording(source), path, info.mtimeMs)
+    return await sighting(await openRecording(source, { video: true }), path, info.mtimeMs)
   } catch (e) {
     if (e instanceof RecordingError)
       return ['missing_info', 'missing_samples'].includes(e.issue.code) ||
         e.issue.code === 'invalid_record_length'
         ? skip(e.issue.code, `No complete frames could be read. ${copying} Otherwise the file is damaged.`)
-        : skip(e.issue.code, `The scan is damaged: ${e.issue.message}`)
+        : skip(
+            e.issue.code,
+            `${video ? 'The video cannot be read' : 'The scan is damaged'}: ${e.issue.message}`,
+          )
     const code = errorCode(e)
     return skip('input_unreadable', `The file cannot be read${code ? ` (${code})` : ''}.`)
   } finally {
@@ -207,7 +221,8 @@ async function survey() {
   const files = new Set<string>()
   const skips = new Map<string, Skipped>()
   const folders: Folder[] = []
-  for (const path of watched(settings)) folders.push({ path, status: await look(path, files, skips, true) })
+  for (const path of watched(settings))
+    folders.push({ path, status: await look(path, files, skips, path !== downloads(), true) })
   const waiting = [...files]
   const seen: Seen[] = []
   await Promise.all(

@@ -723,40 +723,86 @@ export async function answerOverlay(
   return { drawn, omitted }
 }
 
-const replyLimits = { items: 24, characters: 60_000 }
+const briefLimits = { items: 24, told: 5 }
 
-export function forReply(made: OverlayPicture['result'][]) {
-  const counted = ({ items, ...picture }: OverlayPicture['result']) => {
-    const count = (keep: (share: (typeof items)[number]['share']) => boolean) =>
-      items.filter(({ share }) => keep(share)).length
-    return {
-      ...picture,
-      items: {
-        count: items.length,
-        fullyVisible: count((share) => share.visible === 1),
-        partlyVisible: count((share) => share.visible > 0 && share.visible < 1),
-        notVisible: count((share) => !share.visible),
-        outside: count((share) => share.outside === 1),
-      },
-    }
-  }
-  const large = JSON.stringify(made).length > replyLimits.characters
-  const many = made.some(({ items }) => items.length > replyLimits.items)
-  const data = large
-    ? {
-        items: made[0].items.map(({ id, type, label }) => ({ id, type, label })),
-        pictures: made.map(({ items, ...picture }) => ({
-          ...picture,
-          items: items.map(({ id, number, share }) => ({ id, ...(number ? { number } : {}), share })),
-        })),
-        shortened:
-          'Names are listed once and places in the picture are left out, because this proposal is large.',
-      }
-    : { pictures: made }
-  const text = made.map(({ camera: _, ...picture }) =>
-    large || many
-      ? counted(picture as OverlayPicture['result'])
-      : { ...picture, items: picture.items.map(({ image: _, ...item }) => item) },
+type Reported = OverlayPicture['result']['items'][number]
+
+function placed({ label, share, because = [] }: Reported) {
+  const parts = [
+    [share.visible, 'visible'],
+    [share.hidden, 'hidden'],
+    [share.unknown, 'may be hidden'],
+    [share.outside, 'outside the picture'],
+  ].flatMap(([amount, word]) =>
+    amount ? [amount === 1 ? word : `${Math.round(Number(amount) * 100)}% ${word}`] : [],
   )
-  return { data, text }
+  const front = because.filter((reason) => !/^(nothing was|it is above|the scan and)/.test(reason))
+  const why = share.hidden && front.length ? ` (${front.slice(0, 2).join(' and ')} in front)` : ''
+  return `${label.name}: ${parts.join(', ')}${why}.`
+}
+
+function told({ picture, items, chosen, unnamed }: OverlayPicture['result']) {
+  const what = {
+    plan: 'Plan from above, to scale. It looks through everything, so nothing in it counts as hidden.',
+    view: '3D view made from the scan.',
+    photograph: `Original photograph, frame ${(chosen as { frame?: number } | undefined)?.frame}, with marks on a copy.`,
+  }[picture]
+  const partly = items
+    .filter(({ share }) => share.visible < 1)
+    .sort((a, b) => a.share.visible - b.share.visible)
+  const left = partly.length - briefLimits.told
+  return [
+    what,
+    ...partly.slice(0, briefLimits.told).map(placed),
+    ...(left > 0 ? [`${left} more are partly hidden or outside.`] : []),
+    partly.length === items.length
+      ? ''
+      : partly.length
+        ? 'Everything else is visible.'
+        : 'Every item is visible.',
+    ...(unnamed ? [`${unnamed} marks have no name in it.`] : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+export function briefOverlay(made: OverlayPicture['result'][]) {
+  const items = made[0].items
+  const many = items.length > briefLimits.items
+  return {
+    items: many
+      ? { count: items.length, note: 'Too many to list. Their names are in read_proposals.' }
+      : items.map(({ id, label }) => ({ id, say: `${label.name}, ${label.detail}` })),
+    pictures: made.map((picture) => {
+      const { id, kind, picture: shows, camera, sharesWithin, unnamed, notes, reference } = picture
+      const { chosen, frame, time, shownScale } = picture
+      return {
+        kind,
+        shows,
+        brief: {
+          shows,
+          id,
+          say: told(picture),
+          ...(frame === undefined ? {} : { frame, time }),
+          ...(chosen ? { why: (chosen as { why?: string }).why ?? 'You asked for this view.' } : {}),
+          ...(many
+            ? {}
+            : {
+                shares: Object.fromEntries(
+                  picture.items.map(({ id, share }) => [
+                    id,
+                    Object.fromEntries(Object.entries(share).filter(([, amount]) => amount)),
+                  ]),
+                ),
+              }),
+          sharesWithin,
+          unnamed,
+          ...(shows === 'plan' ? {} : { notes }),
+          ...(shownScale ? { shownScale } : {}),
+          ...(shows === 'view' ? {} : { camera }),
+          reference,
+        },
+      }
+    }),
+  }
 }

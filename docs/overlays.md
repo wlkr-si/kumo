@@ -89,7 +89,9 @@ With several pictures asked for, one that cannot be made is listed in `omitted` 
 
 ## From an AI app
 
-[Connected apps](connect.md) call `show_proposal` with a room, a proposal and an alternative. It returns all three pictures, or those named in `pictures`. Three together stay under 210,000 bytes each and one alone under 650,000, because some apps refuse a reply over 1 MB in total. If a crowded picture would be larger, it is made smaller and `shownScale` says by how much. For a large proposal the names are listed once and places in the picture are left out. Ask for one picture to look closely.
+[Connected apps](connect.md) call `show_proposal` with a room, a proposal and an alternative. It returns all three pictures, or those named in `pictures`. Each comes with the `file` that [Kumo keeps for the reply](connect.md#where-the-pictures-go) and a `say` that tells what is visible, hidden or outside in it. The answer is shorter than the command's: it gives the shares and the camera, not the pixels of each item, and above 24 items only counts.
+
+Three pictures together stay under 210,000 bytes each and one alone under 650,000, because some apps refuse a reply over 1 MB in total. If a crowded picture would be larger, it is made smaller and `shownScale` says by how much. Ask for one picture to look closely.
 
 ## For code
 
