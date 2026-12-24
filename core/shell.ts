@@ -12,7 +12,9 @@ export type Wall = {
   cells: Map<number, Vec>
   area: number
   members: Int32Array
+  ends: End[]
 }
+export type End = { at: Vec; toward: [number, number]; kind: 'turn' | 'opening' }
 export type Shell = { floor: number | null; ceiling: number | null; walls: Wall[] }
 
 const cell = 0.1
@@ -108,7 +110,72 @@ function flattest(s: Patches, list: Int32Array, left: Uint8Array) {
   return { out, offset, members }
 }
 
-export function findShell(s: Patches): Shell {
+function endsOf(
+  s: Patches,
+  upright: Int32Array,
+  wall: Omit<Wall, 'ends'>,
+  floor: number | null,
+  look: (at: Vec) => number,
+) {
+  const { out, offset, cells } = wall
+  const along: [number, number] = [-out[1], out[0]]
+  const filled = new Map<number, number>()
+  for (const key of cells.keys()) filled.set(acrossOf(key), (filled.get(acrossOf(key)) ?? 0) + 1)
+  const solid = [...filled]
+    .filter(([, n]) => n >= 3)
+    .map(([c]) => c)
+    .sort((p, q) => p - q)
+  const ends: End[] = []
+  const bottom = floor ?? Math.min(...[...cells.values()].map((p) => p[1]))
+  const pointAt = (across: number, up: number): Vec => [
+    out[0] * offset + along[0] * across,
+    up,
+    out[1] * offset + along[1] * across,
+  ]
+  for (const side of [-1, 1] as const) {
+    const last = (side > 0 ? solid[solid.length - 1] + 1 : solid[0]) * cell
+    const heights = new Set<number>()
+    const where: number[] = []
+    for (const i of upright) {
+      if ((s.normal[3 * i] * along[0] + s.normal[3 * i + 2] * along[1]) * side > -0.85) continue
+      const [x, z] = [s.at[3 * i], s.at[3 * i + 2]]
+      const across = x * along[0] + z * along[1]
+      const before = x * out[0] + z * out[1] - offset
+      if (before < 0.02 || before > 0.5 || Math.abs(across - last) > 0.2) continue
+      heights.add(Math.floor(s.at[3 * i + 1] / cell))
+      where.push(across)
+    }
+    if (heights.size < 5) continue
+    where.sort((p, q) => p - q)
+    ends.push({
+      at: pointAt(where[where.length >> 1], bottom + 1),
+      toward: [along[0] * side, along[1] * side],
+      kind: 'turn',
+    })
+  }
+  const low = new Map<number, number>()
+  for (const key of cells.keys())
+    if (upOf(key) * cell < bottom + 1.85) low.set(acrossOf(key), (low.get(acrossOf(key)) ?? 0) + 1)
+  const open = (across: number) => {
+    let n = 0
+    for (let up = 0.3; up < 1.9; up += cell) if (look(pointAt((across + 0.5) * cell, bottom + up)) < 0) n++
+    return n >= 8
+  }
+  for (const c of solid)
+    for (const side of [-1, 1] as const) {
+      if ((low.get(c) ?? 0) < 5 || (low.get(c - side) ?? 0) < 5) continue
+      if (![1, 2, 3, 4, 5].every((o) => (low.get(c + o * side) ?? 0) < 3)) continue
+      if (![2, 3, 4, 5].every((o) => open(c + o * side))) continue
+      ends.push({
+        at: pointAt((c + 0.5 + side / 2) * cell, bottom + 1),
+        toward: [along[0] * side, along[1] * side],
+        kind: 'opening',
+      })
+    }
+  return ends
+}
+
+export function findShell(s: Patches, look: (at: Vec) => number): Shell {
   const floor = level(s, 1)
   const above = level(s, -1)
   const ceiling = above !== null && (floor === null || above > floor + 1.9) ? above : null
@@ -116,7 +183,7 @@ export function findShell(s: Patches): Shell {
     (i) => Math.abs(s.normal[3 * i + 1]) < 0.3,
   )
   const left = new Uint8Array(s.count).fill(1)
-  const found: Wall[] = []
+  const found: Omit<Wall, 'ends'>[] = []
   for (let round = 0; round < 40; round++) {
     const next = flattest(s, upright, left)
     if (!next?.members.length) break
@@ -142,10 +209,13 @@ export function findShell(s: Patches): Shell {
     if (floor !== null && high < floor + leastTop) continue
     found.push({ out, offset, cells, area, members })
   }
-  return { floor, ceiling, walls: found.filter((w) => !found.some((o) => hides(w, o))) }
+  const walls = found
+    .filter((w) => !found.some((o) => hides(w, o)))
+    .map((w) => ({ ...w, ends: endsOf(s, upright, w, floor, look) }))
+  return { floor, ceiling, walls }
 }
 
-function hides(front: Wall, wall: Wall) {
+function hides(front: Omit<Wall, 'ends'>, wall: Omit<Wall, 'ends'>) {
   if (front.out[0] * wall.out[0] + front.out[1] * wall.out[1] < 0.96 || wall.area < front.area) return false
   let gap = 0
   const columns = new Set([...wall.cells.keys()].map(acrossOf))
@@ -189,7 +259,13 @@ export function fixedIn(s: Patches, { floor, ceiling, walls }: Shell) {
 }
 
 export type Against = { at: Vec; area: number; reason: 'moved_wall' | 'seen_through'; metres: number | null }
-export type Verdict = { matched: number; sides: number; spread: number; against: Against[] }
+export type Verdict = {
+  matched: number
+  sides: number
+  ends: { same: number; apart: number[]; openings: number }
+  spread: number
+  against: Against[]
+}
 
 const farApart = 0.4
 const ghost = 0.13
@@ -309,11 +385,46 @@ export function compareShells(
     const worst = shifts.reduce((a, b) => (Math.abs(b.metres) > Math.abs(a.metres) ? b : a))
     against.push({ at: worst.at, area: worst.area, reason: 'moved_wall', metres: spread })
   }
+  const turnOf = ([x, z]: [number, number]): [number, number] => {
+    const p = place(x, 0, z)
+    const long = Math.hypot(p[0] - ox, p[2] - oz)
+    return [(p[0] - ox) / long, (p[2] - oz) / long]
+  }
+  const ends = { same: 0, apart: [] as number[], openings: 0 }
+  const settled = shifts.filter((s) => Math.abs(s.metres) <= limit)
+  for (const wall of mine.walls) {
+    const out = turnOf(wall.out)
+    const partners = theirs.walls.filter((w) => {
+      const spot = place(...middleOf(wall))
+      return (
+        out[0] * w.out[0] + out[1] * w.out[1] > 0.97 &&
+        Math.abs(spot[0] * w.out[0] + spot[2] * w.out[1] - w.offset) < 0.08
+      )
+    })
+    for (const end of wall.ends) {
+      const at = place(...end.at)
+      const toward = turnOf(end.toward)
+      const known = settled.some(
+        (o) =>
+          o.out[0] * toward[0] + o.out[1] * toward[1] < -0.9 &&
+          Math.abs((at[0] - o.at[0]) * o.out[0] + (at[2] - o.at[2]) * o.out[1]) < 0.15,
+      )
+      const gaps = partners
+        .flatMap((w) => w.ends)
+        .filter((e) => e.kind === end.kind && e.toward[0] * toward[0] + e.toward[1] * toward[1] > 0.97)
+        .map((e) => (at[0] - e.at[0]) * toward[0] + (at[2] - e.at[2]) * toward[1])
+        .sort((p, q) => Math.abs(p) - Math.abs(q))
+      if (!gaps.length) continue
+      if (end.kind === 'opening') ends.openings += Number(Math.abs(gaps[0]) < 0.12)
+      else if (Math.abs(gaps[0]) < 0.06) ends.same += Number(!known)
+      else ends.apart.push(gaps[0])
+    }
+  }
   const sides = shifts
     .filter((s) => Math.abs(s.metres) <= limit)
     .reduce((list: [number, number][], { out }) => {
       if (list.every((o) => o[0] * out[0] + o[1] * out[1] < 0.7)) list.push(out)
       return list
     }, []).length
-  return { matched, sides, spread, against }
+  return { matched, sides, ends, spread, against }
 }
