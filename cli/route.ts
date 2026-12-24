@@ -31,7 +31,7 @@ export async function renderRoute(
     const routes = []
     for (const { document, path } of sides) {
       const { id, name, revision, latestRevision, reference } = document
-      const route = await checkRoute(opened, scan, geometry, { document, path }, options)
+      const route = await checkRoute(opened, scan, geometry, { document, path }, options, sides.length)
       routes.push({
         recordingId: opened.recordingId,
         proposal,

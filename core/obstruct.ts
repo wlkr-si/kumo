@@ -36,7 +36,9 @@ const work = {
   pairs: 2.5e7,
   cells: 1.2e6,
   carving: 8e6,
-  readings: 8e6,
+  readings: 6e7,
+  crowded: 64,
+  thinning: 16,
   carvingFrames: [30, 150],
   sampleFrames: 60,
 }
@@ -353,7 +355,40 @@ function facing(data: Depths, f: Frame, x: number, y: number, d: number) {
   return { normal, loose }
 }
 
-async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: number) {
+function windowOf(f: Frame, places: XYZ[], reach: number) {
+  const { width: w, height: h, pose: m } = f
+  const [fx, fy, cx, cy] = f.intrinsics
+  const [sx, sy] = [w / f.imageWidth, h / f.imageHeight]
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity
+  for (const p of places) {
+    const dx = p[0] - m[12],
+      dy = p[1] - m[13],
+      dz = p[2] - m[14]
+    const d = -(m[8] * dx + m[9] * dy + m[10] * dz)
+    if (d < depthReach.near - reach || d > depthReach.far + reach) continue
+    if (d < 1.5 * reach) return { x0: 0, y0: 0, x1: w - 1, y1: h - 1 }
+    const u = (m[0] * dx + m[1] * dy + m[2] * dz) / d,
+      v = (m[4] * dx + m[5] * dy + m[6] * dz) / d
+    const wide = (reach * (1 + Math.abs(u))) / (d - reach),
+      high = (reach * (1 + Math.abs(v))) / (d - reach)
+    x0 = Math.min(x0, (cx + fx * (u - wide)) * sx)
+    x1 = Math.max(x1, (cx + fx * (u + wide)) * sx)
+    y0 = Math.min(y0, (cy - fy * (v + high)) * sy)
+    y1 = Math.max(y1, (cy - fy * (v - high)) * sy)
+  }
+  const box = {
+    x0: Math.max(0, Math.floor(x0)),
+    y0: Math.max(0, Math.floor(y0)),
+    x1: Math.min(w - 1, Math.ceil(x1)),
+    y1: Math.min(h - 1, Math.ceil(y1)),
+  }
+  return box.x0 <= box.x1 && box.y0 <= box.y1 ? box : null
+}
+
+async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: number, most: number) {
   const low = [0, 1, 2].map((k) => nodes.reduce((n, p) => Math.min(n, p[k]), Infinity) - reach - cell),
     high = [0, 1, 2].map((k) => nodes.reduce((n, p) => Math.max(n, p[k]), -Infinity) + reach + cell)
   let block = 0.05
@@ -361,10 +396,11 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
   while (blocks().reduce((n, v) => n * v, 1) > 2e7) block *= 1.25
   const [bx, by, bz] = blocks()
   const wanted = new Uint8Array(bx * by * bz)
-  let last: XYZ | null = null
+  const places: XYZ[] = []
   for (const [i, p] of nodes.entries()) {
+    const last = places.at(-1)
     if (last && i < nodes.length - 1 && size(minus(p, last)) < 0.04) continue
-    last = p
+    places.push(p)
     const [i0, j0, k0, i1, j1, k1] = [-1, 1].flatMap((side) =>
       p.map((v, k) => Math.floor((v + side * (reach + 0.04) - low[k]) / block)),
     )
@@ -373,7 +409,9 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
         for (let z = Math.max(0, k0); z <= Math.min(bz - 1, k1); z++) wanted[(x * by + y) * bz + z] = 1
   }
   const [, cy, cz] = low.map((v, k) => Math.ceil((high[k] - v) / cell) + 1)
+  const [perBlock, perCell] = [1 / block, 1 / cell]
   const index = new Map<number, number>()
+  const crowds = new Uint32Array(1 << 22)
   type Cell = {
     sum: XYZ
     normal: XYZ
@@ -385,36 +423,54 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
     key: number
   }
   const cells: Cell[] = []
-  let usable = 0
-  const skip = Math.max(1, Math.ceil(scan.frames.reduce((n, f) => n + f.width * f.height, 0) / work.readings))
+  let usable = false,
+    read = 0
+  const windows = scan.frames.map((f) => {
+    const window = windowOf(f, places, reach + 0.04 + 2 * block)
+    if (window) read += (window.x1 - window.x0 + 1) * (window.y1 - window.y0 + 1)
+    return window
+  })
+  if (read > most)
+    throw tooMuch(`This path has more depth readings around it than Kumo checks at once. ${reduce}`)
   for (const [n, f] of scan.frames.entries()) {
+    const window = windows[n]
+    if (!window) continue
     const data = await depthsOf(scan, f)
     const { width: w, height: h } = f
     const [fx, fy, ox, oy] = f.intrinsics
     const m = f.pose
-    for (let y = 0; y < h; y++) {
+    for (let y = window.y0; y <= window.y1; y++) {
       const v = (oy - (y * f.imageHeight) / h) / fy
       const [ax, ay, az] = [m[4] * v - m[8], m[5] * v - m[9], m[6] * v - m[10]]
-      for (let x = (y * 2 + n) % skip; x < w; x += skip) {
+      for (let x = window.x0; x <= window.x1; x++) {
         const at = y * w + x
         const d = trusted(data, at)
+        if (!d) continue
+        usable = true
         if (d < depthReach.near || d > depthReach.far) continue
-        usable++
         const u = ((x * f.imageWidth) / w - ox) / fx
         const px = m[12] + d * (m[0] * u + ax) - low[0],
           py = m[13] + d * (m[1] * u + ay) - low[1],
           pz = m[14] + d * (m[2] * u + az) - low[2]
         if (!(px > 0 && py > 0 && pz > 0)) continue
-        const i = Math.floor(px / block),
-          j = Math.floor(py / block),
-          k = Math.floor(pz / block)
+        const i = (px * perBlock) | 0,
+          j = (py * perBlock) | 0,
+          k = (pz * perBlock) | 0
         if (i >= bx || j >= by || k >= bz || !wanted[(i * by + j) * bz + k]) continue
+        const a = (px * perCell) | 0,
+          b = (py * perCell) | 0,
+          e = (pz * perCell) | 0
+        const crowd =
+          (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(e, 83492791)) & (crowds.length - 1)
+        const crowded = crowds[crowd] >= work.crowded
+        if (crowded && (3 * x + 5 * y + n) % work.thinning) continue
+        const weight = crowded ? work.thinning : 1
+        crowds[crowd]++
         const { normal, loose } = facing(data, f, x, y, d)
         const size = normal.map(Math.abs)
         const axis = size[0] > size[1] && size[0] > size[2] ? 0 : size[1] > size[2] ? 1 : 2
         const side = 2 * axis + (normal[axis] > 0 ? 1 : 0) + (loose ? 6 : 0)
-        const key =
-          ((Math.floor(px / cell) * cy + Math.floor(py / cell)) * cz + Math.floor(pz / cell)) * sides + side
+        const key = ((a * cy + b) * cz + e) * sides + side
         let slot = index.get(key)
         if (slot === undefined) {
           slot = cells.length
@@ -433,16 +489,21 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
           })
         }
         const c = cells[slot]
-        c.sum[0] += px
-        c.sum[1] += py
-        c.sum[2] += pz
-        for (let q = 0; q < 3; q++) c.normal[q] += normal[q]
-        c.count++
+        c.sum[0] += weight * px
+        c.sum[1] += weight * py
+        c.sum[2] += weight * pz
+        for (let q = 0; q < 3; q++) c.normal[q] += weight * normal[q]
+        c.count += weight
         c.level = Math.max(c.level, data.confidence[at])
-        if (c.last !== n) c.frames++
+        if (c.last !== n) c.frames += weight
         c.last = n
       }
     }
+  }
+  for (const f of scan.frames) {
+    if (usable) break
+    const data = await depthsOf(scan, f)
+    usable = data.depth.some((_, at) => trusted(data, at) > 0)
   }
   const counts = Float64Array.from(cells, (c) => c.count).sort()
   const dense = counts[Math.floor(0.99 * counts.length)] ?? 0
@@ -484,10 +545,10 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
         count: c.count,
         thin: count < routeLimits.readings,
         loose: c.loose,
-        frames: Math.min(scan.frames.length, c.frames * skip),
+        frames: Math.min(c.frames, scan.frames.length),
       }
     })
-  return { usable, cells: elements }
+  return { usable, cells: elements, facing: windows.flatMap((w, i) => (w ? [i] : [])) }
 }
 
 function projector(f: Frame) {
@@ -515,28 +576,25 @@ function projector(f: Frame) {
 const fromMiddle = (f: Frame, x: number, y: number) =>
   Math.hypot(x / f.imageWidth - 0.5, y / f.imageHeight - 0.5)
 
-async function look(scan: Scan, spans: Span[], cells: (Element & { frames: number })[]) {
+async function look(scan: Scan, spans: Span[], cells: (Element & { frames: number })[], facing: number[]) {
   const through = new Uint16Array(cells.length)
   const total = scan.frames.length
-  const doubtful = [...cells.keys()].filter((i) => cells[i].frames < shares.real * total)
+  const doubtful = [...cells.keys()].filter((i) => cells[i].frames < shares.real * facing.length)
   const looks = Math.min(
     work.carvingFrames[1],
     Math.max(work.carvingFrames[0], work.carving / Math.max(1, doubtful.length)),
   )
-  const every = Math.max(1, total / looks)
+  const every = Math.max(1, facing.length / looks)
+  const carvers = new Set(facing.filter((_, i) => Math.floor(i / every) !== Math.floor((i - 1) / every)))
   const points = spans.reduce((n, s) => n + s.points.length, 0)
   const watch = Math.max(1, (total * points) / work.samples)
-  let next = 0,
-    carved = 0,
-    turn = 0
+  let turn = 0
   for (const [index, f] of scan.frames.entries()) {
-    const [carve, sample] = [index >= next, index >= turn]
+    const [carve, sample] = [carvers.has(index), index >= turn]
     if (!carve && !sample) continue
     const data = await depthsOf(scan, f)
     const project = projector(f)
     if (carve) {
-      next += every
-      carved++
       for (const i of doubtful) {
         const seen = project(cells[i].centre)
         if (seen && beyond(data, seen.d, seen.at) >= 3) through[i]++
@@ -577,8 +635,8 @@ async function look(scan: Scan, spans: Span[], cells: (Element & { frames: numbe
       }
   }
   return cells.flatMap((cell, i) => {
-    const share = (cell.frames * carved) / Math.max(1, through[i] * total)
-    if (share < shares.stray) return []
+    const share = (cell.frames * carvers.size) / Math.max(1, through[i] * facing.length)
+    if (share < shares.stray && through[i] >= routeLimits.readings) return []
     return share < shares.real ? [{ ...cell, thin: true }] : [cell]
   })
 }
@@ -915,6 +973,7 @@ export async function inspect(
   arc: Float64Array,
   pieces: Piece[],
   { radius, clearance }: { radius: number; clearance: number },
+  routes: number,
 ) {
   const { surfaceMetres, bumpMetres, errorMetres, solidMetres, endMetres, endShare, sampleMetres } =
     routeLimits
@@ -926,7 +985,7 @@ export async function inspect(
   let pairs = 0
   const spend = (n: number) => {
     pairs += n
-    if (pairs > work.pairs)
+    if (pairs > work.pairs / routes)
       throw tooMuch(`This path meets too much scanned surface to check at once. ${reduce}`)
   }
 
@@ -961,9 +1020,15 @@ export async function inspect(
     )
 
   const fine = radius + 2 * surfaceMetres
-  const read = await readingsNear(scan, nodes, Math.max(fine, wide), wide <= 0.05 ? 0.01 : 0.02)
+  const read = await readingsNear(
+    scan,
+    nodes,
+    Math.max(fine, wide),
+    wide <= 0.05 ? 0.01 : 0.02,
+    work.readings / routes,
+  )
   if (!ready && !read.usable) throw nothingScanned()
-  const cells = await look(scan, spans, read.cells)
+  const cells = await look(scan, spans, read.cells, read.facing)
 
   const near: Element[][] = pieces.map(() => [])
   const lines = pieces.map((p): [XYZ, XYZ] => [nodes[p.a], nodes[p.b]])
@@ -1137,7 +1202,7 @@ export async function inspect(
     else piece.reason = !s.image ? 'outside_view' : !s.depth ? 'no_depth' : !s.shown ? 'hidden' : 'uncertain'
   }
   join(pieces, arc)
-  return { spans, depth: read.usable > 0 }
+  return { spans, depth: read.usable }
 }
 
 function join(pieces: Piece[], arc: Float64Array) {

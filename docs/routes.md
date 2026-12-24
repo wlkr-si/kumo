@@ -48,7 +48,7 @@ Every segment is cut into `stretches`, in metres from its start:
 
 Space inside a wall, behind furniture or outside the scan is `unknown`, never `clear`.
 
-**Going through a surface.** A path whose centre line goes from one side of a surface to the other is `blocked`, at any angle and however thin the thing is. The mesh and the depth readings are checked separately and either one is enough. Three readings that agree make a surface. Fewer make the stretch `unknown`. Stray readings that ten times as many others contradict are left out.
+**Going through a surface.** A path whose centre line goes from one side of a surface to the other is `blocked`, at any angle and however thin the thing is. The mesh and the depth readings are checked separately and either one is enough. Three readings that agree make a surface. Fewer make the stretch `unknown`. So does a leg of 1 or 2 cm that is missing from the mesh and only a few pixels wide in the depth, quite often. Stray readings that ten times as many others contradict are left out.
 
 **Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. Bumps up to 0.02 m above that surface are then part of it, or 0.03 m where only a few readings show them, and so is the surface itself when you ask for clearance.
 
@@ -62,7 +62,7 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 
 **`no_obstruction_found` does not mean the run can be installed.** Only scanned surfaces and recorded depth were checked. Glass, mirrors, shiny things and anything thinner than the gap between depth readings, about 0.01 m at 2 m, can be missing from a scan. Proposed equipment is not checked against the path, and neither are bend radius, building rules or what is inside a wall.
 
-`--compare` returns `from`, `to` and a `comparison` with the length, purchase, blocked and unknown amounts side by side and the change in each. Move the path with `./kumo proposal move`, then compare the two revisions.
+`--compare` returns `from`, `to` and a `comparison` with the length, purchase, blocked and unknown amounts side by side and the change in each. The two routes share the work one is allowed, so a very long pair may be refused where each alone is not. Move the path with `./kumo proposal move`, then compare the two revisions.
 
 ## Refusals
 

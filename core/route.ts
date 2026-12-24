@@ -227,6 +227,7 @@ export async function checkRoute(
   geometry: RouteGeometry,
   { document, path: id }: RouteWanted,
   given: RouteOptions = {},
+  routes = 1,
 ) {
   const options = readOptions(given)
   const { radius, clearance } = options
@@ -292,7 +293,7 @@ export async function checkRoute(
   for (let i = 1; i < nodes.length; i++) arc[i] = arc[i - 1] + size(minus(nodes[i], nodes[i - 1]))
 
   const { ready } = geometry
-  const { spans, depth } = await inspect(scan, geometry, nodes, arc, pieces, options)
+  const { spans, depth } = await inspect(scan, geometry, nodes, arc, pieces, options, routes)
 
   const seenIn = (sight: Sight | undefined) => {
     if (!sight) return null
