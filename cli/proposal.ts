@@ -27,6 +27,8 @@ import {
   stale,
   storedAlternative,
   storedHeader,
+  unreadRecords,
+  unreadWarning,
 } from '../core/proposal.ts'
 import { type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import { fold } from '../core/rooms.ts'
@@ -146,7 +148,17 @@ async function load() {
 async function find(query: string, recording: Recording, deleted = false) {
   const { proposals, damaged } = await load()
   refuseDamaged(proposals, damaged, query, recording, where)
-  return findProposal(proposals, query, recording, deleted)
+  try {
+    return findProposal(proposals, query, recording, deleted)
+  } catch (e) {
+    const unread = unreadRecords(damaged, query, recording)
+    if (!(e instanceof Refusal) || !['proposal_not_found', 'wrong_recording'].includes(e.issue.code)) throw e
+    if (!unread.length) throw e
+    throw new Refusal(e.issue.code, `${e.issue.message} ${unreadWarning(query, unread)}`, 'request', {
+      ...e.details,
+      damaged: unread,
+    })
+  }
 }
 
 async function reread(id: string, recording: Recording, deleted = false) {
@@ -156,6 +168,7 @@ async function reread(id: string, recording: Recording, deleted = false) {
 }
 
 async function madeSince(name: string, recording: Recording) {
+  const made: Proposal[] = []
   for (const id of await proposalFolders()) {
     const header = await readJson<Header>(join(store(), id, 'proposal.json')).catch(() => null)
     if (
@@ -163,9 +176,9 @@ async function madeSince(name: string, recording: Recording) {
       fold(header.name) === fold(name) &&
       header.recording?.recordingId === recording.recordingId
     )
-      return reread(id, recording)
+      made.push(await reread(id, recording, true))
   }
-  return null
+  return made.length ? findProposal(made, name, recording) : null
 }
 
 type Save = (proposal: string, name: string, value: unknown) => Promise<void>
@@ -291,6 +304,7 @@ export async function createProposal(input: string, query: string, alternatives:
     const here = byId ? proposals : proposals.filter((p) => p.recording.recordingId === recording.recordingId)
     const known = here.some((p) => (byId ? p.id === name : fold(p.name) === fold(name)))
     if (!known) refuseDamaged(proposals, damaged, name, recording, where)
+    const unread = byId ? [] : unreadRecords(damaged, name, recording)
     const before = known || byId ? findProposal(here, name, recording) : null
     const planned: { name: string; document: Document; copied?: { id: string; revision: number } }[] = []
     for (const { name, from, lists } of wanted) {
@@ -374,6 +388,7 @@ export async function createProposal(input: string, query: string, alternatives:
           hidden: a.hidden,
           ...(unsaved(added.has(a)) ? {} : { reference: referenceTo(proposal, a, latest(a).revision) }),
         })),
+        ...(unread.length ? { warning: unreadWarning(proposal.name, unread), damaged: unread } : {}),
       }
     })
   })

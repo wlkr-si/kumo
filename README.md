@@ -8,6 +8,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 
 - **See your room.** Scan it with a LiDAR iPhone and AirDrop the scan to your Mac. `./kumo open "my office"` shows it [in 3D](docs/view.md), in full colour, with the ceiling out of the way.
 - **Ask an AI about it.** [Connect Claude, ChatGPT, Codex, Gemini or Cursor](docs/connect.md) in one step, then ask how wide the desk is, whether something fits or where you last saw your keys.
+- **Draw it from above.** `./kumo plan "my office" office.png` makes [a plan to scale](docs/plan.md) with sizes, and marks what the scan did not see.
 - **Get a picture back.** `./kumo view "my office" room.png` [draws the room](docs/view.md#get-a-picture-without-a-window) from above, from inside or from any place you choose, without opening a window.
 - **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
 - **Try a change.** `./kumo proposal` keeps [options for new equipment and cable routes](docs/proposals.md) in the room's own metres, to compare and revise. The scan stays as it was.
