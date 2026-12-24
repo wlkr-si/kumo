@@ -85,3 +85,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Human step-in:** none.
 - **Wrong:** a damaged file was reported as missing, and one bad header broke every proposal. A rule I accepted, blocking new proposals while a damaged one was unreadable, was too strict and left an AI app with no way out.
 - **Fix:** stored files are checked strictly when read, and one bad file is listed by itself. Refusals now have to say what an agent without a shell can do next.
+
+## #60 one prompt, a plan and two views (closed 2026-12-23, #78)
+
+- **Human step-in:** none.
+- **Faster:** it was built on the plan's branch before that merged, so the demonstration was ready the moment it did. One script, `ask-kumo`, runs a fresh agent and saves its calls, pictures and reply, so the proof on main took a minute.
+- **Wrong:** the first agent gave good numbers and no pictures, because pictures in a tool result do not reach the person. Points for finding a thing in each picture mixed heights above the floor with coordinates. That worked only where the floor is at zero, which is true of the office and of no phone scan.
+- **Fix:** Kumo keeps each picture as a file the reply can link. Checks of geometry now include a scene with its floor off zero, and the private scans.
+- **Keep:** read a fresh agent's whole transcript. Tool text was the fault more often than the agent.

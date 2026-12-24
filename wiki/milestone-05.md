@@ -1,6 +1,6 @@
 # Milestone 05 · Draw my room
 
-As of 2026-12-23. Plan and contract for [milestone 05](https://github.com/wlkr-si/kumo/milestone/8): #58, #59, #60. #12 from milestone 07 has no open blocker and runs beside them.
+Closed 2026-12-23. Plan, contract and outcome for [milestone 05](https://github.com/wlkr-si/kumo/milestone/8): #58, #59, #60. #12 from milestone 07 has no open blocker and runs beside them.
 
 | Piece | Issue | Status |
 | --- | --- | --- |
@@ -8,7 +8,7 @@ As of 2026-12-23. Plan and contract for [milestone 05](https://github.com/wlkr-s
 | Scaled overhead plan | #58 | merged 2026-12-23 in #77 |
 | Rendered views without a window | #59 | merged 2026-12-23 in #74 |
 | Places, clocks and transforms | #12 | merged 2026-12-23 in #75 |
-| One prompt, a plan and two views | #60 | waits for #58 and #59 |
+| One prompt, a plan and two views | #60 | merged 2026-12-23 in #78 |
 
 ## Contract
 
@@ -38,3 +38,24 @@ As of 2026-12-23. Plan and contract for [milestone 05](https://github.com/wlkr-s
 - 2026-12-23 · Renders come from a software renderer in the core rather than a browser or Blender, so an agent gets a picture on any machine with Node and no window can open. Its depth buffer also answers what hides a point, which #63 needs.
 - 2026-12-23 · #11 waits for #58 although it has no open blocker, because both need single objects separated from the class mesh and one of them should own that code.
 - 2026-12-23 · Synthetic proof pictures live on the `proof` branch and are linked from issues, so main carries no generated images.
+
+## Superseded parts of the contract
+
+- 2026-12-23 · "Writes nothing" no longer holds for the server. It writes proposals (#61) and keeps the pictures it returns for 30 days (#60). It still changes no recording, room name or place.
+- 2026-12-23 · `tools/Fixture.swift` changed once, to add the later scenes (#73). The office kept its values.
+
+## Outcome on main at wlkr-si/kumo@a7cf9fe
+
+| | Sonnet 5.6 | Opus 5.6 | True |
+| --- | --- | --- | --- |
+| Desk width | 2.00 m (1.95 to 2.05) | 2.00 m (1.95 to 2.05) | 2.00 m |
+| Seen walls | at least 4.65 and 3.47 m | the same | 4.75 and 3.55 m where the scan stops |
+| Time and tool calls | 21.6 s, 5 | 21.0 s, 5 | |
+
+Prompt, pictures and the refused video are on [#60](https://github.com/wlkr-si/kumo/issues/60#issuecomment-8017700583).
+
+## What this does not show
+
+- Accuracy on a phone scan against a tape. Two private scans were drawn and looked right.
+- AI apps other than Claude Code, or how each shows a local picture.
+- A room with a mirror over a whole wall, which is drawn twice as long.

@@ -66,3 +66,4 @@
 - 2026-12-23 · Finding: phones label only the clear part of a table top. A plan that trusted labels made two real tables 0.25 m too shallow and called both sides seen. Joined level surfaces decide now, whatever their labels.
 - 2026-12-23 · Decided AI apps see videos only from a folder the owner adds with `--videos`, and never from Downloads (#60). Folders added earlier for scans show none.
 - 2026-12-23 · Decided pictures given to AI apps are kept for 30 days in Kumo's own cache folder, because a reply is text and can only link a file (#60). This adds a second thing the server writes, after proposals.
+- 2026-12-23 · Merged one prompt, a plan and two views (#60) as #78 (wlkr-si/kumo@a7cf9fe). Fresh Sonnet 5.6 and Opus 5.6 agents passed on main. Closed #60 and milestone 05. #65 (second half) and #67 can start.
