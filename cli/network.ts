@@ -53,6 +53,13 @@ async function checkCables(cables: Cable[], pathOf: (recordingId: string) => str
   return checks
 }
 
+function captionOf({ metres }: Cable, check?: Checked) {
+  if (metres === null) return ''
+  if (!check || check.result === 'not_checked') return 'not checked for things in the way'
+  const [blocked, unknown] = [Number(check.blockedMetres), Number(check.unknownMetres)]
+  return [...(blocked ? [`${blocked.toFixed(2)} m blocked`] : []), ...(unknown ? [`${unknown.toFixed(2)} m unknown`] : [])].join(' and ')
+}
+
 export function briefNetwork({ jpeg: _, path: __, proposals: ___, model, layouts, ranking, cost: ____, ...answer }: Awaited<ReturnType<typeof renderNetwork>>) {
   const { result, best, reason, wins, leadDb, decidedBy, generalFormula } = ranking as Partial<Extract<typeof ranking, { wins: unknown }>>
   return {
@@ -84,7 +91,7 @@ export async function renderNetwork({ place, rooms, network, proposal }: Network
     pathOf,
   )
   const title = `${loaded.place ? `${loaded.place.name}: ` : ""}estimated Wi-Fi coverage`
-  const drawing = drawNetworks(networks, title[0].toUpperCase() + title.slice(1))
+  const drawing = drawNetworks(networks, title[0].toUpperCase() + title.slice(1), (cable) => captionOf(cable, checks.get(cable)))
   let jpeg: string | undefined
   if (out === undefined || (out && extname(out).toLowerCase() === '.png')) jpeg = (await drawMarks(drawing, out || undefined)).jpeg
   else if (out)
@@ -136,6 +143,7 @@ function summary(answer: Omit<Awaited<ReturnType<typeof renderNetwork>>, 'jpeg'>
     for (const r of layout.routers)
       lines.push(`  ${r.name} at ${r.at.join(", ")}, ${r.height.toFixed(2)} m up${"on" in r ? `, on ${r.on}` : ""}${"heightAssumed" in r ? " (height assumed)" : ""}`, ...('link' in r && r.link ? [`    ${r.link.say}`] : []))
     for (const t of layout.targets) lines.push(`  ${t.say}`)
+    if (layout.atEntry) lines.push(`  ${layout.atEntry}`)
     for (const c of layout.cables) {
       lines.push(`  ${c.say}`)
       if (c.check) lines.push(`    ${c.check.say}`)
@@ -144,7 +152,7 @@ function summary(answer: Omit<Awaited<ReturnType<typeof renderNetwork>>, 'jpeg'>
   }
   if ('points' in answer.readings) {
     lines.push('', 'Readings')
-    for (const p of answer.readings.points) lines.push(`  ${p.given.time}  ${p.given.device}  ${p.given.band} GHz${p.given.synthetic ? "  synthetic" : ""}  ${p.say}`)
+    for (const p of answer.readings.points) lines.push(`  ${p.given.time}  ${p.given.device}  ${p.given.band} GHz  ${p.say}`)
   } else lines.push('', answer.readings.say)
   lines.push('', 'Not known')
   for (const m of answer.missing) lines.push(`  ${m.message}`)

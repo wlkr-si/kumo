@@ -30,7 +30,7 @@ import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
 import { briefRoute } from '../core/route.ts'
-import { wallMaterials } from '../core/network.ts'
+import { floorMaterials, wallMaterials } from '../core/network.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
@@ -696,7 +696,7 @@ function createServer() {
     'plan_network',
     {
       description:
-        'Compare 2 to 4 layouts of routers in a home by estimated coverage, cable length and what is in the way of the cable, with one map each. Everything about coverage is estimated from distance and walls, never measured: use that word. Kumo tries each wall as plasterboard, brick and concrete and each door open and shut. ranking.result is ranked only when one layout wins whatever those are, otherwise cannot_rank with the reason, what decides it and how to settle it. Say the say lines. Every layout gets the same targets, equipment and entry, or it is refused. The first router is wired to the entry, the others to the first by cable or wireless. A router on a thing stands on top of it; at a bare point give its height above the floor. Give walls only when a person said or a photograph shows what one is made of. readings are what a phone measured: pass them as given, with the place of the router that was heard. Report each difference, never blend the two. proposal saves the places and cables of each layout for show_proposal, listed in saved. Rooms are numbered by the recordings given, so pass the same rooms as to draw_home. If it refuses with still_comparing, call it again the same way.',
+        'Compare 2 to 4 layouts of routers in a home by estimated coverage, cable length and what is in the way of the cable, with one map each. Everything about coverage is estimated from distance and walls, never measured: use that word. Kumo tries each wall as plasterboard, brick and concrete each door open and shut, and moves each recording within the error of its join. ranking.result is ranked only when one layout wins whatever those are and nothing it rests on is unknown or contradicted, otherwise cannot_rank with the reason, what decides it and how to settle it. Say the say lines. Every layout gets the same targets, equipment and entry, or it is refused. The router without a backhaul is wired to the entry, the others to it by cable or wireless. If several have none, Kumo picks the one that needs least cable. A router on a thing stands on top of it; at a bare point give its height above the floor. Give walls only when a person said or a photograph shows what one is made of. readings are what a phone measured: pass them as given, with the place of the router that was heard. Report each difference, never blend the two. Made-up readings and other bands never confirm anything. proposal saves the places and cables of each layout for show_proposal, listed in saved. Rooms are numbered by the recordings given, so pass the same rooms as to draw_home. If it refuses with still_comparing, call it again the same way.',
       annotations: writes,
       inputSchema: z.strictObject({
         place: z.string().optional().describe('Place name or ID from list_places.'),
@@ -729,7 +729,12 @@ function createServer() {
             }),
           )
           .optional(),
+        floors: z
+          .strictObject({ is: z.array(z.enum(floorMaterials)), because: z.string() })
+          .optional()
+          .describe('What the floors between storeys are, only when a person said.'),
         enoughDbm: z.number().optional(),
+        receiverHeight: z.number().optional().describe('Height of the phone above the floor in metres, 1 unless given.'),
         proposal: z.string().optional().describe('Name to save the layouts under, for show_proposal.'),
       }),
     },

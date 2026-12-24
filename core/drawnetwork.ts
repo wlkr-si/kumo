@@ -4,7 +4,7 @@ import { type Drawing, lineSlab, type Mark, type Point, type Slab, slabCorners, 
 import { proposedInk } from './drawoverlay.ts'
 import { hatch, ink } from './drawplan.ts'
 import { type HomeWall, type Storey, wallPieces } from './home.ts'
-import type { CoverageMap, Networks } from './network.ts'
+import type { Cable, CoverageMap, Networks } from './network.ts'
 import { cellState, centreOf, type Flat, type Grid, outlines, planCell } from './plan.ts'
 
 const page = { width: 1200, side: 40, gap: 40, top: 150, line: 24, text: 18, mostScale: 150, tall: 640, wall: 6 }
@@ -175,7 +175,7 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
   for (const reading of drawn.readings) {
     if (reading.at.storey !== storey) continue
     const spot = at(reading.at.at)
-    marks.push({ kind: 'area', id: 'reading', rings: [diamond(spot, 10)], fill: ink.paper, stroke: ink.text, width: 3 })
+    marks.push({ kind: 'area', id: 'reading', rings: [diamond(spot, 10)], ...(reading.synthetic ? madeUp : measured) })
     taken.push({ x: spot[0], y: spot[1], width: 22, height: 22, angle: 0 })
     const text = drawn.readings.length > 12 ? String(reading.dbm) : `${reading.dbm} (est. ${reading.estimated})`
     wanted.push(() => settle(around(spot, text, 15, 15), solids))
@@ -223,6 +223,9 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
   }
   return marks
 }
+
+const measured = { fill: ink.paper, stroke: ink.text, width: 3 }
+const madeUp = { fill: ink.unseen, stroke: ink.text, width: 1.5 }
 
 function key(y: number, networks: Networks): Mark[] {
   const marks: Mark[] = []
@@ -272,14 +275,24 @@ function key(y: number, networks: Networks): Mark[] {
     word('Measure here to learn what the wall is')
   }
   if (readings.length) {
-    marks.push({ kind: 'area', rings: [diamond([x + 10, y], 9)], fill: ink.paper, stroke: ink.text, width: 3 })
-    x += 28
-    word(readings.every((r) => r.synthetic) ? 'Synthetic reading, not part of the estimate' : 'Measured reading, not part of the estimate')
+    const kinds = [
+      ...(readings.some((r) => !r.synthetic) ? [{ look: measured, text: 'Measured reading' }] : []),
+      ...(readings.some((r) => r.synthetic) ? [{ look: madeUp, text: 'Made-up reading' }] : []),
+    ]
+    for (const [n, { look, text }] of kinds.entries()) {
+      if (x + 28 + textWidth(`${text}, not part of the estimate`, 16) > page.width - page.side) {
+        x = page.side
+        y += 28
+      }
+      marks.push({ kind: 'area', rings: [diamond([x + 10, y], 9)], ...look })
+      x += 28
+      word(n === kinds.length - 1 ? `${text}, not part of the estimate` : text)
+    }
   }
   return marks
 }
 
-export function drawNetworks(networks: Networks, title: string): Drawing {
+export function drawNetworks(networks: Networks, title: string, noteOn: (cable: Cable) => string = () => ''): Drawing {
   const { result, maps, drawn } = networks
   const storeys = drawn.storeys.filter((s) => maps.some((m) => m.storey === s && m.cells.length))
   const across = Math.min(2, drawn.layouts.length)
@@ -336,7 +349,12 @@ export function drawNetworks(networks: Networks, title: string): Drawing {
       const own = result.layouts[row + i]
       const parts = [
         ...own.targets.map((t) => `${t.target}: estimated ${t.estimatedDbm} dBm, likely ${t.low} to ${t.high}`),
-        ...own.cables.map((c) => (c.metres === null ? `${c.from} to ${c.to}: no cable length` : `Cable ${c.from} to ${c.to}: ${c.metres.toFixed(1)} m${c.buyMetres ? `, buy ${c.buyMetres} m` : ""}`)),
+        ...own.cables.map((c, n) => {
+          if (c.metres === null) return `${c.from} to ${c.to}: no route seen${c.drilled ? `, ${c.drilled.metres.toFixed(1)} m straight through` : ''}`
+          const note = noteOn(drawn.layouts[row + i].cables[n])
+          return `Cable ${c.from} to ${c.to}: ${c.metres.toFixed(1)} m${c.buyMetres ? `, buy ${c.buyMetres} m` : ''}${note ? `, ${note}` : ''}`
+        }),
+        ...(own.atEntry ? [own.atEntry] : []),
         ...own.routers.flatMap((r) => ('link' in r && r.link ? [`Wireless link to ${r.name}: estimated ${r.link.dbm} dBm`] : [])),
       ]
       return parts.flatMap((p) => wrapped(p, page.text, wide))
