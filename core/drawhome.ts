@@ -96,6 +96,8 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number) {
   const doubts = home.joins.flatMap((j) =>
     j.found && storey.parts.some((p) => p.recordingId === j.recordingId) ? [j.found.uncertainty.metresAtPivot] : [],
   )
+  if (names.length > 1 && storey.walls.some((w) => w.missing.length || w.shifted.length))
+    return `${shown}${level}  ·  joined, but the walls disagree`
   const joined = doubts.length ? `  ·  joined within ${Math.max(0.01, ...doubts).toFixed(2)} m` : '  ·  joined'
   return `${shown}${level}${names.length > 1 ? joined : ''}`
 }

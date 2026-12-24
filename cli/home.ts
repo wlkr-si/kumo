@@ -329,7 +329,14 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
   const lines: string[] = home.path ? [home.path, ''] : []
   for (const join of home.joins)
     lines.push(
-      `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}. ${join.say ?? join.refused?.message ?? join.evidence ?? ''}${join.warning ? ` ${join.warning}` : ''}`.trim(),
+      [
+        `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}.`,
+        (join.say ?? join.refused?.message ?? join.evidence ?? '').replace(/([^.])$/, '$1.'),
+        join.stale?.message ?? '',
+        join.warning ?? '',
+      ]
+        .filter(Boolean)
+        .join(' '),
     )
   for (const { group, storeys } of home.groups)
     for (const [n, { rooms, openings, disagreements }] of storeys.entries()) {

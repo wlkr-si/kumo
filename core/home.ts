@@ -1309,21 +1309,35 @@ export function wallRoom(space: Space, wall: HomeWall) {
 const apartBy = (a: PlanMeasurement, b: PlanMeasurement) =>
   (b.high !== null && a.low > b.high) || (a.high !== null && b.low > a.high)
 
+function movedCorners(walls: HomeWall[]): Disagreement[] {
+  const pairs = new Map<string, { wall: HomeWall; metres: number; at: Flat; by: string; of: string }[]>()
+  for (const wall of walls)
+    for (const { part, metres, at } of wall.shifted) {
+      const [by, of] = [part.name, wall.readings[0].part.name]
+      const key = [by, of].sort().join(' and ')
+      pairs.set(key, [...(pairs.get(key) ?? []), { wall, metres, at, by, of }])
+    }
+  return [...pairs].map(([pair, list]) => {
+    const [worst] = list.sort((a, b) => b.metres - a.metres)
+    const spots = list.filter(({ at }, n) => list.findIndex((o) => gap(o.at, at) < 0.3) === n)
+    return {
+      about: [...new Set(list.map(({ wall }) => wall.id))],
+      at: worst.at,
+      message: `${pair} put ${spots.length === 1 ? 'a corner' : `${spots.length} corners`} up to ${worst.metres.toFixed(2)} m apart. Corners do not move, so the join between them may be off by that much.`,
+    }
+  })
+}
+
 function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[]): Disagreement[] {
-  const out: Disagreement[] = []
+  const out: Disagreement[] = walls.flatMap((wall) =>
+    wall.missing.map(({ part, metres, at }) => ({
+      about: [wall.id],
+      at,
+      message: `${wall.readings[0].part.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
+    })),
+  )
+  out.push(...movedCorners(walls))
   for (const [n, wall] of walls.entries()) {
-    for (const { part, metres, at } of wall.missing)
-      out.push({
-        about: [wall.id],
-        at,
-        message: `${wall.readings[0].part.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
-      })
-    for (const { part, metres, at } of wall.shifted)
-      out.push({
-        about: [wall.id],
-        at,
-        message: `${part.name} puts this corner ${metres.toFixed(2)} m from where ${wall.readings[0].part.name} puts it. Corners do not move, so the join between them may be off by that much. The second is drawn.`,
-      })
     for (const other of walls.slice(n + 1)) {
       if (dot(wall.normal, other.normal) < 0.97) continue
       if (wall.readings.some((r) => other.readings.some((o) => o.part === r.part))) continue
@@ -1611,7 +1625,7 @@ function walkable(space: Storey): Walk {
         }
     edge = next
   }
-  return { space, open, far: clearanceOf(space, (k) => open[k] === 2) }
+  return { space, open, far: clearanceOf(space, (k) => open[k] > 0) }
 }
 
 function findPath({ space, open, far }: Walk, starts: number[], goals: number[]) {
@@ -2034,7 +2048,7 @@ export function describeHome(home: Home) {
           : {}),
         ...(found && (found.disagreeing.length || found.moved.length) ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
         ...(evidence ? { evidence } : {}),
-        ...doubtsOf(home, name),
+        ...(groups.some((g) => g.storeys[0]?.parts[0]?.name === name) ? {} : doubtsOf(home, name)),
         ...(stale ? { stale: { ...stale, message: `Its saved join rests on ${stale.against}, which was corrected, so it was not used.` } } : {}),
         ...(apart ? { refused: { ...apart, ...(apart.look ? { look: lookedAt(home, apart) } : {}) } } : {}),
       }
