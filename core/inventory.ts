@@ -5,6 +5,7 @@ import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
 import {
   type Bead,
+  isCord,
   beads,
   chromaGap,
   type Colour,
@@ -335,7 +336,9 @@ export function yawOf(cloud: Cloud, ids: number[], preferred: number) {
 }
 
 function sortBeads(all: Bead[]) {
-  const cables = strandsIn(all, settings.strandLong, settings.strandThick).flatMap(({ ids }) => ids)
+  const cables = strandsIn(all, settings.strandLong, (strand, some, members) =>
+    isCord(some, members, strand, settings.strandThick),
+  ).flatMap(({ ids }) => ids)
   const taken = new Set(cables)
   const others = strung(all).groups.filter((members) => members.length >= settings.leastPoints)
   return { cables, others: others.flat().filter((i) => all[i].frames > 1 && !taken.has(i)) }

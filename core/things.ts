@@ -318,6 +318,7 @@ export function roomOf(inventory: Inventory): Room {
   return {
     whose,
     name: (k) => (k >= 0 ? things[k].id : k === -1 ? null : 'the floor or a wall'),
+    furniture: (k) => k >= 0 && ['table', 'seat'].includes(things[k].kind),
     touches: (k, q) => {
       for (const i of all().around(q))
         if (owned[i] === k && apart(at(p, i), q) < settings.touches) return true

@@ -32,6 +32,10 @@ const settings = {
   seedReach: 0.03,
   shortest: 0.1,
   mostThick: 0.2,
+  crossing: 0.6,
+  longCrossing: 1,
+  mostCrossing: 0.45,
+  armLong: 0.25,
   mostEdge: 0.4,
   searchFrames: 200,
   atThing: 0.05,
@@ -377,11 +381,12 @@ export type Strand = {
   line: XYZ[]
   metres: number
   thick: number
+  off: number[]
   branches: { at: XYZ; metres: number }[]
 }
 
-export function strandOf(all: Bead[], edges: Edge[][], members: number[]): Strand {
-  const start = reach(edges, members[0]).end
+export function strandOf(all: Bead[], edges: Edge[][], members: number[], from?: number): Strand {
+  const start = from ?? reach(edges, members[0]).end
   const { far, back, end } = reach(edges, start)
   const route = [end]
   while (route[route.length - 1] !== start) route.push(back.get(route[route.length - 1]) as number)
@@ -407,6 +412,7 @@ export function strandOf(all: Bead[], edges: Edge[][], members: number[]): Stran
   const off = new Set(members.filter((_, n) => beside[n] > settings.beside))
   const branches: Strand['branches'] = []
   const outside = off.size / members.length
+  const beyond = [...off]
   for (const first of off) {
     off.delete(first)
     const queue = [first]
@@ -419,7 +425,7 @@ export function strandOf(all: Bead[], edges: Edge[][], members: number[]): Stran
     nearest = queue[away.indexOf(Math.min(...away))]
     if (metres > settings.branch) branches.push({ at: all[nearest].at, metres })
   }
-  return { members, line, metres: lengthOf(line), thick: outside, branches }
+  return { members, line, metres: lengthOf(line), thick: outside, off: beyond, branches }
 }
 
 export type Room = {
@@ -427,6 +433,7 @@ export type Room = {
   name: (k: number) => string | null
   wider: (line: XYZ[], colour: Colour) => number
   touches: (k: number, q: XYZ) => boolean
+  furniture: (k: number) => boolean
   near: (q: XYZ) => number
   nearest: (k: number, q: XYZ) => XYZ | null
 }
@@ -617,7 +624,8 @@ export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour)
   const [contact, hidden, open, edge] = [of('contact'), of('hidden'), of('open'), of('edge')]
   const views = { contact: contact.length, hidden: hidden.length, open: open.length, edge: edge.length }
   const before = spaced(line, 0.02).filter((q) => gap(q, end) > settings.clearOfEnd)
-  const rests = (k: number) => before.filter((q) => room.touches(k, q)).length >= settings.restsOn
+  const rests = (k: number) =>
+    room.furniture(k) || before.filter((q) => room.touches(k, q)).length >= settings.restsOn
   const resting = new Set([...new Set(contact.map((v) => v.owner))].filter(rests))
   const thing = most(contact.filter((v) => !resting.has(v.owner)).map((v) => v.owner))
   const touching = contact
@@ -714,6 +722,20 @@ export async function seedAt(scan: Scan, pick: { frame: number; x: number; y: nu
   }
 }
 
+export function isCord(all: Bead[], members: number[], strand: Strand, thick: number) {
+  if (strand.thick <= thick) return !strand.branches.length || strand.metres >= settings.longCrossing
+  if (strand.metres < settings.longCrossing || strand.thick > settings.mostCrossing) return false
+  const some = strand.off.map((i) => all[i])
+  const { edges, groups } = strung(some)
+  const arms = groups.filter((g) => g.length >= 12)
+  const loose = strand.off.length - arms.reduce((sum, g) => sum + g.length, 0)
+  if (loose > thick * members.length) return false
+  return arms.every((g) => {
+    const arm = strandOf(some, edges, g)
+    return arm.metres >= settings.armLong && arm.thick <= thick && !arm.branches.length
+  })
+}
+
 function palette(all: Bead[]) {
   const found: { sum: number[]; n: number }[] = []
   for (const { colour, hits } of all) {
@@ -735,7 +757,11 @@ function palette(all: Bead[]) {
 
 export type Found = { strand: Strand; colour: Colour; ids: number[] }
 
-export function strandsIn(all: Bead[], least: number, thick: number): Found[] {
+export function strandsIn(
+  all: Bead[],
+  least: number,
+  wanted: (s: Strand, some: Bead[], members: number[]) => boolean,
+): Found[] {
   const found: Found[] = []
   const used = new Set<number>()
   for (const like of palette(all)) {
@@ -745,7 +771,7 @@ export function strandsIn(all: Bead[], least: number, thick: number): Found[] {
     for (const members of groups) {
       if (members.length < 12) continue
       const strand = strandOf(some, edges, members)
-      if (strand.metres < least || strand.thick > thick || strand.branches.length) continue
+      if (strand.metres < least || !wanted(strand, some, members)) continue
       const own = members.map((i) => ids[i])
       if (own.filter((i) => used.has(i)).length > 0.5 * own.length) continue
       for (const i of own) used.add(i)
@@ -766,7 +792,8 @@ export type Trace = {
   others: { line: XYZ[]; metres: number; gapMetres: number; from: XYZ; to: XYZ }[]
 }
 
-const cableLike = (s: Strand) => s.metres >= settings.shortest && s.thick <= settings.mostThick
+const cableLike = (s: Strand) =>
+  s.metres >= settings.shortest && s.thick <= (s.branches.length ? settings.crossing : settings.mostThick)
 const isEdge = (line: XYZ[], colour: Colour, room: Room) => room.wider(line, colour) > settings.mostEdge
 
 export function spaced(line: XYZ[], step: number) {
@@ -791,10 +818,10 @@ export async function follow(
   scan: Scan,
   room: Room,
   seed: { at: XYZ; colour: Colour },
-  strand?: { all: Bead[]; edges: Edge[][]; groups: number[][] },
+  from?: XYZ,
 ): Promise<Trace> {
-  const all = strand?.all ?? (await beads(scan, { like: seed.colour }))
-  const { edges, groups } = strand ?? strung(all)
+  const all = await beads(scan, { like: seed.colour })
+  const { edges, groups } = strung(all)
   let chosen = -1,
     least = settings.seedReach
   for (const [g, members] of groups.entries()) {
@@ -806,7 +833,11 @@ export async function follow(
       chosen = g
     }
   }
-  const path = chosen < 0 ? null : strandOf(all, edges, groups[chosen])
+  const start =
+    from && chosen >= 0
+      ? groups[chosen].reduce((a, b) => (gap(all[a].at, from) <= gap(all[b].at, from) ? a : b))
+      : undefined
+  const path = chosen < 0 ? null : strandOf(all, edges, groups[chosen], start)
   if (!path || path.metres < settings.shortest)
     throw new Refusal(
       'cable_too_short',
@@ -855,16 +886,22 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
   const all = await beads(scan, { most: settings.searchFrames })
   const near = new Near(settings.atThing)
   for (const [i, p] of points.entries()) near.add(p, i)
-  const reaches = (p: XYZ) => {
-    for (const i of near.around(p)) if (gap(points[i], p) <= settings.atThing) return true
-    return false
-  }
+  const away = (p: XYZ) => near.around(p).reduce((least, i) => Math.min(least, gap(points[i], p)), Infinity)
+  const reaches = (p: XYZ) => away(p) <= settings.atThing
   const found: Trace[] = []
-  for (const { strand, colour, ids } of strandsIn(all, 0.15, settings.mostThick)) {
-    if (![strand.line[0], strand.line[strand.line.length - 1]].some(reaches)) continue
+  for (const { strand, colour, ids } of strandsIn(all, 0.15, cableLike)) {
+    const crossing = strand.branches.length > 0
+    const nearest = ids.reduce((a, b) => (away(all[a].at) <= away(all[b].at) ? a : b))
+    const ends = crossing ? [all[nearest].at] : [strand.line[0], strand.line[strand.line.length - 1]]
+    if (!ends.some(reaches)) continue
     if (isEdge(strand.line, colour, room)) continue
     const seed = ids.reduce((best, i) => (all[i].hits > all[best].hits ? i : best), ids[0])
-    const trace = await follow(scan, room, { at: all[seed].at, colour }).catch((e) => {
+    const trace = await follow(
+      scan,
+      room,
+      { at: all[seed].at, colour },
+      crossing ? all[nearest].at : undefined,
+    ).catch((e) => {
       if (e instanceof Refusal) return null
       throw e
     })

@@ -334,7 +334,7 @@ export function traceCable(
       ...(cables.length
         ? {}
         : {
-            note: 'No cable was seen ending here. One that is hidden, very thin or the colour of what is behind it would not show, so this does not prove that nothing is connected.',
+            note: 'No cable was seen ending here. One that is hidden, very thin or the colour of what is behind it would not show, so this does not prove that nothing is connected. If a photograph shows one, start from a pixel in its middle.',
           }),
     }
   })
