@@ -121,12 +121,10 @@ export async function traceFrom(
   const passes = !(byDepth instanceof Refusal) && passesBy(scan, byDepth.line, pick)
   if (passes && verdict(byDepth as Trace).status === 'verified') return byDepth as Trace
   const byPhotograph = await attempt(() => followPhotographs(scan, room, read, pick))
-  if (byPhotograph instanceof Refusal) {
-    if (passes) return byDepth as Trace
-    const tangled = byDepth instanceof Refusal && byDepth.issue.code === 'cables_too_tangled'
-    throw tangled ? byDepth : byPhotograph
-  }
-  return passes && (byDepth as Trace).metres > byPhotograph.metres ? (byDepth as Trace) : byPhotograph
+  if (!(byPhotograph instanceof Refusal)) return byPhotograph
+  if (passes && byPhotograph.details.widest !== undefined) return byDepth as Trace
+  const tangled = byDepth instanceof Refusal && byDepth.issue.code === 'cables_too_tangled'
+  throw tangled ? byDepth : byPhotograph
 }
 
 function passesBy(scan: Scan, line: XYZ[], pick: { frame: number; x: number; y: number }) {

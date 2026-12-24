@@ -56,7 +56,7 @@ In the pictures a cable that was seen is blue with a white edge. A filled dot is
 ./kumo inventory trace ROOM --pixel 12,830,687 --picture marked.png
 ```
 
-Unless the depth way proves the connection, Kumo also follows the two edges of the cable in the photograph you picked. It returns whichever way went further. It places the cable in the room from the depth beside it and carries on in up to about 20 photographs that show the same stretch. The answer has `followed`:
+When you start from a pixel and the depth way does not prove the connection, Kumo follows the two edges of the cable in the photograph you picked. It places the cable in the room from the depth beside it and carries on in up to about 20 photographs that show the same stretch. The answer has `followed`:
 
 | Field | Meaning |
 | --- | --- |
