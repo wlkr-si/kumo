@@ -11,6 +11,7 @@ import {
   textWidth,
 } from './drawing.ts'
 import { answerPlan, ink } from './drawplan.ts'
+import { damagedNote, damagedSections } from './geometry.ts'
 import {
   type AnyCamera,
   chooseFrame,
@@ -501,7 +502,10 @@ async function onPlan(opened: OpenedScan, scan: Scan, proposed: Proposed, items:
       ...shared,
       planReference: reference,
       planIssues: issues.map((issue) => issue.code),
-      notes: ['A plan is drawn from above through everything, so nothing counts as hidden in it.'],
+      notes: [
+        'A plan is drawn from above through everything, so nothing counts as hidden in it.',
+        ...issues.filter((issue) => issue.code === 'damaged_sections_left_out').map((issue) => issue.message),
+      ],
     },
   }
 }
@@ -594,6 +598,7 @@ async function onPhotograph(
   asked?: number,
 ) {
   const geometry = (await geometryOfLook(scan, 'surface')) ?? (await geometryOfLook(scan, 'colour'))
+  const damaged = await damagedSections(scan)
   const chosen = await chooseFrame(scan, items, geometry, asked)
   const { frame } = chosen
   const { camera: original, turn } = uprightCamera(scan, frame)
@@ -640,6 +645,7 @@ async function onPhotograph(
               `The stored photograph is ${original.width} × ${original.height} pixels, so this copy is enlarged and looks soft.`,
             ]
           : []),
+        ...(damaged ? [damagedNote(damaged)] : []),
         ...(geometry
           ? []
           : [
@@ -797,7 +803,7 @@ export function briefOverlay(made: OverlayPicture['result'][]) {
               }),
           sharesWithin,
           unnamed,
-          ...(shows === 'plan' ? {} : { notes }),
+          ...(shows === 'plan' && (notes as string[]).length < 2 ? {} : { notes }),
           ...(shownScale ? { shownScale } : {}),
           ...(shows === 'view' ? {} : { camera }),
           reference,

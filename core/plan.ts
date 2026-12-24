@@ -1,6 +1,6 @@
 import type { PlanCamera } from './camera.ts'
 import { metadata, requireValue, type Scan, type XYZ } from './capture.ts'
-import { surface } from './geometry.ts'
+import { damagedNote, surface } from './geometry.ts'
 import type { OpenedScan, OpenedVideo } from './recording.ts'
 import { Refusal } from './select.ts'
 import { roomCloud } from './view.ts'
@@ -3014,7 +3014,7 @@ async function readRoom(scan: Scan) {
   if (!everything.length)
     throw new Refusal(
       'missing_depth',
-      'No depth reading in this scan supports a surface, so there is no plan to draw. Look at its pictures with ./kumo sheet, or scan the room again.',
+      `No depth reading in this scan supports a surface, so there is no plan to draw. ${cut?.damaged ? `${damagedNote(cut.damaged)} ` : ''}Look at its pictures with ./kumo sheet, or scan the room again.`,
       'unavailable',
     )
   if (!mesh)

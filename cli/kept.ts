@@ -1,0 +1,105 @@
+import { constants } from 'node:fs'
+import { type FileHandle, open } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import type { Scan, Source } from '../core/capture.ts'
+import type { OpenedContinuous } from '../core/continuous.ts'
+import { type Opened, openRecording, RecordingError } from '../core/recording.ts'
+import { fileRefusal, fileSource } from './files.ts'
+
+export type Keeping = { scans: number; idleMs: number; bytes: number }
+type Held = { opened: Opened | OpenedContinuous; scan?: Scan }
+type Entry = {
+  stamp: string
+  source: Source
+  users: number
+  file?: FileHandle
+  held?: Promise<Held>
+  idle?: NodeJS.Timeout
+}
+
+const kept = new Map<string, Entry>()
+let keeping: Keeping = { scans: 0, idleMs: 0, bytes: 0 }
+
+export function keepScans(wanted: Keeping = { scans: 3, idleMs: 600_000, bytes: 1_000_000_000 }) {
+  keeping = wanted
+}
+
+function entryFor(stamp: string, size: number) {
+  const entry: Entry = {
+    stamp,
+    users: 0,
+    source: { size, bytes: (offset, n) => fileSource(entry.file as FileHandle, size).bytes(offset, n) },
+  }
+  return entry
+}
+
+async function read(source: Source): Promise<Held> {
+  const opened = await openRecording(source, { video: true, continuous: true })
+  return { opened, scan: 'index' in opened ? { ...opened.index, source } : undefined }
+}
+
+function drop(path: string) {
+  clearTimeout(kept.get(path)?.idle)
+  kept.delete(path)
+}
+
+function forget(path: string, entry: Entry) {
+  if (kept.get(path) === entry) drop(path)
+}
+
+function settle(path: string, entry: Entry) {
+  if (kept.get(path) !== entry) return
+  const { heapUsed, arrayBuffers } = process.memoryUsage()
+  if (heapUsed + arrayBuffers > keeping.bytes) for (const one of kept.keys()) drop(one)
+  else entry.idle = setTimeout(() => forget(path, entry), keeping.idleMs).unref()
+}
+
+export async function withOpened<T>(input: string, use: (held: Held) => Promise<T>): Promise<T> {
+  const path = resolve(input)
+  let file: FileHandle
+  try {
+    file = await open(path, constants.O_RDONLY)
+  } catch (e) {
+    drop(path)
+    throw fileRefusal(e, 'input')
+  }
+  let entry: Entry
+  try {
+    const { dev, ino, size, mtimeNs, ctimeNs } = await file.stat({ bigint: true })
+    const stamp = [dev, ino, size, mtimeNs, ctimeNs].join()
+    const found = kept.get(path)
+    entry = found?.stamp === stamp ? found : entryFor(stamp, Number(size))
+  } catch (e) {
+    await file.close()
+    throw e
+  }
+  drop(path)
+  clearTimeout(entry.idle)
+  kept.set(path, entry)
+  for (const oldest of kept.keys()) {
+    if (kept.size <= keeping.scans) break
+    drop(oldest)
+  }
+  const spare = entry.users++ ? file : undefined
+  entry.file ??= file
+  try {
+    await spare?.close()
+    if (!entry.held) {
+      entry.held = read(entry.source)
+      entry.held.catch(() => forget(path, entry))
+    }
+    const held = await entry.held
+    if (!held.scan) forget(path, entry)
+    return await use(held)
+  } catch (e) {
+    if (!(e instanceof RecordingError)) forget(path, entry)
+    throw e
+  } finally {
+    if (--entry.users === 0) {
+      const done = entry.file
+      entry.file = undefined
+      await done?.close()
+      if (entry.users === 0) settle(path, entry)
+    }
+  }
+}

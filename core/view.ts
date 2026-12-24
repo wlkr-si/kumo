@@ -12,7 +12,7 @@ export type RoomCloud = {
   confidence: Uint8Array
   reached: number[]
   bounds: Box
-  stats: { valid: number; high: number; sampleStep: number; minConfidence: number; voxel: number }
+  stats: { valid: number; high: number; minConfidence: number; voxel: number }
 }
 export type RoomView = {
   floor: number
@@ -27,7 +27,6 @@ const settings = {
   near: 0.12,
   far: 5,
   minFacing: 0.12,
-  samples: 36e6,
   maxCells: 3e6,
   voxel: [0.004, 0.0125],
   weakFraction: 0.05,
@@ -145,7 +144,20 @@ async function cellSize(scan: Scan) {
   return Math.min(high, Math.max(low, 1.2 * (sizes[sizes.length >> 1] ?? high)))
 }
 
-export async function roomCloud(
+const clouds = new WeakMap<Scan, Promise<RoomCloud>>()
+
+export function roomCloud(scan: Scan, options?: Parameters<typeof readCloud>[1]) {
+  if (options) return readCloud(scan, options)
+  let cloud = clouds.get(scan)
+  if (!cloud) {
+    cloud = readCloud(scan)
+    clouds.set(scan, cloud)
+    cloud.catch(() => clouds.delete(scan))
+  }
+  return cloud
+}
+
+async function readCloud(
   scan: Scan,
   {
     minConfidence = 1,
@@ -156,8 +168,6 @@ export async function roomCloud(
   let reached: number[] = []
   let valid = 0,
     high = 0
-  const pixels = scan.frames.reduce((n, f) => n + f.width * f.height, 0)
-  const sampleStep = Math.max(1, Math.ceil(pixels / settings.samples))
   for (const [index, f] of scan.frames.entries()) {
     const { depth, confidence, rgba } = await observations(scan, f)
     const w = f.width,
@@ -169,7 +179,7 @@ export async function roomCloud(
     const rayY = Float32Array.from({ length: h }, (_, y) => (cy - (y * f.imageHeight) / h) / fy)
     const pixel = f.imageWidth / w / fx
     for (let y = 1; y < h - 1; y++)
-      for (let x = 1 + ((y * 2 + index) % sampleStep); x < w - 1; x += sampleStep) {
+      for (let x = 1; x < w - 1; x++) {
         const j = y * w + x
         const z = d[j],
           level = confidence[j]
@@ -229,9 +239,9 @@ export async function roomCloud(
     }
     progress?.(index + 1, scan.frames.length)
   }
-  if (!cells.count && valid && minConfidence > 0) return roomCloud(scan, { minConfidence: 0, progress })
+  if (!cells.count && valid && minConfidence > 0) return readCloud(scan, { minConfidence: 0, progress })
   const kept = surfaceOnly(cells, Math.min(4, 1 + Math.floor(scan.frames.length / 60)))
-  return gather(cells, kept, reached, { valid, high, sampleStep, minConfidence, voxel: cells.voxel })
+  return gather(cells, kept, reached, { valid, high, minConfidence, voxel: cells.voxel })
 }
 
 function surfaceOnly(cells: Cells, fewest: number) {
@@ -512,6 +522,7 @@ export type RoomPage = {
   points: { count: number; bounds: Box; radius: number }
   answers: SizeAnswer[]
   pictures: RoomPicture[]
+  notes?: string[]
 }
 
 export function roomPicture(scan: Pick<Scan, 'frames'>, frame: number): RoomPicture {

@@ -1,6 +1,6 @@
 import { readSizeReference, requireRecording, type SizeReference } from './answer.ts'
 import { classes, type Scan, transform, type XYZ } from './capture.ts'
-import { type Surface, surface } from './geometry.ts'
+import { damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
 import { nearestOnTriangle, readObjects } from './object.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { fold } from './rooms.ts'
@@ -115,6 +115,11 @@ function identifier(value: unknown, where: string) {
 
 export function coordinates(value: unknown, where: string): XYZ {
   const most = proposalLimits.reachMetres
+  if (value && typeof value === 'object' && ('source' in value || 'status' in value))
+    throw refuse(
+      'invalid_coordinates',
+      `${where} has its status and source inside at. Put them beside at instead: {"status": "observed", "source": {...}}. Leave at out for a pixel source.`,
+    )
   if (
     !Array.isArray(value) ||
     value.length !== 3 ||
@@ -466,17 +471,20 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
   ]
   await checkMoves(result, opened, scan)
   let triangles: ReturnType<typeof solidTriangles> | undefined
+  let gone = ''
   for (const [anchor, where] of claims) {
     const { source } = anchor
     if (!source) continue
     let checked: Checked
     if (source.kind === 'mesh') {
-      triangles ??= solidTriangles(await surface(scan))
+      triangles ??= solidTriangles(await roomSurface(scan))
+      const damaged = await damagedSections(scan)
+      if (damaged) gone = ` ${damagedNote(damaged)} The surface you mean may be in there.`
       const near = nearestSurface(triangles, anchor.at)
       if (!near)
         throw refuse(
           'unsupported_observation',
-          `${where}: no surface in this recording's mesh can support it. Use a pixel source or mark it assumed.`,
+          `${where}: no surface in this recording's mesh can support it. Use a pixel source or mark it assumed.${gone}`,
         )
       checked = {
         point: near.point.map(metres) as XYZ,
@@ -507,7 +515,7 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
     if (checked.offMetres > most)
       throw refuse(
         'unsupported_observation',
-        `${where} is ${checked.offMetres} m from what its ${source.kind} source gives, ${JSON.stringify(checked.point)}. An observed point must be within ${most} m. Use that point, or mark it assumed.`,
+        `${where} is ${checked.offMetres} m from what its ${source.kind} source gives, ${JSON.stringify(checked.point)}. An observed point must be within ${most} m. Use that point, or mark it assumed.${source.kind === 'mesh' ? gone : ''}`,
         { claimed: anchor.at, supported: checked.point, offMetres: checked.offMetres, toleranceMetres: most },
       )
     anchor.checked = checked
