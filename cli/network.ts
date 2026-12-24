@@ -53,9 +53,11 @@ async function checkCables(cables: Cable[], pathOf: (recordingId: string) => str
   return checks
 }
 
-export function briefNetwork({ jpeg: _, path: __, proposals: ___, model, layouts, cost: ____, ...answer }: Awaited<ReturnType<typeof renderNetwork>>) {
+export function briefNetwork({ jpeg: _, path: __, proposals: ___, model, layouts, ranking, cost: ____, ...answer }: Awaited<ReturnType<typeof renderNetwork>>) {
+  const { result, best, reason, wins, leadDb, decidedBy, generalFormula } = ranking as Partial<Extract<typeof ranking, { wins: unknown }>>
   return {
     ...answer,
+    ranking: { result, best, reason, wins, leadDb, decidedBy, generalFormula },
     layouts: layouts.map(({ routers, cables, targets, ...layout }) => ({
       ...layout,
       routers: routers.map(({ seenIn: _, ...router }) => router),

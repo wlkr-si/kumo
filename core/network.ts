@@ -31,7 +31,9 @@ const settings = {
   faintest: -90,
   needed: 0.9,
   held: 0.8,
+  leans: 0.55,
   alike: 3,
+  shown: 0.85,
   mostLayouts: 4,
   mostRouters: 3,
   mostTargets: 8,
@@ -330,7 +332,8 @@ function placesIn(home: Home, inputs: PlaceInput[]) {
 function placeOf(home: Home, input: PlaceInput, height: number | undefined): Place {
   if (typeof input !== 'string') {
     const storeys = home.groups.flatMap((g) => g.storeys)
-    const named = (p: Part) => [p.name, p.recordingId].includes(input.recording)
+    const wanted = input.recording.trim()
+    const named = (p: Part) => [p.name, p.recordingId].includes(wanted) || (/^[0-9a-f]{6,}$/.test(wanted) && p.recordingId.replace(/^kumo1-/, '').startsWith(wanted))
     const storey = storeys.find((s) => s.parts.some(named))
     const part = storey?.parts.find(named)
     if (!storey || !part)
@@ -361,6 +364,17 @@ function placeOf(home: Home, input: PlaceInput, height: number | undefined): Pla
   }
 }
 
+function requireSeen(place: Place, what: string) {
+  const { grid } = place.storey
+  const near = grid.state.some(
+    (state, k) => (state === cellState.floor || state === cellState.covered || state === cellState.unseen) && gap(centreOf(grid, k), place.at) < settings.sameSpot,
+  )
+  if (near) return place
+  throw refuse('place_not_seen', `${what} at ${flat(place.at).join(", ")} is outside everything the recordings show, so nothing can be estimated from there. Choose a place inside the plan, or record that part.`, {
+    nextView: 'Record the room that place is in, starting in a room already recorded.',
+  })
+}
+
 type Find = ReturnType<typeof placesIn>
 
 function targetOf(home: Home, find: Find, input: TargetInput): Target {
@@ -382,7 +396,7 @@ function targetOf(home: Home, find: Find, input: TargetInput): Target {
     throw refuse(
       'target_not_seen',
       `Only ${floor.toFixed(1)} m² of floor was seen in the target "${own}", so there is no place to estimate a signal for. Film that floor, or choose another target.`,
-      { target: own, nextView: `Film the floor of ${own} with the phone tipped down.` },
+      { target: own, nextView: 'Film that floor with the phone tipped down.' },
     )
   const stride = Math.max(1, Math.ceil(cells.length / settings.targetCells))
   return {
@@ -702,9 +716,9 @@ function cableBetween(home: Home, id: string, from: { name: string; place: Place
   const needed = metres * (1 + settings.slack)
   const buy = routeLimits.soldMetres.find((v) => v >= needed) ?? null
   const doors = route.through.map((d) => d.id)
-  const seenBy = a.storey.parts.filter((part) =>
-    route.legs.every((leg) => leg.floorSeenIn.some((s) => s.recording === part.name && s.share >= 0.95)),
-  )
+  const shown = (part: Part) =>
+    route.legs.reduce((sum, leg) => sum + leg.metres * (leg.floorSeenIn.find((s) => s.recording === part.name)?.share ?? 0), 0) / Math.max(0.01, route.metres)
+  const seenBy = a.storey.parts.filter((part) => shown(part) >= settings.shown)
   const joined = route.joinErrorMetres === null ? ' A join on the way has no stated error.' : route.joinErrorMetres > 0 ? ` Joining the recordings adds up to ${route.joinErrorMetres.toFixed(2)} m of that.` : ''
   return {
     id,
@@ -797,12 +811,12 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   ])
   const targets = same.targets.map((t) => targetOf(home, find, t))
   if (new Set(targets.map((t) => t.name)).size < targets.length) throw bad('Two targets have the same name. Name each area once.')
-  const entry = same.entry ? find(same.entry.at, same.entry.height) : null
+  const entry = same.entry ? requireSeen(find(same.entry.at, same.entry.height), 'The internet entry') : null
   const sites: Place[] = []
   const layouts: Layout[] = request.layouts.map(({ name, routers }) => ({
     name: name.trim(),
     routers: routers.map((router, n) => {
-      const place = find(router.at, router.height)
+      const place = requireSeen(find(router.at, router.height), `The router in "${name.trim()}"`)
       const near = sites.findIndex((s) => s.storey === place.storey && gap(s.at, place.at) < 0.05 && Math.abs(s.y - place.y) < 0.05)
       if (near < 0) sites.push(place)
       return { name: router.name?.trim() || `router ${n + 1}`, place, backhaul: n ? (router.backhaul ?? 'cable') : null, site: near < 0 ? sites.length - 1 : near }
@@ -825,14 +839,14 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
     const out: Cable[] = []
     const [first, ...others] = routers
     if (entry && !(gap(entry.at, first.place.at) < settings.sameSpot && entry.storey === first.place.storey))
-      out.push(cableBetween(home, 'cable-1', { name: 'the network entry', place: entry }, first, trace, factors))
+      out.push(cableBetween(home, 'cable-1', { name: 'internet entry', place: entry }, first, trace, factors))
     for (const [n, other] of others.entries())
       if (other.backhaul === 'cable') out.push(cableBetween(home, `cable-${n + 2}`, first, other, trace, factors))
     return out
   })
   const readings = (request.readings ?? []).map((given) => {
-    const at = find(given.at, given.height ?? receiver)
-    const router = find(given.router, given.routerHeight)
+    const at = requireSeen(find(given.at, given.height ?? receiver), 'The reading')
+    const router = requireSeen(find(given.router, given.routerHeight), 'The router that was read')
     requireTogether(home, [sites[0], at, router])
     return { given, at, router, ray: trace(router, at) }
   })
@@ -966,6 +980,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const allEnough = described.every((l) => l.enoughIn >= settings.needed)
   const say = [
     ...ranking.say,
+    ...(request.walls ?? []).map((w) => `${w.id === 'all' ? 'Every wall' : w.id} was taken as ${list(w.is).replace(' and ', ' or ')}, because: ${w.because.trim().replace(/\.$/, '')}.`),
     ...(allEnough && layouts.length > 1 && compared?.verdict !== 'contradicts'
       ? [`Every layout is estimated to give at least ${enough} dBm in every target in at least 9 of 10 trials, so cable, power and looks may matter more.`]
       : []),
@@ -1190,9 +1205,11 @@ function rank(
   const contradicted = readings?.verdict === 'contradicts'
   const ranked = settled && !contradicted && !unchecked.length
   const spread = top ? most(top.held) - least(top.held) : 0
-  const decides = top && spread >= 0.15 ? top : null
   const leaderOf = (shares: number[]) => shares.indexOf(Math.max(...shares))
-  const flips = !!decides && new Set(decides.held.map((h) => leaderOf(h.wins))).size > 1
+  const leaders = (least: number) => new Set(top?.held.filter((h) => Math.max(...h.wins) >= least).map((h) => leaderOf(h.wins)))
+  const flips = spread >= 0.15 && leaders(settings.leans).size > 1
+  const matters = spread >= 0.15 && leaders(settings.held).size > 0
+  const decides = top && (flips || matters) ? top : null
   const told = (held: { is: string; wins: number[] }[]) =>
     list(held.map(({ is, wins: own }) => `${is}: ${names[leaderOf(own)]} in ${hundred(Math.max(...own))}`))
   const settle = ranked
@@ -1212,14 +1229,16 @@ function rank(
         : howToSettle(layouts, decides?.factor ?? null, [best, rival], band, solids)
   const ties = 1 - wins.reduce((sum, w) => sum + w, 0)
   const percent = [...wins.map((w, l) => `${names[l]} ${hundred(w)}`), ...(ties >= 0.02 ? [`no difference in ${Math.round(ties * 100)}`] : [])]
-  const varied = 'trials that vary the walls, the doors and the error of the method'
-  const reason = ranked ? null : contradicted ? 'readings_contradict' : unchecked.length ? 'join_unknown' : flips ? 'walls_decide' : wins[best] >= settings.needed && floor >= settings.held && !close ? 'methods_differ' : 'too_close'
+  const varied = `trials that vary ${open ? 'the walls, ' : ''}the doors and the error of the method`
+  const settledBut = wins[best] >= settings.needed && floor >= settings.held
+  const reason = ranked ? null : contradicted ? 'readings_contradict' : unchecked.length ? 'join_unknown' : flips ? 'walls_decide' : matters && !settledBut ? 'walls_matter' : wins[best] >= settings.needed && floor >= settings.held && !close ? 'methods_differ' : 'too_close'
   const why = {
     readings_contradict: 'The readings contradict the estimate.',
     join_unknown: `${list(unchecked)} ${unchecked.length > 1 ? 'are' : 'is'} joined with an unknown error, so the walls and places all of this rests on may be off by any amount.`,
     walls_decide: decides ? `It turns on ${nameOf(decides.factor)}. Estimated by what it is: ${told(decides.held)}.` : '',
+    walls_matter: decides ? `It depends most on ${nameOf(decides.factor)}. Estimated by what it is: ${told(decides.held)}.` : '',
     methods_differ: `The general office formula of ITU-R P.1238, which does not count walls, puts ${names[general.indexOf(Math.max(...general))]} first by estimated signal.`,
-    too_close: `The estimated difference between the best two, about ${Math.abs(lead).toFixed(0)} dB, is too small for a method that is often 4 to 5 dB out. Treat them as equal in coverage until someone has measured.`,
+    too_close: `The estimated difference between the best two, about ${Math.abs(lead).toFixed(0)} dB, is too small for a method that is often 4 to 5 dB out. Treat them as equal in estimated coverage until someone has measured.`,
   }
   return {
     result: ranked ? ('ranked' as const) : ('cannot_rank' as const),
@@ -1236,9 +1255,11 @@ function rank(
     ...(settle ? { settle } : {}),
     say: ranked
       ? [
-          `${names[best]} has the better estimated coverage. It comes out ahead in ${hundred(wins[best])} ${varied}, and stays ahead whatever any one wall is made of. Its weakest target is estimated about ${lead.toFixed(0)} dB better.`,
+          `${names[best]} has the better estimated coverage. It comes out ahead in ${hundred(wins[best])} ${varied}, ${open ? 'and stays ahead whatever any one wall is made of' : 'with the walls as given'}. Its weakest target is estimated about ${lead.toFixed(0)} dB better.`,
         ]
-      : [`Kumo cannot rank these layouts by estimated coverage. Ahead in ${varied}: ${list(percent)}.`, why[reason as keyof typeof why], ...(settle ? [settle.say] : [])],
+      : contradicted
+        ? ['Kumo cannot rank these layouts by estimated coverage, because the readings contradict the estimate.', ...(settle ? [settle.say] : [])]
+        : [`Kumo cannot rank these layouts by estimated coverage. Ahead in ${varied}: ${list(percent)}.`, why[reason as keyof typeof why], ...(settle ? [settle.say] : [])],
   }
 }
 
@@ -1253,7 +1274,7 @@ function howToSettle(layouts: Layout[], factor: Factor | null, pair: number[], b
       look: `Look at ${factor.id} or knock on it: plasterboard sounds hollow, brick and concrete do not. Then compare again with walls.`,
       measureAt: sides.map(flat),
       drops,
-      say: `To settle it, look at or knock on ${nameOf(factor)}. Or put a router on one side and read the signal at A (${flat(sides[0]).join(", ")}) and B (${flat(sides[1]).join(", ")}), either side of it. Beyond the change with distance, the estimated drop from one to the other is ${list(drops.map((d) => `${d.estimatedDropDb} dB for ${d.is}`))}. One reading can be 5 dB out, so take several.`,
+      say: `To narrow it down, look at or knock on ${nameOf(factor)}. Or put a router on one side and read the signal at A (${flat(sides[0]).join(", ")}) and B (${flat(sides[1]).join(", ")}), either side of it. Beyond the change with distance, the estimated drop from one to the other is ${list(drops.map((d) => `${d.estimatedDropDb} dB for ${d.is}`))}. One reading can be 5 dB out, so take several.`,
     }
   }
   const places = pair.map((l) => `"${layouts[l].name}"`)

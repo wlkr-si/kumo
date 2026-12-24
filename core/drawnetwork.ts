@@ -153,7 +153,7 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
     return true
   }
   const around = ([x, y]: Point, text: string, size: number, reach: number, more: Partial<Text> = {}) =>
-    ([[reach, 0, 'start'], [-reach, 0, 'end'], [0, reach + 4, 'middle'], [0, -reach - 4, 'middle'], [reach, reach, 'start'], [-reach, -reach, 'end']] as const).map(
+    ([[reach, 0, 'start'], [-reach, 0, 'end'], [0, reach + 8, 'middle'], [0, -reach - 8, 'middle'], [reach, reach, 'start'], [-reach, -reach, 'end']] as const).map(
       ([dx, dy, anchor]) => [write(text, [x + dx, y + dy], size, { anchor, bold: true, halo: ink.paper, ...more })],
     )
   const wanted: (() => void)[] = []
@@ -196,6 +196,7 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
     const spot = at(target.spot.at)
     const r = target.reach * scale
     const ring = Array.from({ length: 48 }, (_, n): Point => [spot[0] + r * Math.cos((n * Math.PI) / 24), spot[1] + r * Math.sin((n * Math.PI) / 24)])
+    runs.push({ x: spot[0], y: spot[1], width: 2 * r, height: 2 * r, angle: 0 })
     marks.push({ kind: 'line', id: 'target', points: [...ring, ring[0]], stroke: ink.text, width: 2.5, halo: ink.paper })
     wanted.push(() => settle(around(spot, `${target.name} (target)`, 16, r + 6), solids))
   }
@@ -268,7 +269,7 @@ function key(y: number, networks: Networks): Mark[] {
   if ('settle' in ranking && ranking.settle?.measureAt) {
     marks.push({ kind: 'dot', at: [x + 10, y], radius: 10, fill: ink.text }, write('A', [x + 10, y], 13, { bold: true, color: ink.paper, anchor: 'middle' }))
     x += 28
-    word('Measure here to settle it')
+    word('Measure here to learn what the wall is')
   }
   if (readings.length) {
     marks.push({ kind: 'area', rings: [diamond([x + 10, y], 9)], fill: ink.paper, stroke: ink.text, width: 3 })
@@ -364,7 +365,7 @@ const unknowns: Record<string, string> = {
   entry_assumed: 'where the internet comes in, which is assumed',
   power: 'power sockets',
   wall_materials: 'what the walls are made of',
-  inside_walls: 'what is inside them',
+  inside_walls: 'what is inside the walls',
   permission: 'whether you may drill',
   floor_not_seen: 'the floor nobody saw',
   path_not_seen: 'space nobody recorded',
