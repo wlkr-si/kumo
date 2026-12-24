@@ -1,5 +1,5 @@
 import { classes, type Frame, type Scan, unproject, type XYZ } from './capture.ts'
-import { type Surface, surface } from './geometry.ts'
+import { roomSurface, type Surface } from './geometry.ts'
 import { Refusal } from './recording.ts'
 import { onTriangle, readyMesh, within } from './render.ts'
 import { limits as sizeLimits } from './size.ts'
@@ -116,7 +116,7 @@ const tooMuch = (message: string) => new Refusal('too_much_work', message, 'requ
 const reduce = 'Give a smaller clearance or radius, or split the path and check each part.'
 
 export async function routeGeometry(scan: Scan) {
-  const stored = scan.meshes.length ? await surface(scan) : null
+  const stored = scan.meshes.length ? await roomSurface(scan) : null
   const ready = stored?.indices.length ? readyMesh(scan, stored) : null
   if (!ready && !scan.frames.length) throw nothingScanned()
   return { ready }

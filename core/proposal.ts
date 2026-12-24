@@ -1,6 +1,6 @@
 import { readSizeReference, requireRecording, type SizeReference } from './answer.ts'
 import { classes, type Scan, transform, type XYZ } from './capture.ts'
-import { type Surface, surface } from './geometry.ts'
+import { roomSurface, type Surface } from './geometry.ts'
 import { nearestOnTriangle, readObjects } from './object.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { fold } from './rooms.ts'
@@ -115,6 +115,11 @@ function identifier(value: unknown, where: string) {
 
 export function coordinates(value: unknown, where: string): XYZ {
   const most = proposalLimits.reachMetres
+  if (value && typeof value === 'object' && ('source' in value || 'status' in value))
+    throw refuse(
+      'invalid_coordinates',
+      `${where} has its status and source inside at. Put them beside at instead: {"status": "observed", "source": {...}}. Leave at out for a pixel source.`,
+    )
   if (
     !Array.isArray(value) ||
     value.length !== 3 ||
@@ -471,7 +476,7 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
     if (!source) continue
     let checked: Checked
     if (source.kind === 'mesh') {
-      triangles ??= solidTriangles(await surface(scan))
+      triangles ??= solidTriangles(await roomSurface(scan))
       const near = nearestSurface(triangles, anchor.at)
       if (!near)
         throw refuse(

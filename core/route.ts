@@ -1,4 +1,5 @@
 import type { Scan, XYZ } from './capture.ts'
+import { damagedNote } from './geometry.ts'
 import {
   along,
   bestSight,
@@ -445,6 +446,14 @@ export async function checkRoute(
   }
   const purchase = buying(length, options)
   const attention = [
+    ...(ready?.mesh.damaged
+      ? [
+          {
+            code: 'damaged_sections_left_out',
+            message: `${damagedNote(ready.mesh.damaged)} Something there may be missed.`,
+          },
+        ]
+      : []),
     ...blocked.map(({ segment, fromMetres, toMetres, hits }) => {
       const face = hits.every((h) => h.endFace) ? hits[0]?.endFace : undefined
       return {

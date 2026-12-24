@@ -11,6 +11,7 @@ import {
   textWidth,
 } from './drawing.ts'
 import { answerPlan, ink } from './drawplan.ts'
+import { damagedNote } from './geometry.ts'
 import {
   type AnyCamera,
   chooseFrame,
@@ -640,6 +641,7 @@ async function onPhotograph(
               `The stored photograph is ${original.width} × ${original.height} pixels, so this copy is enlarged and looks soft.`,
             ]
           : []),
+        ...(geometry?.look === 'surface' && geometry.mesh.damaged ? [damagedNote(geometry.mesh.damaged)] : []),
         ...(geometry
           ? []
           : [

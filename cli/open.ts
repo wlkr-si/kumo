@@ -8,7 +8,7 @@ import { parseArgs, promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { reopenSize, sameSizeReference, type SizeAnswer } from '../core/answer.ts'
 import { metadata, photo } from '../core/capture.ts'
-import { surface } from '../core/geometry.ts'
+import { roomSurface } from '../core/geometry.ts'
 import { conflictMessage, recordingMark } from '../core/places.ts'
 import { describeRecording, type OpenedScan, Refusal } from '../core/recording.ts'
 import { assemble, sighting } from '../core/rooms.ts'
@@ -78,7 +78,7 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
     bytes: meta.bytes,
     status: meta.status,
     description: describeRecording(opened),
-    view: roomView(cloud, scan.meshes.length ? await surface(scan) : null),
+    view: roomView(cloud, scan.meshes.length ? await roomSurface(scan) : null),
     points: { count, bounds, radius },
     answers,
     pictures,
