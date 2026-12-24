@@ -314,7 +314,7 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
   const lines: string[] = home.path ? [home.path, ''] : []
   for (const join of home.joins)
     lines.push(
-      `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}. ${join.say ?? join.refused?.message ?? join.evidence ?? ''}`.trim(),
+      `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}. ${join.say ?? join.refused?.message ?? join.evidence ?? ''}${join.warning ? ` ${join.warning}` : ''}`.trim(),
     )
   for (const { group, storeys } of home.groups)
     for (const { rooms, openings, disagreements } of storeys) {

@@ -19,6 +19,8 @@ const settings = {
   viewColumns: 80,
   storey: 1.6,
   sameWall: 0.12,
+  cornerApart: 0.06,
+  cornerFar: 0.6,
   wallApart: 0.45,
   touching: 0.3,
   sameLevel: 0.1,
@@ -282,6 +284,7 @@ type OpeningReading = Span & {
 export type HomeWall = Omit<WallReading, 'part' | 'openings' | 'pieces' | 'length'> & {
   readings: WallReading[]
   missing: { part: Part; metres: number; at: Flat }[]
+  shifted: { part: Part; metres: number; at: Flat }[]
   seen: Span[]
   openings: HomeOpening[]
 }
@@ -502,6 +505,7 @@ function settleWall(readings: WallReading[]): HomeWall {
     labelled: readings.some((r) => r.labelled),
     readings: [main, ...readings.filter((r) => r !== main)],
     missing: [],
+    shifted: [],
     seen: [],
     openings: [],
   }
@@ -1016,13 +1020,40 @@ function seenThrough(thing: ThingReading, part: Part) {
   )
 }
 
+function findShiftedCorners(walls: HomeWall[]) {
+  for (const wall of walls) {
+    const [main, ...others] = wall.readings
+    for (const other of others) {
+      if (other.part === main.part) continue
+      const { from, to } = along(main, other)
+      const turned = dot(main.along, other.along) < 0
+      const [first, last] = turned ? [other.high, other.low] : [other.low, other.high]
+      const ends = [
+        { mine: main.low, theirs: first, at: from },
+        { mine: main.high, theirs: last, at: to },
+      ]
+      for (const { mine, theirs, at } of ends) {
+        if (mine.is !== 'corner' || theirs.is !== 'corner') continue
+        const spot = point(main, mine.at)
+        const metres = Math.abs(at - mine.at)
+        const doubt = [main, other].reduce(
+          (sum, { part }) => sum + Math.min(0.05, part.placement.uncertainty.metresAtPivot ?? 0.05),
+          0,
+        )
+        if (metres > settings.cornerApart + doubt && metres < settings.cornerFar) wall.shifted.push({ part: other.part, metres, at: spot })
+      }
+    }
+  }
+}
+
 function findMissingWalls(walls: HomeWall[], parts: Part[]) {
   for (const wall of walls)
     for (const part of parts) {
       const reading = wall.readings[0]
       if (reading.part === part) continue
       const ground = apply(reading.part.placement.transform, 0, reading.part.ground, 0)[1]
-      const gone = without(wall.seen, wall.openings).flatMap(({ from, to }) => {
+      const shown = wall.labelled ? wall.seen : wallPieces(wall)
+      const gone = without(shown, wall.openings).flatMap(({ from, to }) => {
         const count = Math.floor((to - from) / 0.1)
         return Array.from({ length: count }, (_, n) => from + (n + 0.5) * 0.1).filter((at) => {
           const [x, z] = point(wall, at)
@@ -1242,18 +1273,14 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
       out.push({
         about: [wall.id],
         at,
-        message: `${wall.readings[0].part.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Walls do not move, so the join between them may be wrong.`,
+        message: `${wall.readings[0].part.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
       })
-    const full = wall.readings.filter((r) => r.length && !openEnds(r))
-    for (const reading of full.slice(1)) {
-      const [a, b] = [full[0].length, reading.length] as PlanMeasurement[]
-      if (!apartBy(a, b)) continue
+    for (const { part, metres, at } of wall.shifted)
       out.push({
         about: [wall.id],
-        at: point(wall, (wall.low.at + wall.high.at) / 2),
-        message: `${full[0].part.name} makes this wall ${a.metres.toFixed(2)} m long and ${reading.part.name} makes it ${b.metres.toFixed(2)} m. The first is drawn.`,
+        at,
+        message: `${part.name} puts this corner ${metres.toFixed(2)} m from where ${wall.readings[0].part.name} puts it. Corners do not move, so the join between them may be off by that much. The second is drawn.`,
       })
-    }
     for (const other of walls.slice(n + 1)) {
       if (dot(wall.normal, other.normal) < 0.97) continue
       if (wall.readings.some((r) => other.readings.some((o) => o.part === r.part))) continue
@@ -1330,6 +1357,7 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
 export function buildStorey(parts: Part[]): Storey {
   const space = layOut(parts)
   findMissingWalls(space.walls, parts)
+  findShiftedCorners(space.walls)
   const things = joinThings(parts)
   for (const thing of things)
     thing.room = nearestRoom(space, [...spreadOver(thing.corners, 3), ...thing.corners])
@@ -1638,7 +1666,7 @@ function straighten({ space, open, far }: Walk, path: Flat[]) {
   for (let i = path.length - 2; i >= 0; i--)
     for (let j = i + 1; j < path.length; j++) {
       const unknown = need(path[i], path[j])?.unknown ?? 0
-      const total = gap(path[i], path[j]) + 0.03 + 0.5 * unknown + best[j].total
+      const total = gap(path[i], path[j]) + 0.1 + 0.5 * unknown + best[j].total
       if (total < best[i].total && (j === i + 1 || fits(i, j))) best[i] = { total, next: j }
     }
   const out = [path[0]]
@@ -1955,6 +1983,7 @@ export function describeHome(home: Home) {
           : {}),
         ...(found?.disagreeing.length ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
         ...(evidence ? { evidence } : {}),
+        ...doubtsOf(home, name),
         ...(stale ? { stale: { ...stale, message: `Its saved join rests on ${stale.against}, which was corrected, so it was not used.` } } : {}),
         ...(apart ? { refused: apart } : {}),
       }
@@ -1965,6 +1994,24 @@ export function describeHome(home: Home) {
       storeys: storeys.map((storey) => describeStorey(storey)),
     })),
     betterViews: views.map(({ at, group, ...rest }) => ({ ...rest, group: group + 1, at: at.map(flat) })),
+  }
+}
+
+function doubtsOf({ groups }: Home, name: string) {
+  const walls = groups.flatMap((g) => g.storeys.flatMap((s) => s.walls))
+  const about = (key: 'missing' | 'shifted') =>
+    walls
+      .flatMap(({ readings, [key]: list }) => list.map(({ part, metres }) => ({ metres, by: part.name, of: readings[0].part.name })))
+      .filter(({ by, of }) => by === name || of === name)
+      .sort((a, b) => b.metres - a.metres)[0]
+  const [through, corner] = [about('missing'), about('shifted')]
+  if (!through && !corner) return {}
+  const why = [
+    ...(through ? [`${through.by} looked straight through ${through.metres.toFixed(1)} m of a wall ${through.of} saw.`] : []),
+    ...(corner ? [`${corner.by} puts a corner ${corner.metres.toFixed(2)} m from where ${corner.of} puts it.`] : []),
+  ]
+  return {
+    warning: `${why.join(' ')} Treat this join as unproven until one distance across it is checked with a tape.`,
   }
 }
 
