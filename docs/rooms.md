@@ -38,7 +38,7 @@ An ordinary video (`.mp4`, `.mov` or `.m4v`) is listed, and offered to an AI app
 - A folder you already added shows no videos until you run this. To stop, remove the folder and add it again without `--videos`.
 - `~/Downloads` and everything inside it is refused, by any name or link.
 - A video has `source: video` and no scale, so it has pictures but no plan, 3D view or sizes.
-- When a video and a scan share a name, the scan keeps it and the video's name gets its ID, such as `office (b0c5455e)`. Commands that need a scan always try the scans first.
+- When a video and a scan share a name, the scan keeps it and the video's name gets its ID, such as `office (b0c5455e)`. A whole name always wins over part of one, so with a video `hall` and a scan `hallway`, `hall` is the video. A command that needs a scan then refuses and names the scan.
 
 ## When something is off
 
