@@ -59,9 +59,11 @@ const hide = (id: string, state: boolean) => {
 }
 const cnt = (n: number) => n.toLocaleString('en-US')
 const seconds = (s: number) => `${Number(s.toFixed(4))} s`
+let standing = ''
 const hint = (s: string) => {
-  hide('notice', !s)
-  set('notice', s)
+  const text = s || standing
+  hide('notice', !text)
+  set('notice', text)
 }
 const support = byId('help') as HTMLDialogElement
 const player = slider('frame')
@@ -981,6 +983,7 @@ function forget() {
   scene?.reset()
   answers.clear()
   page = undefined
+  standing = ''
   opened = undefined
   openedMark = null
   file = undefined
@@ -1207,7 +1210,8 @@ async function openPage(mine: Load<Result>) {
     draw()
     card(null)
     noScene()
-    if (incoming.notes) hint(incoming.notes.join(' '))
+    standing = incoming.notes?.join(' ') ?? ''
+    hint('')
     if (answers.count) await answers.select(1, { claim })
   } catch (e) {
     if (pending !== mine) return
