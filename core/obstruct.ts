@@ -1,5 +1,5 @@
 import { classes, type Frame, type Scan, unproject, type XYZ } from './capture.ts'
-import { type Surface, surface } from './geometry.ts'
+import { damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
 import { Refusal } from './recording.ts'
 import { onTriangle, readyMesh, within } from './render.ts'
 import { limits as sizeLimits } from './size.ts'
@@ -122,17 +122,18 @@ const reduce =
   'Give a smaller clearance or radius, split the path and check each part, or check two routes one at a time.'
 
 export async function routeGeometry(scan: Scan) {
-  const stored = scan.meshes.length ? await surface(scan) : null
+  const stored = scan.meshes.length ? await roomSurface(scan) : null
   const ready = stored?.indices.length ? readyMesh(scan, stored) : null
-  if (!ready && !scan.frames.length) throw nothingScanned()
-  return { ready }
+  const damaged = await damagedSections(scan)
+  if (!ready && !scan.frames.length) throw nothingScanned(damaged)
+  return { ready, damaged }
 }
 export type RouteGeometry = Awaited<ReturnType<typeof routeGeometry>>
 
-const nothingScanned = () =>
+const nothingScanned = (damaged: number) =>
   new Refusal(
     'missing_geometry',
-    'This scan has no mesh and no usable depth, so there is nothing to check a path against. Scan the room again.',
+    `This scan has no ${damaged ? 'readable ' : ''}mesh and no usable depth, so there is nothing to check a path against. ${damaged ? `${damagedNote(damaged)} ` : ''}Scan the room again.`,
     'unavailable',
   )
 
@@ -1095,7 +1096,7 @@ export type Spent = { pairs: number; readings: number }
 
 export async function inspect(
   scan: Scan,
-  { ready }: RouteGeometry,
+  { ready, damaged }: RouteGeometry,
   nodes: XYZ[],
   arc: Float64Array,
   pieces: Piece[],
@@ -1147,7 +1148,7 @@ export async function inspect(
 
   const fine = radius + 2 * surfaceMetres
   const read = await readingsNear(scan, nodes, Math.max(fine, wide), wide <= 0.05 ? 0.01 : 0.02, spent)
-  if (!ready && !read.usable) throw nothingScanned()
+  if (!ready && !read.usable) throw nothingScanned(damaged)
   const cells = await look(scan, spans, read.cells, read.facing, viewing)
 
   const near: Element[][] = pieces.map(() => [])

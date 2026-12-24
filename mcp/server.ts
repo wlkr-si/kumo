@@ -39,6 +39,7 @@ const instructions = [
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
+  '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage, because Kumo cannot judge that.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
@@ -163,7 +164,7 @@ const writes = { ...annotations, readOnlyHint: false }
 const items = z.array(z.unknown())
 const lists = { equipment: items.optional(), points: items.optional(), paths: items.optional() }
 const shape =
-  'Metres in the scan, Y up. Each box has its own axes: width X, height Y, depth Z, right +X, front +Z. yawDegrees turns it counter-clockwise seen from above, so the front faces +Z at 0, +X at 90, -Z at 180, -X at -90. To face a direction (dx, dz) use atan2(dx, dz) in degrees. equipment: {id, name, kind, width, height, depth, dimensionsFrom: measured|product|stated|assumed, anchor: centre or such as bottom, position, yawDegrees or rotation [x,y,z,w]}. points: {id, label, at, status, source}. paths: {id, name, kind, vertices}. A position or vertex is [x,y,z] (assumed) or {at, status: "observed", source: {kind: "pixel", frame, x, y} (upright full-resolution picture pixels) or {kind: "mesh"} (give at) or {kind: "size", reference, pair from 1, end: "a"|"b"}}. A vertex may also be {point: id} or {equipment: id, anchor}.'
+  'Metres in the scan, Y up. Each box has its own axes: width X, height Y, depth Z, right +X, front +Z. yawDegrees turns it counter-clockwise seen from above, so the front faces +Z at 0, +X at 90, -Z at 180, -X at -90. To face a direction (dx, dz) use atan2(dx, dz) in degrees. equipment: {id, name, kind, width, height, depth, dimensionsFrom: measured|product|stated|assumed, anchor: centre or such as bottom, position, yawDegrees or rotation [x,y,z,w]}. points: {id, label, status, source}, with at: [x,y,z] beside them unless the source is a pixel. paths: {id, name, kind, vertices}. A position or vertex is [x,y,z] (assumed) or {at, status: "observed", source: {kind: "pixel", frame, x, y} (upright full-resolution picture pixels) or {kind: "mesh"} (give at) or {kind: "size", reference, pair from 1, end: "a"|"b"}}. A vertex may also be {point: id} or {equipment: id, anchor}.'
 
 function proposalTools(server: McpServer) {
   const answer = (work: () => Promise<Record<string, unknown>>) =>
@@ -271,7 +272,12 @@ function proposalTools(server: McpServer) {
         ...at,
         compare: z.strictObject(at).optional(),
         radius: z.number().optional().describe('Half the thickness, in metres. 0.003 unless given.'),
-        clearance: z.number().optional().describe('Free space wanted around it, in metres.'),
+        clearance: z
+          .number()
+          .optional()
+          .describe(
+            'Free space wanted all round it, in metres. Leave it out for a cable or pipe that runs along a wall, floor or desk: with it, a run near a surface reads unknown or blocked.',
+          ),
         slack: z
           .union([z.strictObject({ metres: z.number() }), z.strictObject({ percent: z.number() })])
           .optional(),

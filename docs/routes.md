@@ -52,7 +52,9 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 
 **Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. A pipe may sink up to 0.03 m into it, because scans are out by that much at times. Bumps up to 0.02 m above the surface are then part of it, or 0.03 m where the readings are rough or few, and so is the surface itself when you ask for clearance. What lies behind it does not count either, because the surface is in between.
 
-This holds only where the path really rests: right in front of scanned surface, at most 0.005 m past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table.
+This holds only where the path really rests: right in front of scanned surface, at most 0.005 m past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table. A thick pipe, about 0.03 m in radius or more, that runs along the edge of a board and is sunk less than 0.03 m into its face can still read `touching`. Check such a run on site.
+
+Two more things can be missed when you ask for clearance: something below a cable where it crosses a gap of 0.03 to 0.04 m, because it still counts as resting there, and something the mesh has but no depth reading confirms.
 
 **Meeting and leaving a surface.** Where a path goes over an edge or comes down to a floor, that surface is nearer than the clearance for a moment. This is not an obstruction, but the space is not free either, so the stretch is `unknown` with the reason `leaving`. Going straight round an outside corner reads `touching`.
 
@@ -66,6 +68,8 @@ This holds only where the path really rests: right in front of scanned surface, 
 
 `summary.result` is `blocked`, `partly_unknown` or `no_obstruction_found`. `summary.metres` adds up each state. `summary.attention` lists everything a person should hear about: blocked and unknown parts, ends that are assumed, weakly seen or joined to nothing, a length whose real error is unknown, and a purchase no shop length covers.
 
+When part of the mesh cannot be read, it is left out and `damaged_sections_left_out` says how much, because something there may be missed. `clearance_near_surface` says that the clearance you asked for can be why a run near a surface is unknown.
+
 **`no_obstruction_found` does not mean the run can be installed.** Only scanned surfaces and recorded depth were checked. Glass, mirrors, shiny things and anything thinner than the gap between depth readings, about 0.01 m at 2 m, can be missing from a scan. Proposed equipment is not checked against the path, and neither are bend radius, building rules or what is inside a wall.
 
 `--compare` returns `from`, `to` and a `comparison` with the length, purchase, blocked and unknown amounts side by side and the change in each. The two routes share the work one is allowed, so a very long pair may be refused where each alone is not. Move the path with `./kumo proposal move`, then compare the two revisions.
@@ -75,7 +79,7 @@ This holds only where the path really rests: right in front of scanned surface, 
 | Code | Meaning |
 | --- | --- |
 | `path_not_found` | The alternative has no such path. The answer lists the ones it has. |
-| `missing_geometry` | The scan has no mesh and no usable depth. |
+| `missing_geometry` | The scan has no readable mesh and no usable depth. |
 | `invalid_number` | A radius, clearance, slack or length sold is out of range or not a number. |
 | `empty_path` | Every vertex is the same place. |
 | `path_too_long` | More than 100 m. Split it. |
