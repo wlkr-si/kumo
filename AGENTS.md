@@ -32,5 +32,6 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Website | `site/`, [how it is made](site/README.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 | Proposed equipment and paths | `core/proposal.ts`, `cli/proposal.ts`, [proposals guide](docs/proposals.md) |
+| Proposals on pictures | `core/overlay.ts`, `core/drawoverlay.ts`, `cli/overlay.ts`, [overlays guide](docs/overlays.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.

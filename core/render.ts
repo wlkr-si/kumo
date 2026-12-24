@@ -650,7 +650,7 @@ function unusable(look: Look | undefined, scan: Scan): never {
   )
 }
 
-async function load(scan: Scan, look: Look | undefined, whole: boolean) {
+export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
   const cloud = (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan) : null
   const points = cloud?.radii.length ? cloud : null
   const model = (whole || look !== 'colour') && scan.meshes.length ? await surface(scan) : null
@@ -861,7 +861,12 @@ function readView(opened: OpenedScan, scan: Scan, saved: unknown): ViewReference
   }
 }
 
-export async function openView(opened: OpenedScan, scan: Scan, request: ViewRequest | SavedView) {
+export async function openView(
+  opened: OpenedScan,
+  scan: Scan,
+  request: ViewRequest | SavedView,
+  ready?: Geometry,
+) {
   const points = request.points ?? []
   if (points.length > settings.points)
     throw new Refusal('too_many_points', `Give at most ${settings.points} points at a time.`, 'request')
@@ -872,13 +877,15 @@ export async function openView(opened: OpenedScan, scan: Scan, request: ViewRequ
   if ('saved' in request) {
     view = readView(opened, scan, request.saved)
     view.look = request.look ?? view.look
-    geometry = (await load(scan, view.look, false)).geometry
+    geometry = ready?.look === view.look ? ready : (await load(scan, view.look, false)).geometry
   } else {
     planned = await plan(opened, scan, request)
     view = planned.reference
     geometry = planned.geometry
   }
   return {
+    view,
+    geometry,
     draw(width = view.camera.width, height = view.camera.height) {
       const same = width === view.camera.width && height === view.camera.height
       const camera = same ? view.camera : resized(view.camera, width, height)

@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { renderOverlay } from '../cli/overlay.ts'
 import { renderPicture } from '../cli/picture.ts'
 import { renderPlan } from '../cli/plan.ts'
 import { listPlaces } from '../cli/places.ts'
@@ -17,6 +18,7 @@ import { findRoom, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
+import { pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
 import { axes } from '../core/size.ts'
@@ -47,6 +49,7 @@ const along = z.enum(axes)
 const fit = z.number().positive().describe('Length to fit, in metres.')
 const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
 const mostImageBytes = 650_000
+const mostSetBytes = 210_000
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
 
 function reply(data: Record<string, unknown>, jpeg?: string, summary = data): CallToolResult {
@@ -207,9 +210,52 @@ function proposalTools(server: McpServer) {
   )
 }
 
+function overlayTool(server: McpServer) {
+  server.registerTool(
+    'show_proposal',
+    {
+      description:
+        'Show one revision of a proposal on the room: the plan from above, a 3D view and an original photograph, with the same pink marks and labels in each. Use it to show where equipment goes and how a path runs. Pink is proposed and not in the room. A thin pale line is behind something, and a hollow one may be. Each picture lists, for every item, the share that is visible, hidden, unknown or outside. Say so when much of an item is hidden or unknown. Kumo chooses the photograph and the angle and says why. Pass frame or view, a view_room reference, to choose. Ask for fewer pictures for sharper ones. omitted says why a picture is missing. Never describe one that was not returned. Pass a reference back as the arguments to draw that picture again.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        alternative: z.string().optional().describe('Needed when the proposal has more than one.'),
+        revision: z.int().optional().describe('The latest unless given.'),
+        pictures: z.array(z.enum(pictures)).min(1).optional().describe('All three unless given.'),
+        frame: z.int().optional(),
+        view: z.record(z.string(), z.unknown()).optional(),
+      }),
+    },
+    ({ room, ...ask }) =>
+      attempt(async () => {
+        const { path } = await findRoom(room)
+        const { made, answer } = await renderOverlay(path, ask, async (_, count) => ({
+          most: count > 1 ? mostSetBytes : mostImageBytes,
+        }))
+        const summary = made.map(({ picture: { camera: _, items, ...rest } }) => ({
+          ...rest,
+          items: items.map(({ image: _, ...item }) => item),
+        }))
+        const result = reply({ ...answer, pictures: made.map(({ picture }) => picture) }, undefined, {
+          ...answer,
+          pictures: summary,
+        })
+        for (const { picture, jpeg } of made)
+          if (jpeg)
+            result.content.push(
+              { type: 'text', text: `${picture.picture}: ${picture.id}` },
+              { type: 'image', mimeType: 'image/jpeg', data: jpeg },
+            )
+        return result
+      }),
+  )
+}
+
 function createServer() {
   const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
   proposalTools(server)
+  overlayTool(server)
   server.registerTool(
     'list_rooms',
     {

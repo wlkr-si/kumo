@@ -64,6 +64,7 @@ struct Mark: Decodable {
 struct Backdrop: Decodable {
   let data: Data
   let turn: Int
+  let height: Int?
 }
 
 struct Drawing: Decodable {
@@ -79,6 +80,7 @@ struct Drawing: Decodable {
 struct Request: Decodable {
   let drawing: Drawing?
   let out: String?
+  let most: Int?
 }
 
 struct PanelRect: Encodable {
@@ -488,7 +490,7 @@ func draw(_ mark: Mark, of drawing: Drawing, on context: CGContext) throws {
   }
 }
 
-func render(_ drawing: Drawing, out: String?) throws -> Output {
+func render(_ drawing: Drawing, out: String?, most: Int?) throws -> Output {
   try requireNew(out)
   let context = try canvas(
     drawing.width, drawing.height, fill: try color(drawing.background))
@@ -502,16 +504,21 @@ func render(_ drawing: Drawing, out: String?) throws -> Output {
     context.saveGState()
     context.scaleBy(
       x: CGFloat(drawing.width) / CGFloat(sideways ? image.height : image.width),
-      y: CGFloat(drawing.height) / CGFloat(sideways ? image.width : image.height))
+      y: CGFloat(backdrop.height ?? drawing.height)
+        / CGFloat(sideways ? image.width : image.height))
     drawUpright(image, turn: backdrop.turn, on: context)
     context.restoreGState()
   }
   for mark in drawing.marks { try draw(mark, of: drawing, on: context) }
   let whole = PanelRect(x: 0, y: 0, width: drawing.width, height: drawing.height)
-  return try encode(context, panels: [whole], out: out)
+  return try encode(context, panels: [whole], out: out, most: most ?? mostBytes)
 }
 
-func encode(_ context: CGContext, panels rects: [PanelRect], out: String?) throws -> Output {
+let mostBytes = 650_000
+
+func encode(
+  _ context: CGContext, panels rects: [PanelRect], out: String?, most: Int = mostBytes
+) throws -> Output {
   let width = context.width
   let height = context.height
   guard let image = context.makeImage() else {
@@ -529,7 +536,7 @@ func encode(_ context: CGContext, panels rects: [PanelRect], out: String?) throw
       guard CGImageDestinationFinalize(encoder) else {
         throw PictureFailure("Could not encode the JPEG")
       }
-      if data.length <= 650_000 {
+      if data.length <= most {
         return Output(width: width, height: height, panels: rects, jpeg: data as Data)
       }
     }
@@ -552,7 +559,7 @@ do {
   let request = try JSONDecoder().decode(Request.self, from: input)
   let output =
     if let drawing = request.drawing {
-      try render(drawing, out: request.out)
+      try render(drawing, out: request.out, most: request.most)
     } else {
       try render(try JSONDecoder().decode(Spec.self, from: input))
     }
