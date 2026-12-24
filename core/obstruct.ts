@@ -61,6 +61,7 @@ type Face = Plane & {
   from: Element['from']
   middle: XYZ
   height: number
+  count: number
   covered: boolean
   loose: boolean
   element: Element
@@ -443,17 +444,18 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
       }
     }
   }
+  const counts = Float64Array.from(cells, (c) => c.count).sort()
+  const dense = counts[Math.floor(0.99 * counts.length)] ?? 0
   const outweighed = (c: Cell) => {
-    const normal = unit(c.normal)
-    const own = c.key % sides
-    for (const step of [-3, -2, -1, 1, 2, 3]) {
-      const [px, py, pz] = c.sum.map((v, k) => v / c.count + step * cell * normal[k])
-      const place = (Math.floor(px / cell) * cy + Math.floor(py / cell)) * cz + Math.floor(pz / cell)
-      for (const side of [own, own % 6]) {
-        const other = index.get(place * sides + side)
-        if (other !== undefined && cells[other].count >= routeLimits.outweighed * c.count) return true
-      }
-    }
+    const least = routeLimits.outweighed * c.count
+    if (least > dense) return false
+    const place = Math.floor(c.key / sides)
+    for (const [axis, stride] of [cy * cz, cz, 1].entries())
+      for (const step of [-3, -2, -1, 1, 2, 3])
+        for (const side of [2 * axis, 2 * axis + 1]) {
+          const other = index.get((place + step * stride) * sides + side)
+          if (other !== undefined && cells[other].count >= least) return true
+        }
     return false
   }
   const elements = cells
@@ -638,6 +640,7 @@ function facesAt(node: XYZ, lists: (Element[] | undefined)[], range: number, sid
           on: along(node, part.normal, -height),
           middle: at,
           height,
+          count: readings,
           covered: true,
           loose,
           element: part.e,
@@ -677,23 +680,21 @@ function facesAt(node: XYZ, lists: (Element[] | undefined)[], range: number, sid
         on: along(node, normal, -height),
         middle: along([0, 0, 0], middle, 1 / count),
         height,
+        count,
         covered,
         loose,
         element,
       },
     ]
   })
-  return faces.filter(
-    (f) =>
-      !f.loose ||
-      !faces.some(
-        (g) =>
-          !g.loose &&
-          g.covered &&
-          dot(f.normal, g.normal) > 0.2 &&
-          Math.abs(dot(minus(f.middle, g.on), g.normal)) <= errorMetres,
-      ),
-  )
+  const partOf = (f: Face, g: Face) =>
+    f !== g &&
+    !g.loose &&
+    g.covered &&
+    (f.loose || (f.from === 'depth' && g.from === 'depth' && g.count > f.count)) &&
+    dot(f.normal, g.normal) > 0.2 &&
+    Math.abs(dot(minus(f.middle, g.on), g.normal)) <= errorMetres
+  return faces.filter((f) => !faces.some((g) => partOf(f, g)))
 }
 
 const alike = (a: XYZ, b: XYZ) => dot(a, b) > matching
@@ -1005,15 +1006,17 @@ export async function inspect(
     return found
   }
   const lain = pieces.map((p) => lying(p.a, p.b))
-  const restsOn = (planes: Plane[], point: XYZ) =>
-    planes.some((s) => dot(minus(point, s.on), s.normal) <= bumpMetres)
+  const restsOn = (faces: Face[], point: XYZ, e: Element) =>
+    faces.some((f) => {
+      const faint = e.from === 'depth' && f.from === 'depth' && 3 * e.count <= f.element.count
+      return dot(minus(point, f.on), f.normal) <= (faint ? surfaceMetres : bumpMetres)
+    })
   const better = (old: Collision | null, next: Collision) =>
     !old ||
     (old.kind === next.kind
       ? (next.element.from === 'mesh' && old.element.from !== 'mesh') ||
         (next.element.from === old.element.from && next.gap < old.gap)
       : next.kind === 'passes_through')
-
   const noise = (i: number, e: Element, limit: number) =>
     e.from === 'depth' &&
     [...faces[i], ...faces[i + 1]].some(
@@ -1047,7 +1050,7 @@ export async function inspect(
       const end = onEndFace(point, e)
       if (end && toEnd(i, end.k) < reachEnd) piece.end = true
       else if (pastEnd(i, point)) piece.end = true
-      else if (radius - gap > errorMetres && !restsOn(lain[i], point) && !noise(i, e, radius)) {
+      else if (radius - gap > errorMetres && !restsOn(lain[i], point, e) && !noise(i, e, radius)) {
         const hit: Collision = { kind: 'passes_through', element: e, point, gap }
         if (better(piece.collision, hit)) piece.collision = hit
       }
@@ -1068,10 +1071,10 @@ export async function inspect(
         if (gap >= wide + stepMetres / 4) continue
         piece.contact = true
         if (e.thin) {
-          if (!restsOn(planes[n], point)) piece.reason ??= 'uncertain'
+          if (!restsOn(planes[n], point, e)) piece.reason ??= 'uncertain'
           continue
         }
-        if (gap < radius || gap >= wide || restsOn(planes[n], point) || noise(i, e, wide)) continue
+        if (gap < radius || gap >= wide || restsOn(planes[n], point, e) || noise(i, e, wide)) continue
         const end = onEndFace(point, e)
         if (end && toEnd(i, end.k) < reachEnd) {
           piece.end = true

@@ -48,9 +48,9 @@ Every segment is cut into `stretches`, in metres from its start:
 
 Space inside a wall, behind furniture or outside the scan is `unknown`, never `clear`.
 
-**Going through a surface.** A path whose centre line goes from one side of a surface to the other is `blocked`, at any angle and however thin the thing is. The mesh and the depth readings are checked separately and either one is enough. Three readings that agree make a surface. Fewer make the stretch `unknown`.
+**Going through a surface.** A path whose centre line goes from one side of a surface to the other is `blocked`, at any angle and however thin the thing is. The mesh and the depth readings are checked separately and either one is enough. Three readings that agree make a surface. Fewer make the stretch `unknown`. Stray readings that ten times as many others contradict are left out.
 
-**Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. Bumps up to 0.02 m above that surface are then part of it, and so is the surface itself when you ask for clearance.
+**Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. Bumps up to 0.02 m above that surface are then part of it, or 0.03 m where only a few readings show them, and so is the surface itself when you ask for clearance.
 
 **Too close to tell.** Scans are out by about a centimetre. When the path dips up to 0.01 m behind a surface and comes back out of the same side, or starts or stops there, the stretch is `unknown` with the reason `too_close`. A path drawn through points picked on a surface often does this. Move it out by 0.02 m.
 
