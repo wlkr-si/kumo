@@ -6,6 +6,7 @@ import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
+import { briefNetwork, renderNetwork } from '../cli/network.ts'
 import { correctThings, listThings, matchThings, showThings, thingAt, traceCable } from '../cli/inventory.ts'
 import { briefObjects } from '../cli/object.ts'
 import { renderOverlay } from '../cli/overlay.ts'
@@ -29,6 +30,7 @@ import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
 import { briefRoute } from '../core/route.ts'
+import { wallMaterials } from '../core/network.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
@@ -43,7 +45,8 @@ const instructions = [
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
-  '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage, because Kumo cannot judge that.',
+  '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage unless plan_network estimated it.',
+  '- Where routers should go, or Wi-Fi coverage: draw_home for the rooms and IDs, then plan_network with at least two layouts and a proposal name, then show_proposal for the place of each router. Show the coverage picture. Say estimated in every sentence about coverage. "Cannot rank" is an answer: pass on what decides it and how to settle it, and never choose for coverage then. Give the cable lengths, what is missing, and ask where the internet comes in if nobody said.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
@@ -670,6 +673,70 @@ function createServer() {
       attempt(async () => {
         const { jpeg, path: _, ...home } = await renderHome(request, undefined, 90)
         return show('home', 'drawn', jpeg, home)
+      }),
+  )
+  const site = z
+    .union([z.string(), z.strictObject({ recording: z.string(), at: spot })])
+    .describe('A thing or room ID from draw_home such as "home-1/table-1", "x,z" in the group of the plan the other places are in, or {recording, at: [x, y, z]} in the coordinates of one recording.')
+  const network = {
+    targets: z
+      .array(z.union([z.string(), z.strictObject({ at: site, name: z.string().optional(), within: z.number().optional() })]))
+      .optional()
+      .describe('Areas that matter, such as "Room 2", or the floor within metres of a place.'),
+    equipment: z
+      .strictObject({ band: z.enum(['2.4', '5', '6']).optional(), powerDbm: z.number().optional(), antennaDbi: z.number().optional() })
+      .optional()
+      .describe('Assumed as 5 GHz, 20 dBm and 0 dBi unless given.'),
+    entry: z
+      .strictObject({ at: site, height: z.number().optional(), known: z.enum(['seen', 'told', 'assumed']).optional() })
+      .optional()
+      .describe('Where the internet comes in, and how you know. Leave it out if nobody knows.'),
+  }
+  server.registerTool(
+    'plan_network',
+    {
+      description:
+        'Compare 2 to 4 layouts of routers in a home by estimated coverage, cable length and what is in the way of the cable, with one map each. Everything about coverage is estimated from distance and walls, never measured: use that word. Kumo tries each wall as plasterboard, brick and concrete and each door open and shut. ranking.result is ranked only when one layout wins whatever those are, otherwise cannot_rank with the reason, what decides it and how to settle it. Say the say lines. Every layout gets the same targets, equipment and entry, or it is refused. The first router is wired to the entry, the others to the first by cable or wireless. A router on a thing stands on top of it; at a bare point give its height above the floor. Give walls only when a person said or a photograph shows what one is made of. readings are what a phone measured: pass them as given, with the place of the router that was heard. Report each difference, never blend the two. proposal saves the places and cables of each layout for show_proposal, listed in saved. If it refuses with still_comparing, call it again the same way.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        rooms: z.array(room).min(1).max(12).optional(),
+        ...network,
+        layouts: z.array(
+          z.strictObject({
+            name: z.string(),
+            routers: z.array(
+              z.strictObject({ name: z.string().optional(), at: site, height: z.number().optional(), backhaul: z.enum(['cable', 'wireless']).optional() }),
+            ),
+            ...network,
+          }),
+        ),
+        walls: z
+          .array(z.strictObject({ id: z.string().describe('Wall ID, or "all".'), is: z.array(z.enum(wallMaterials)), because: z.string() }))
+          .optional(),
+        readings: z
+          .array(
+            z.strictObject({
+              at: site,
+              height: z.number().optional(),
+              router: site,
+              routerHeight: z.number().optional(),
+              time: z.string(),
+              device: z.string(),
+              band: z.enum(['2.4', '5', '6']),
+              dbm: z.number(),
+              synthetic: z.boolean().optional(),
+            }),
+          )
+          .optional(),
+        enoughDbm: z.number().optional(),
+        proposal: z.string().optional().describe('Name to save the layouts under, for show_proposal.'),
+      }),
+    },
+    ({ place, rooms, proposal, ...request }) =>
+      attempt(async () => {
+        const answer = await renderNetwork({ place, rooms, proposal, network: request }, undefined, 90)
+        return show('network', 'drawn', answer.jpeg, briefNetwork(answer))
       }),
   )
   server.registerTool(
