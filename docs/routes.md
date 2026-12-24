@@ -52,7 +52,7 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 
 **Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. A pipe may sink up to 0.03 m into it, because scans are out by that much at times. Bumps up to 0.02 m above the surface are then part of it, or 0.03 m where the readings are rough or few, and so is the surface itself when you ask for clearance. What lies behind it does not count either, because the surface is in between.
 
-This holds only where the path really rests: right in front of scanned surface, not past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table.
+This holds only where the path really rests: right in front of scanned surface, at most 0.005 m past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table.
 
 **Meeting and leaving a surface.** Where a path goes over an edge or comes down to a floor, that surface is nearer than the clearance for a moment. This is not an obstruction, but the space is not free either, so the stretch is `unknown` with the reason `leaving`. Going straight round an outside corner reads `touching`.
 
