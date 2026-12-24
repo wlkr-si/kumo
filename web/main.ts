@@ -59,9 +59,11 @@ const hide = (id: string, state: boolean) => {
 }
 const cnt = (n: number) => n.toLocaleString('en-US')
 const seconds = (s: number) => `${Number(s.toFixed(4))} s`
+let standing = ''
 const hint = (s: string) => {
-  hide('notice', !s)
-  set('notice', s)
+  const text = s || standing
+  hide('notice', !text)
+  set('notice', text)
 }
 const support = byId('help') as HTMLDialogElement
 const player = slider('frame')
@@ -919,6 +921,7 @@ async function build(o: OpenedScan, blob: Blob) {
     cloud = done.room?.radii.length ? done.room : undefined
     points = cloud && { ...cloud, count: cloud.radii.length }
     allMesh = done.mesh?.categories.length ? done.mesh : undefined
+    for (const note of done.notes ?? []) warn(note)
     mesh = allMesh
     mode = points || !mesh ? 'points' : 'mesh'
     constructing = false
@@ -980,6 +983,7 @@ function forget() {
   scene?.reset()
   answers.clear()
   page = undefined
+  standing = ''
   opened = undefined
   openedMark = null
   file = undefined
@@ -1206,6 +1210,8 @@ async function openPage(mine: Load<Result>) {
     draw()
     card(null)
     noScene()
+    standing = incoming.notes?.join(' ') ?? ''
+    hint('')
     if (answers.count) await answers.select(1, { claim })
   } catch (e) {
     if (pending !== mine) return
