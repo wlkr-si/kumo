@@ -7,7 +7,7 @@ As of 2026-12-23. Plan and contract for [milestone 05](https://github.com/wlkr-s
 | Shared camera and projection (`core/camera.ts`) | contract | merged first |
 | Scaled overhead plan | #58 | started 2026-12-23 |
 | Rendered views without a window | #59 | merged 2026-12-23 in #74 |
-| Places, clocks and transforms | #12 | started 2026-12-23 |
+| Places, clocks and transforms | #12 | merged 2026-12-23 in #75 |
 | One prompt, a plan and two views | #60 | waits for #58 and #59 |
 
 ## Contract

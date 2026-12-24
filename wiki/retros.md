@@ -63,3 +63,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Slow:** the Mac's load passed 600 during the build, partly from two workers running sweeps.
 - **Wrong:** the first version called scanned surfaces that face away "nothing scanned", and answered occlusion from a depth buffer that changed with picture size. The builder's own checks used one picture size and a scan whose triangles all faced the right way.
 - **Fix:** builds share one lock at low priority, and workers move sweeps to brewbox. The connection guide no longer counts tools, so parallel work stops making it wrong. A small script calls the server over standard input and output, so each piece can prove its tool the same way.
+
+## #12 places, clocks and transforms (closed 2026-12-23, #75)
+
+- **Human step-in:** none.
+- **Faster:** #65 is blocked by this, and it was finished while milestone 05 was still being built.
+- **Wrong:** the first version gave an error in metres that left out rotation, so 0.05 m could really be 0.35 m. It also trusted recording IDs, which come from header fields, so another file with the same header was taken for the linked one. The builder's checks used transforms near the origin and files that were all different.
+- **Fix:** each linked recording now carries a second mark from its contents, checked by every command and the viewer. The proof scripts for the three states run in two commands on any checkout, with the browser on brewbox, so nothing opens on the Mac.
+- **Keep:** ask reviewers to test stated errors with random trials. It turned a plausible number into a checked one.
