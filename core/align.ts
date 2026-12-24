@@ -1,6 +1,7 @@
 import { observations, type Frame, type Scan } from './capture.ts'
 import { added, type mapSpace, reach, rigid } from './places.ts'
 import { Refusal } from './recording.ts'
+import { type Against, compareShells, findShell, fixedIn, type Shell } from './shell.ts'
 
 const mostFrames = 96
 const depthColumns = 160
@@ -44,6 +45,8 @@ export type Reading = {
   middle: Surface
   coarse: Surface
   room: Room
+  shell: Shell
+  fixed: Record<'fine' | 'middle' | 'coarse', Uint8Array>
 }
 
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
@@ -323,6 +326,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     )
   const next = coarser(surface, middle)
   const wide = coarser(next, coarse)
+  const shell = findShell(next)
   return {
     recordingId,
     frames: scan.frames.length,
@@ -333,6 +337,8 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     middle: next,
     coarse: wide,
     room: carve(views, wide),
+    shell,
+    fixed: { fine: fixedIn(surface, shell), middle: fixedIn(next, shell), coarse: fixedIn(wide, shell) },
   }
 }
 
@@ -486,7 +492,7 @@ const middleOf = (values: Float32Array, n: number) => {
   return sorted[n >> 1]
 }
 
-type FitOptions = { rounds: number; freedom: 3 | 4 | 6; pivot: Vec; columns?: Int32Array }
+type FitOptions = { rounds: number; freedom: 3 | 4 | 6; pivot: Vec; columns?: Int32Array; only?: Uint8Array }
 
 function fit(
   source: Surface,
@@ -495,7 +501,7 @@ function fit(
   from: Move,
   options: FitOptions,
 ): Fitted | null {
-  const { rounds, freedom, pivot, columns } = options
+  const { rounds, freedom, pivot, columns, only } = options
   const reach = target.size * 1.5
   const n = list.length
   const pair = new Int32Array(n)
@@ -515,7 +521,7 @@ function fit(
         source.normal[3 * i + 1],
         source.normal[3 * i + 2],
       )
-      const best = closest(target, x, y, z, nx, ny, nz, reach)
+      const best = closest(target, x, y, z, nx, ny, nz, reach, only)
       pair[k] = best
       if (best < 0) continue
       const [dx, dy, dz] = [x - target.at[3 * best], y - target.at[3 * best + 1], z - target.at[3 * best + 2]]
@@ -644,6 +650,7 @@ function closest(
   ny: number,
   nz: number,
   reach: number,
+  only?: Uint8Array,
 ) {
   const { size, at, normal } = s
   const [cx, cy, cz] = [Math.floor(x / size), Math.floor(y / size), Math.floor(z / size)]
@@ -653,7 +660,7 @@ function closest(
     for (let b = -1; b <= 1; b++)
       for (let c = -1; c <= 1; c++) {
         const j = s.find(cx + a, cy + b, cz + c)
-        if (j < 0) continue
+        if (j < 0 || (only && !only[j])) continue
         const dx = x - at[3 * j]
         const dy = y - at[3 * j + 1]
         const dz = z - at[3 * j + 2]
@@ -678,7 +685,7 @@ function meets({ pose, width, height, lens, depth }: View, x: number, y: number,
   return !d || d < ahead - slack ? 0 : d > ahead + slack ? -1 : 1
 }
 
-function seenThrough(views: View[], x: number, y: number, z: number) {
+function look(views: View[], x: number, y: number, z: number) {
   let through = 0
   let met = 0
   for (const view of views) {
@@ -686,7 +693,7 @@ function seenThrough(views: View[], x: number, y: number, z: number) {
     if (found < 0) through++
     else if (found > 0) met++
   }
-  return through > met
+  return through > met ? -1 : met ? 1 : 0
 }
 
 function judge(source: Surface, list: Int32Array, move: Move, target: Reading, quick: boolean, gain: Vec) {
@@ -736,7 +743,7 @@ function judge(source: Surface, list: Int32Array, move: Move, target: Reading, q
       const c = Math.floor((z - low[2]) / size)
       if (a >= 0 && b >= 0 && c >= 0 && a < shape[0] && b < shape[1] && c < shape[2])
         states[k] = free[(a * shape[1] + b) * shape[2] + c] > 1 ? -1 : 0
-    } else states[k] = seenThrough(target.views, x, y, z) ? -1 : 0
+    } else states[k] = Math.min(0, look(target.views, x, y, z))
   }
   return states
 }
@@ -1152,30 +1159,196 @@ function spreadOf(found: Fitted): Spread | null {
   }
 }
 
-type Spot = { at: Vec; offset: number; weakest: number; agree: number; conflict: number; held: boolean }
-
-const firm = 0.008
-
+type Spot = {
+  at: Vec
+  metres: number
+  found: boolean
+  held: boolean
+}
+type Shifted = { at: number[]; metres: number; seenIn: 'from' | 'to' }
 type Contested = { at: number[]; seenIn: 'from' | 'to' }
 type Survey = {
-  modes: { move: Move; evidence: number; conflict: number }[]
+  modes: {
+    move: Move
+    evidence: number
+    conflict: number
+    against: (Against & { seenIn: 'from' | 'to' })[]
+  }[]
   move: Move
   pivot: Vec
   spread: Spread | null
   spots: Spot[]
+  shift: { metres: number; degrees: number; hold: number } | null
+  hold: number
+  matched: number
+  sides: number
+  wallSpread: number
+  conflict: number
   shared: { from: number; to: number }
   tilt: { degrees: number; spread: number; used: boolean } | null
-  against: { heldOut: number; fit: number }
   frames: { from: number[]; to: number[] }
+  moved: Shifted[]
   contested: Contested[]
 }
 
-function contested(side: Side, states: Int8Array, place: (p: Vec) => Vec, seenIn: Contested['seenIn']) {
+const firm = 0.008
+const wallLimit = 0.035
+const searchReach = 1.2
+
+function holdOf(stiffness: number[][]) {
+  const values = eigen(stiffness.slice(0, 3).map((row) => row.slice(0, 3)))
+  return values[2] > 0 ? values[0] / values[2] : 0
+}
+
+function rich(s: Surface, list: Int32Array) {
+  const m = [0, 1, 2].map(() => [0, 0, 0])
+  for (const i of list)
+    for (let a = 0; a < 3; a++)
+      for (let b = 0; b < 3; b++)
+        m[a][b] +=
+          s.trust[i] *
+          (s.normal[3 * i + a] * s.normal[3 * i + b] * 1e4 + s.slope[3 * i + a] * s.slope[3 * i + b] * 1e2)
+  const least = eigen(m)[0]
+  return least > 0 && 1 / Math.sqrt(least) < firm / 2
+}
+
+const shifted = (m: Move, x: number, z: number) => {
+  const out = [...m]
+  out[12] += x
+  out[14] += z
+  return out
+}
+
+function locate(
+  source: Reading,
+  list: { middle: Int32Array; fine: Int32Array },
+  target: Reading,
+  move: Move,
+  freedom: 3 | 4,
+  gain: Vec,
+  reach = searchReach,
+) {
+  const s = source.middle
+  const few = spaced([...list.middle], 250)
+  const pace = 0.08
+  const wide = Math.round(reach / pace)
+  const tried: { x: number; z: number; far: number; score: number }[] = []
+  let most = 0
+  for (let u = -wide; u <= wide; u++)
+    for (let v = -wide; v <= wide; v++) {
+      const [x, z] = [u * pace, v * pace]
+      const far = Math.hypot(x, z)
+      if (far > reach) continue
+      const states = judge(s, few, shifted(move, x, z), target, true, gain)
+      let score = 0
+      for (let k = 0; k < states.length; k++)
+        if (states[k]) score += (0.15 + s.edge[few[k]]) * (states[k] > 0 ? 1 : -0.6)
+      tried.push({ x, z, far, score })
+      most = Math.max(most, score)
+    }
+  const near = tried.filter((t) => most > 0 && t.score >= 0.9 * most).sort((p, q) => p.far - q.far)[0]
+  if (!near) return null
+  const middleAt = middlePoint(s, list.middle)
+  const from = shifted(move, near.x, near.z)
+  const pivot = apply(from, ...middleAt)
+  const first = fit(s, list.middle, target.middle, from, { rounds: 10, freedom, pivot })
+  const second = first && fit(source.fine, list.fine, target.fine, first.move, { rounds: 10, freedom, pivot })
+  const last = second ?? first
+  if (!last) return null
+  const states = judge(s, list.middle, last.move, target, false, gain)
+  let [agree, conflict] = [0, 0]
+  for (const state of states) {
+    if (state > 0) agree++
+    else if (state < 0) conflict++
+  }
+  const [p, q] = [apply(move, ...middleAt), apply(last.move, ...middleAt)]
+  return {
+    move: last.move,
+    hold: holdOf(last.stiffness),
+    metres: Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]),
+    found: agree >= 15 && agree >= 0.6 * (agree + conflict),
+  }
+}
+
+function objectsIn(reading: Reading) {
+  const { middle: s, fixed } = reading
+  const group = new Int32Array(s.count).fill(-1)
+  const groups: number[][] = []
+  for (let first = 0; first < s.count; first++) {
+    if (group[first] >= 0 || fixed.middle[first]) continue
+    const own = [first]
+    group[first] = groups.length
+    for (let k = 0; k < own.length; k++) {
+      const i = own[k]
+      const [x, y, z] = [0, 1, 2].map((c) => Math.floor(s.at[3 * i + c] / s.size))
+      for (let a = -1; a <= 1; a++)
+        for (let b = -1; b <= 1; b++)
+          for (let c = -1; c <= 1; c++) {
+            const j = s.find(x + a, y + b, z + c)
+            if (j < 0 || group[j] >= 0 || fixed.middle[j]) continue
+            group[j] = groups.length
+            own.push(j)
+          }
+    }
+    groups.push(own)
+  }
+  return { group, groups }
+}
+
+function movedIn(source: Reading, target: Reading, move: Move, gain: Vec) {
+  const { group, groups } = objectsIn(source)
+  const moved = new Map<number, { at: Vec; metres: number }>()
+  const largest = groups
+    .map((own, id) => ({ own, id }))
+    .filter(({ own }) => own.length >= 40)
+    .sort((p, q) => q.own.length - p.own.length)
+    .slice(0, 30)
+  for (const { own, id } of largest) {
+    const list = Int32Array.from(own)
+    const found = locate(
+      source,
+      { middle: spaced(own, 600), fine: finer(source, list) },
+      target,
+      move,
+      3,
+      gain,
+      0.48,
+    )
+    if (found?.found && found.metres > 0.025 && rich(source.middle, list))
+      moved.set(id, { at: apply(move, ...middlePoint(source.middle, own)), metres: found.metres })
+  }
+  return { group, moved }
+}
+
+function finer(reading: Reading, list: Int32Array) {
+  const wanted = new Set(list)
+  const { fine: s, middle: m } = reading
+  return spaced(
+    indices(s.count, (i) =>
+      wanted.has(
+        m.find(
+          Math.floor(s.at[3 * i] / m.size),
+          Math.floor(s.at[3 * i + 1] / m.size),
+          Math.floor(s.at[3 * i + 2] / m.size),
+        ),
+      ),
+    ),
+    1200,
+  )
+}
+
+function contested(
+  side: Side,
+  states: Int8Array,
+  skip: (i: number) => boolean,
+  place: (p: Vec) => Vec,
+  seenIn: Contested['seenIn'],
+) {
   const { middle: s } = side.reading
   const found = new Map<number, { agree: number; against: number[] }>()
   states.forEach((state, k) => {
-    if (!state) return
     const i = side.sample[k]
+    if (!state || skip(i)) return
     const own = found.get(side.blocks[i]) ?? { agree: 0, against: [] }
     found.set(side.blocks[i], own)
     if (state > 0) own.agree++
@@ -1192,15 +1365,54 @@ function contested(side: Side, states: Int8Array, place: (p: Vec) => Vec, seenIn
     }, [])
 }
 
+function beside({ middle: s, shell }: Reading, [x, y, z]: Vec, [ox, oz]: [number, number]) {
+  const high = shell.floor !== null && y > shell.floor + 1.6
+  for (let step = 0; step <= 8; step++)
+    for (const side of step ? [-1, 1] : [1]) {
+      if (side > 0 && step > 1 && !high) continue
+      const far = side * step * s.size
+      const j = s.find(
+        Math.floor((x + ox * far) / s.size),
+        Math.floor(y / s.size),
+        Math.floor((z + oz * far) / s.size),
+      )
+      if (j < 0 || s.normal[3 * j] * ox + s.normal[3 * j + 2] * oz < 0.9) continue
+      return (x - s.at[3 * j]) * ox + (z - s.at[3 * j + 2]) * oz
+    }
+  return null
+}
+
+function shellsAt(a: Reading, b: Reading, move: Move) {
+  const reverse = back(move)
+  const ways = [
+    { seenIn: 'from' as const, mine: b, theirs: a, m: move, home: (p: Vec) => p },
+    { seenIn: 'to' as const, mine: a, theirs: b, m: reverse, home: (p: Vec) => apply(move, ...p) },
+  ]
+  const [first, second] = ways.map(({ seenIn, mine, theirs, m, home }) => {
+    const found = compareShells(
+      mine.shell,
+      theirs.shell,
+      (x, y, z) => apply(m, x, y, z),
+      (at) => look(theirs.views, ...at),
+      (at, out) => beside(theirs, at, out),
+      wallLimit,
+    )
+    return { ...found, against: found.against.map((one) => ({ ...one, at: home(one.at), seenIn })) }
+  })
+  return {
+    matched: Math.min(first.matched, second.matched),
+    sides: Math.min(first.sides, second.sides),
+    spread: Math.max(first.spread, second.spread),
+    against: [...first.against, ...second.against].sort((p, q) => q.area - p.area),
+  }
+}
+
 function survey(a: Reading, b: Reading): Survey | null {
   const s = b.middle
   const ids = new Map<string, number>()
   const columnsOf = (level: Surface) => numbered(level, columnSize, [0, 2], ids)
   const columns = columnsOf(s)
-  const mass = new Map<number, number>()
-  for (let i = 0; i < s.count; i++) mass.set(columns[i], (mass.get(columns[i]) ?? 0) + s.edge[i])
-  const ranked = [...mass].sort((p, q) => q[1] - p[1] || p[0] - q[0])
-  const held = new Set(ranked.filter((_, i) => i % 3 === 1).map(([id]) => id))
+  const held = keptAside(b, columns)
   const fitting = (i: number) => !held.has(columns[i])
   const sides: [Side, Side] = [sideOf(b, fitting), sideOf(a, () => true)]
   const centre = middlePoint(s, sides[0].quick)
@@ -1218,7 +1430,7 @@ function survey(a: Reading, b: Reading): Survey | null {
         m,
         target,
         true,
-        target === a ? cast : (cast.map((v) => -v) as Vec),
+        target === a ? cast : opposite(cast),
       )
       for (let k = 0; k < states.length; k++) {
         const w = 0.15 + side.reading.middle.edge[side.quick[k]]
@@ -1227,34 +1439,38 @@ function survey(a: Reading, b: Reading): Survey | null {
     }
     return score
   }
-  const proposals = propose(a, b, fitting)
-  const rough = proposals.map((p): Mode => {
+  const blank = {
+    states: [new Int8Array(0), new Int8Array(0)] as Mode['states'],
+    gain: [0, 0, 0] as Vec,
+    evidence: 0,
+  }
+  const rough = propose(a, b, fitting).map((p): Mode => {
     const move = start(p.yaw, p.x, p.y, p.z)
-    return {
-      move,
-      score: quickScore(move),
-      states: [new Int8Array(0), new Int8Array(0)],
-      gain: [0, 0, 0],
-      evidence: 0,
-    }
+    return { ...blank, move, score: quickScore(move) }
   })
   const leader = rough.reduce<Mode | null>((top, m) => (!top || m.score > top.score ? m : top), null)
   if (leader)
     for (const move of comb(a, b, sides[0].quick, centre, leader.move[13]))
-      rough.push({
-        move,
-        score: quickScore(move),
-        states: [new Int8Array(0), new Int8Array(0)],
-        gain: [0, 0, 0],
-        evidence: 0,
-      })
+      rough.push({ ...blank, move, score: quickScore(move) })
   const wide = columnsOf(b.coarse)
   const wideList = spaced(
     indices(b.coarse.count, (i) => !held.has(wide[i])),
     1200,
   )
-  const midList = spaced(indices(s.count, fitting), 4000)
-  const shortList = spaced([...midList], 2000)
+  const shortList = spaced(indices(s.count, fitting), 2000)
+  const fixedWide = spaced(
+    indices(b.coarse.count, (i) => !held.has(wide[i]) && !!b.fixed.coarse[i]),
+    1200,
+  )
+  const fixedShort = spaced(
+    indices(s.count, (i) => fitting(i) && !!b.fixed.middle[i]),
+    2000,
+  )
+  const fineColumns = columnsOf(b.fine)
+  const fixedNear = spaced(
+    indices(b.fine.count, (i) => !held.has(fineColumns[i]) && !!b.fixed.fine[i]),
+    4000,
+  )
   const refined: Mode[] = []
   for (const m of distinct(rough, centre, 120, 0.12, 4)) {
     const pivot = apply(m.move, ...centre)
@@ -1262,79 +1478,142 @@ function survey(a: Reading, b: Reading): Survey | null {
     const second = first && fit(s, shortList, a.middle, first.move, { rounds: 8, freedom: 4, pivot })
     if (second) refined.push({ ...m, move: second.move, gain: second.gain, score: quickScore(second.move) })
   }
-  const modes = distinct(refined, centre, 40)
-  if (!modes.length) return null
-  for (const m of modes) {
-    const opposite = m.gain.map((v) => -v) as Vec
-    m.states = [
-      judge(s, sides[0].sample, m.move, a, false, m.gain),
-      judge(a.middle, sides[1].sample, back(m.move), b, false, opposite),
-    ]
+  const loose = distinct(refined, centre, 40)
+  if (!loose.length) return null
+  const settle = (from: Move) => {
+    const pivot = apply(from, ...centre)
+    const first = fit(b.coarse, fixedWide, a.coarse, from, {
+      rounds: 8,
+      freedom: 4,
+      pivot,
+      only: a.fixed.coarse,
+    })
+    return (
+      first &&
+      fit(s, fixedShort, a.middle, first.move, { rounds: 10, freedom: 4, pivot, only: a.fixed.middle })
+    )
   }
-  const tallies = weigh(modes, sides)
-  const order = modes
-    .map((mode, i) => ({
-      mode,
-      tallies: tallies[i],
-      evidence: (tallies[i][0].total + tallies[i][1].total) / 2,
+  const statesAt = (move: Move, gain: Vec): Mode['states'] => [
+    judge(s, sides[0].sample, move, a, false, gain),
+    judge(a.middle, sides[1].sample, back(move), b, false, opposite(gain)),
+  ]
+  const modes: Mode[] = []
+  for (const m of loose) {
+    modes.push({ ...m, states: statesAt(m.move, m.gain) })
+    const settled = settle(m.move)
+    if (settled && modes.every((o) => apart(o.move, settled.move, centre).metres > 0.015))
+      modes.push({ ...m, move: settled.move, states: statesAt(settled.move, m.gain) })
+  }
+  const order = weigh(modes, sides)
+    .map(([p, q], i) => ({
+      mode: modes[i],
+      evidence: (p.total + q.total) / 2,
+      conflict: (p.conflict + q.conflict) / Math.max(1e-9, p.agree + q.agree + p.conflict + q.conflict),
     }))
     .sort((p, q) => q.evidence - p.evidence)
-  const best = order[0]
-  const near = best.mode.states[0].reduce((list, state, k) => {
-    if (state > 0) list.push(sides[0].sample[k])
-    return list
-  }, [] as number[])
+  const kin = (p: Move, q: Move) => {
+    const { metres, degrees } = apart(p, q, centre)
+    return metres < 0.4 && degrees < 8
+  }
+  const least = Math.max(4, 0.05 * order[0].evidence)
+  const families: {
+    mode: Mode
+    evidence: number
+    conflict: number
+    against: (Against & { seenIn: 'from' | 'to' })[]
+  }[] = []
+  for (const one of order) {
+    if (families.length >= 12 || families.some((f) => kin(f.mode.move, one.mode.move))) continue
+    const own = order.filter((o) => kin(o.mode.move, one.mode.move)).slice(0, 6)
+    const judged = own.map((o) => ({ ...o, shell: shellsAt(a, b, o.mode.move) }))
+    if (families.length < 6 && judged.every((o) => o.shell.against.length)) {
+      const found = locate(
+        b,
+        { middle: fixedShort, fine: fixedNear },
+        a,
+        one.mode.move,
+        4,
+        one.mode.gain,
+        0.48,
+      )
+      if (found)
+        judged.push({ ...one, mode: { ...one.mode, move: found.move }, shell: shellsAt(a, b, found.move) })
+    }
+    const sound = judged.filter((o) => !o.shell.against.length)
+    const pool = sound.length ? sound : judged
+    const chosen = pool.reduce((p, q) =>
+      q.shell.matched > p.shell.matched + 1 ||
+      (q.shell.matched >= p.shell.matched - 1 && q.shell.spread < p.shell.spread - 0.01)
+        ? q
+        : p,
+    )
+    families.push({
+      mode: chosen.mode,
+      evidence: one.evidence,
+      conflict: Math.min(...own.map((o) => o.conflict)),
+      against: chosen.shell.against,
+    })
+    if (one.evidence < least) break
+  }
+  const best =
+    families.find((f) => !f.against.length && f.evidence >= 0.5 * families[0].evidence) ?? families[0]
+  const { gain } = best.mode
+  const near: number[] = []
+  best.mode.states[0].forEach((state, k) => {
+    if (state > 0) near.push(sides[0].sample[k])
+  })
   const pivot = apply(best.mode.move, ...middlePoint(s, near.length ? near : sides[0].quick))
-  const fineColumns = columnsOf(b.fine)
   const keep = new Set(near.map((i) => columns[i]))
-  const fineList = spaced(
-    indices(b.fine.count, (i) => !held.has(fineColumns[i]) && keep.has(fineColumns[i])),
+  const fixedMiddle = spaced(
+    indices(s.count, (i) => fitting(i) && !!b.fixed.middle[i]),
+    4000,
+  )
+  const fixedFine = spaced(
+    indices(b.fine.count, (i) => !held.has(fineColumns[i]) && keep.has(fineColumns[i]) && !!b.fixed.fine[i]),
     14000,
   )
   const close = (from: Move, freedom: 4 | 6) => {
-    const first = fit(s, midList, a.middle, from, { rounds: 6, freedom, pivot })
+    const first = fit(s, fixedMiddle, a.middle, from, { rounds: 8, freedom, pivot, only: a.fixed.middle })
     return (
-      first && fit(b.fine, fineList, a.fine, first.move, { rounds: 10, freedom, pivot, columns: fineColumns })
+      first &&
+      fit(b.fine, fixedFine, a.fine, first.move, {
+        rounds: 10,
+        freedom,
+        pivot,
+        columns: fineColumns,
+        only: a.fixed.fine,
+      })
     )
   }
+  const level = close(best.mode.move, 4)
+  if (!level) return null
+  const mineMoved = movedIn(b, a, level.move, gain)
+  const theirsMoved = movedIn(a, b, back(level.move), opposite(gain))
+  const still = (i: number) => !mineMoved.moved.has(mineMoved.group[i])
   const byColumn = new Map<number, number[]>()
-  for (let i = 0; i < b.fine.count; i++) {
-    if (!keep.has(fineColumns[i])) continue
-    const own = byColumn.get(fineColumns[i])
+  for (let i = 0; i < s.count; i++) {
+    if (!still(i)) continue
+    const own = byColumn.get(columns[i])
     if (own) own.push(i)
-    else byColumn.set(fineColumns[i], [i])
+    else byColumn.set(columns[i], [i])
   }
-  const standing = new Map<number, [number, number]>()
-  best.mode.states[0].forEach((state, k) => {
-    if (!state) return
-    const column = columns[sides[0].sample[k]]
-    const own = standing.get(column) ?? [0, 0]
-    own[state > 0 ? 0 : 1] += sides[0].weight[k]
-    standing.set(column, own)
-  })
   const spotsAt = (move: Move) =>
-    [...byColumn].flatMap(([column, list]): Spot[] => {
-      const some = spaced(list, 1500)
-      const middle = middlePoint(b.fine, some)
-      const at = apply(move, ...middle)
-      const local = fit(b.fine, some, a.fine, move, { rounds: 8, freedom: 3, pivot: at })
-      const [agree, conflict] = standing.get(column) ?? [0, 0]
-      if (!local) return []
-      const moved = apply(local.move, ...middle)
-      const least = eigen(local.stiffness)[0]
+    [...byColumn].flatMap(([column, own]): Spot[] => {
+      const list = spaced(own, 500)
+      if (own.length < 40 || !rich(s, list)) return []
+      const states = judge(s, list, move, a, false, gain)
+      const seen = states.reduce((n, state) => n + Math.abs(state), 0)
+      if (seen < 30 || seen < 0.4 * list.length) return []
+      const found = locate(b, { middle: list, fine: finer(b, Int32Array.from(own)) }, a, move, 3, gain)
       return [
         {
-          at,
-          offset: Math.hypot(...moved.map((v, k) => v - at[k])),
-          weakest: least > 0 ? 1 / Math.sqrt(least) : Infinity,
-          agree,
-          conflict,
+          at: apply(move, ...middlePoint(s, list)),
+          metres: found?.found ? found.metres : searchReach,
+          found: !!found?.found && found.metres < 0.06,
           held: held.has(column),
         },
       ]
     })
-  const level = close(best.mode.move, 4)
-  if (!level) return null
   let chosen = level
   let spots = spotsAt(level.move)
   let tilt: Survey['tilt'] = null
@@ -1344,8 +1623,8 @@ function survey(a: Reading, b: Reading): Survey | null {
     const degrees = (Math.acos(Math.min(1, tilted.move[5])) * 180) / Math.PI
     const again = spotsAt(tilted.move)
     const rms = (list: Spot[]) => {
-      const own = list.filter((p) => !p.held && p.weakest < firm && p.conflict < p.agree)
-      return own.length < 3 ? null : Math.sqrt(own.reduce((n, p) => n + p.offset ** 2, 0) / own.length)
+      const own = list.filter((p) => !p.held && p.found)
+      return own.length < 3 ? null : Math.sqrt(own.reduce((n, p) => n + p.metres ** 2, 0) / own.length)
     }
     const [before, after] = [rms(spots), rms(again)]
     const used =
@@ -1361,18 +1640,28 @@ function survey(a: Reading, b: Reading): Survey | null {
       spots = again
     }
   }
-  const contrary = [...standing]
-    .filter(([, [agree, conflict]]) => conflict > agree && conflict > 2)
-    .map(([id]) => id)
-  const portion = (states: Int8Array) =>
-    states.reduce((n, state) => n + Number(state > 0), 0) / Math.max(1, states.length)
-  const witnesses = (side: Side, states: Int8Array) => {
+  const aside = heldShift(a, b, chosen.move, gain, (i) => held.has(columns[i]))
+  const states = statesAt(chosen.move, gain)
+  const shell = shellsAt(a, b, chosen.move)
+  best.against = shell.against
+  const skips = [still, (i: number) => !theirsMoved.moved.has(theirsMoved.group[i])]
+  let [agree, conflict] = [0, 0]
+  states.forEach((own, at) => {
+    own.forEach((state, k) => {
+      if (!state || !skips[at](sides[at].sample[k])) return
+      if (state > 0) agree += sides[at].weight[k]
+      else conflict += sides[at].weight[k]
+    })
+  })
+  const portion = (own: Int8Array) =>
+    own.reduce((n, state) => n + Number(state > 0), 0) / Math.max(1, own.length)
+  const witnesses = (side: Side, own: Int8Array) => {
     const surface = side.reading.middle
     return side.reading.views
       .map((view) => {
         let n = 0
-        for (let k = 0; k < states.length; k += 2)
-          if (states[k] > 0) {
+        for (let k = 0; k < own.length; k += 2)
+          if (own[k] > 0) {
             const i = side.sample[k]
             n += meets(view, surface.at[3 * i], surface.at[3 * i + 1], surface.at[3 * i + 2]) * side.weight[k]
           }
@@ -1383,40 +1672,122 @@ function survey(a: Reading, b: Reading): Survey | null {
       .filter((v) => v.n > 0)
       .map((v) => v.index)
   }
-  const [mine, theirs] = best.mode.states
   return {
-    modes: order.map(({ mode, tallies: [p, q], evidence }) => ({
+    modes: [best, ...families.filter((f) => f !== best)].map(({ mode, evidence, conflict, against }) => ({
       move: mode.move,
       evidence,
-      conflict: (p.conflict + q.conflict) / Math.max(1e-9, p.agree + q.agree + p.conflict + q.conflict),
+      conflict,
+      against,
     })),
     move: chosen.move,
     pivot,
     spread: spreadOf(chosen),
     spots,
-    shared: { from: portion(mine), to: portion(theirs) },
+    shift: aside,
+    hold: holdOf(chosen.stiffness),
+    matched: shell.matched,
+    sides: shell.sides,
+    wallSpread: shell.spread,
+    conflict: conflict / Math.max(1e-9, agree + conflict),
+    shared: { from: portion(states[0]), to: portion(states[1]) },
     tilt,
-    against: {
-      heldOut: contrary.filter((column) => held.has(column)).length,
-      fit: contrary.filter((column) => !held.has(column)).length,
-    },
-    frames: { from: witnesses(sides[0], mine), to: witnesses(sides[1], theirs) },
+    frames: { from: witnesses(sides[0], states[0]), to: witnesses(sides[1], states[1]) },
+    moved: [
+      ...[...mineMoved.moved.values()].map((m) => ({ ...m, seenIn: 'from' as const })),
+      ...[...theirsMoved.moved.values()].map((m) => ({
+        at: apply(chosen.move, ...m.at),
+        metres: m.metres,
+        seenIn: 'to' as const,
+      })),
+    ],
     contested: [
-      ...contested(sides[0], mine, (p) => apply(chosen.move, ...p), 'from'),
-      ...contested(sides[1], theirs, (p) => p, 'to'),
+      ...contested(
+        sides[0],
+        states[0],
+        (i) => !skips[0](i),
+        (p) => apply(chosen.move, ...p),
+        'from',
+      ),
+      ...contested(
+        sides[1],
+        states[1],
+        (i) => !skips[1](i),
+        (p) => p,
+        'to',
+      ),
     ],
   }
 }
 
-export const alignMethod = 'kumo-align/1'
+const opposite = (gain: Vec) => gain.map((v) => -v) as Vec
+
+function keptAside(reading: Reading, columns: Int32Array) {
+  const { middle: s, fixed } = reading
+  const mass = new Map<number, { edge: number; facing: number[] }>()
+  for (let i = 0; i < s.count; i++) {
+    const own = mass.get(columns[i]) ?? { edge: 0, facing: [0, 0, 0, 0, 0] }
+    mass.set(columns[i], own)
+    own.edge += s.edge[i]
+    if (!fixed.middle[i] || Math.abs(s.normal[3 * i + 1]) > 0.3) continue
+    const quarter = Math.round(Math.atan2(s.normal[3 * i], s.normal[3 * i + 2]) / (Math.PI / 2))
+    own.facing[1 + ((quarter + 4) % 4)]++
+  }
+  const groups = new Map<number, [number, number][]>()
+  for (const [id, { edge, facing }] of mass) {
+    const kind = facing.reduce((most, n, i) => (n > Math.max(20, facing[most]) ? i : most), 0)
+    const own = groups.get(kind) ?? []
+    own.push([id, edge])
+    groups.set(kind, own)
+  }
+  const held = new Set<number>()
+  for (const own of groups.values())
+    own
+      .sort((p, q) => q[1] - p[1] || p[0] - q[0])
+      .forEach(([id], i) => {
+        if (i % 3 === 1) held.add(id)
+      })
+  return held
+}
+
+function heldShift(
+  a: Reading,
+  b: Reading,
+  move: Move,
+  gain: Vec,
+  held: (i: number) => boolean,
+): Survey['shift'] {
+  const s = b.middle
+  const own = indices(s.count, (i) => held(i) && !!b.fixed.middle[i])
+  if (own.length < 60) return null
+  const found = locate(
+    b,
+    { middle: spaced(own, 3000), fine: finer(b, Int32Array.from(own)) },
+    a,
+    move,
+    4,
+    gain,
+  )
+  if (!found) return null
+  return {
+    metres: found.found ? found.metres : searchReach,
+    degrees: apart(move, found.move, [0, 0, 0]).degrees,
+    hold: found.hold,
+  }
+}
+
+export const alignMethod = 'kumo-align/2'
 const leastEvidence = 45
-const mostConflict = 0.12
+const mostConflict = 0.03
 const leastPlaces = 4
-const leastHeld = 2
-const mostHeldMetres = 0.07
+const leastFound = 0.5
+const mostHeldMetres = 0.04
+const leastHold = 0.02
+const leastWall = 1
+const leastSides = 3
 
 type Sampled = { recordingId: string; frames: number; ofFrames: number; samples: number; limited: boolean }
 export type Candidate = { transform: number[]; yawDegrees: number; evidence: number; conflictShare: number }
+type Residual = { places: number; found: number; share: number; medianMetres: number; worstMetres: number }
 export type Alignment = {
   method: string
   from: string
@@ -1424,13 +1795,12 @@ export type Alignment = {
   transform: number[]
   yawDegrees: number
   uncertainty: { metresAtPivot: number; degrees: number; pivot: number[] }
-  residual: Record<
-    'heldOut' | 'fit',
-    { places: number; disagreeing: number; medianMetres: number; worstMetres: number }
-  >
+  residual: { heldOut: Residual & { shiftMetres: number }; fit: Residual }
   places: number
   overlap: { ofFrom: number; ofTo: number }
   tilt: { degrees: number; corrected: boolean }
+  walls: { sharedSquareMetres: number; mismatchMetres: number }
+  moved: Shifted[]
   disagreeing: Contested[]
   runnerUp: (Candidate & { metresApart: number }) | null
   evidence: number
@@ -1455,24 +1825,26 @@ const candidateOf = (mode: Survey['modes'][number]): Candidate => ({
   conflictShare: round(mode.conflict, 3),
 })
 
-function residual(spots: Spot[], disagreeing: number) {
-  const offsets = spots.map((s) => s.offset).sort((p, q) => p - q)
+function residual(spots: Spot[]): Residual {
+  const metres = spots.map((s) => s.metres).sort((p, q) => p - q)
+  const found = spots.filter((s) => s.found)
   return {
-    places: offsets.length,
-    disagreeing,
-    medianMetres: round(offsets[offsets.length >> 1] ?? 0),
-    worstMetres: round(offsets.at(-1) ?? 0),
+    places: spots.length,
+    found: found.length,
+    share: round(found.length / Math.max(1, spots.length), 3),
+    medianMetres: round(metres[(metres.length - 1) >> 1] ?? 0),
+    worstMetres: round(metres.at(-1) ?? 0),
   }
 }
 
 function doubt(found: Survey, spread: Spread, spots: Spot[]) {
   const { pivot, tilt } = found
   const n = spots.length
-  const rms = Math.sqrt(spots.reduce((sum, s) => sum + s.offset ** 2, 0) / n)
+  const rms = Math.sqrt(spots.reduce((sum, s) => sum + s.metres ** 2, 0) / n)
   const arm = Math.sqrt(
     spots.reduce((sum, s) => sum + (s.at[0] - pivot[0]) ** 2 + (s.at[2] - pivot[2]) ** 2, 0) / n,
   )
-  const each = rms * Math.sqrt(1 / n + 0.1)
+  const each = Math.hypot(rms * Math.sqrt(1 / n + 0.1), (found.shift?.metres ?? 0) / 3, found.wallSpread / 3)
   const turn = ((each / Math.max(0.3, arm)) * 180) / Math.PI
   return {
     metresAtPivot: round(3.5 * Math.hypot(each, spread.metres) + 0.004),
@@ -1523,32 +1895,78 @@ const joined = (p: Move, q: Move): Move =>
 const doorway =
   'Film from the doorway so both rooms are in one shot, or start the next recording in the room already scanned and walk through.'
 
+const again =
+  'Walk slowly past the part both recordings share, one to three metres away, so furniture, pictures and corners there are filmed from more than one side.'
+const corner =
+  'Film the shared room so that walls facing two ways are in view, with a corner, a door or a window among them.'
+
 export function alignRecordings(from: Reading, to: Reading): Alignment {
-  if (from.recordingId === to.recordingId)
-    throw new Refusal(
-      'same_recording',
-      'Both names are the same recording. Give two recordings of the place.',
-      'request',
-    )
+  if (from.recordingId === to.recordingId) throw sameRecording()
   const sampled = { from: sampledOf(from), to: sampledOf(to) }
   const found = survey(to, from)
   const best = found?.modes[0]
-  if (!found || !best || best.conflict > mostConflict || best.evidence < 6)
+  const apartFrom = (m: Survey['modes'][number]) =>
+    apart(
+      (best as Survey['modes'][number]).move,
+      m.move,
+      apply(back((best as Survey['modes'][number]).move), ...(found as Survey).pivot),
+    )
+  if (found && best?.against.length && best.evidence >= leastEvidence / 2 && best.conflict <= 0.2) {
+    const [worst] = best.against
+    const nextView =
+      'If this is one room, scan all of it again in one recording, with every wall in view, and align that. If it is two rooms, film from the doorway between them.'
+    throw refuse(
+      'walls_disagree',
+      `The furniture looks alike, but a wall does not fit: ${worst.metres === null ? `one recording saw ${round(worst.area, 1)} square metres of it and the other looked straight through` : `the two recordings put it ${round(Math.abs(worst.metres) * 100, 0)} cm apart`}. These are probably different rooms. ${nextView}`,
+      {
+        nextView,
+        walls: best.against.slice(0, 8).map((w) => ({
+          at: w.at.map((v) => round(v, 2)),
+          squareMetres: round(w.area, 1),
+          reason: w.reason,
+          ...(w.metres === null ? {} : { metresApart: round(Math.abs(w.metres), 3) }),
+          seenIn: w.seenIn,
+        })),
+        sampled,
+      },
+    )
+  }
+  if (
+    found &&
+    best &&
+    !best.against.length &&
+    found.conflict > mostConflict &&
+    best.evidence >= leastEvidence
+  ) {
+    const nextView =
+      'If this is one room, scan all of it again in one recording and align that. If it is two rooms, film from the doorway between them.'
+    throw refuse(
+      'contents_disagree',
+      `The walls and some furniture fit, but too much of the rest does not: ${round(found.conflict * 100, 0)} per cent of what both recordings saw contradicts the other. These may be different rooms. ${nextView}`,
+      {
+        nextView,
+        disagreeing: found.contested.map(({ at, seenIn }) => ({ at: at.map((v) => round(v, 2)), seenIn })),
+        conflictShare: round(found.conflict, 3),
+        sampled,
+      },
+    )
+  }
+  if (!found || !best || best.against.length || found.conflict > mostConflict || best.evidence < 6)
     throw refuse(
       'no_overlap',
       `Kumo found no way to place one recording against the other that both agree with, so they stay apart. ${doorway}`,
       { nextView: doorway, sampled },
     )
   const { pivot, spots } = found
-  const apartFrom = (m: Survey['modes'][number]) => apart(best.move, m.move, apply(back(best.move), ...pivot))
   const rivals = found.modes
     .slice(1)
-    .filter(
-      (m) =>
-        (m.conflict <= 0.2 &&
-          (m.evidence >= 0.6 * best.evidence ||
-            (best.evidence - m.evidence < 20 && m.evidence > 0.5 * best.evidence))) ||
-        (m.conflict <= 0.08 && m.evidence >= 0.35 * best.evidence),
+    .filter((m) =>
+      m.against.length
+        ? m.evidence > best.evidence && m.conflict <= 0.2
+        : (m.conflict <= 0.2 &&
+            (m.evidence >= 0.6 * best.evidence ||
+              (best.evidence - m.evidence < 20 && m.evidence > 0.5 * best.evidence))) ||
+          (m.conflict <= 0.08 && m.evidence >= 0.35 * best.evidence),
     )
   if (rivals.length) {
     const { metres, degrees } = apartFrom(rivals[0])
@@ -1577,32 +1995,50 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       },
     )
   }
-  const sharp = spots.filter((s) => s.weakest < firm)
-  const agreeing = sharp.filter((s) => s.conflict <= s.agree)
-  const heldOut = agreeing.filter((s) => s.held)
+  const good = spots.filter((s) => s.found)
+  const shiftMetres = round(found.shift?.metres ?? searchReach)
   const residuals = {
-    heldOut: residual(heldOut, found.against.heldOut),
-    fit: residual(
-      agreeing.filter((s) => !s.held),
-      found.against.fit,
-    ),
+    heldOut: { ...residual(spots.filter((s) => s.held)), shiftMetres },
+    fit: residual(spots.filter((s) => !s.held)),
   }
-  if (
-    !found.spread ||
-    best.evidence < leastEvidence ||
-    agreeing.length < leastPlaces ||
-    heldOut.length < leastHeld ||
-    found.against.heldOut > heldOut.length ||
-    residuals.heldOut.medianMetres > mostHeldMetres
-  ) {
-    const nextView =
-      'Walk slowly past the part both recordings share, one to three metres away, so furniture, pictures and corners there are filmed from more than one side.'
-    throw refuse(
+  const { heldOut } = residuals
+  const walls = { sharedSquareMetres: round(found.matched, 1), mismatchMetres: round(found.wallSpread, 3) }
+  const weak = (reason: string, nextView: string) =>
+    refuse(
       'weak_overlap',
-      `The recordings may meet, but only ${agreeing.length} separate places support it and ${heldOut.length} of those were kept aside to check it. That is too little to rely on. ${nextView}`,
-      { nextView, candidates: [candidateOf(best)], residual: residuals, places: agreeing.length, sampled },
+      `The recordings may meet, but ${reason} That is too little to rely on. ${nextView}`,
+      {
+        nextView,
+        candidates: [candidateOf(best)],
+        residual: residuals,
+        walls,
+        places: good.length,
+        sampled,
+      },
     )
-  }
+  if (found.matched < leastWall || found.hold < leastHold || !found.shift || found.shift.hold < leastHold / 2)
+    throw weak(
+      'the walls and floor they share do not fix the position in every direction, and furniture can have moved.',
+      corner,
+    )
+  if (
+    (heldOut.places > 0 && heldOut.share < leastFound) ||
+    heldOut.medianMetres > mostHeldMetres ||
+    shiftMetres > mostHeldMetres
+  )
+    throw weak(
+      `the parts kept aside to check it do not fit: ${heldOut.found} of ${heldOut.places} places were found where they should be, and their walls and floor want to be ${round(shiftMetres, 2)} m away.`,
+      again,
+    )
+  if (found.sides < leastSides)
+    throw weak(
+      'they share walls on only two sides, so a room of another size with the same corner would look the same.',
+      'Film the shared room until walls on at least three sides of it are in view.',
+    )
+  const moved = found.moved.filter((m) => m.seenIn === 'from').length
+  if (!found.spread || best.evidence < leastEvidence || good.length + moved < leastPlaces)
+    throw weak(`only ${good.length + moved} separate places support it.`, again)
+  const uncertainty = doubt(found, found.spread, good)
   const runnerUp = found.modes[1]
   return {
     method: alignMethod,
@@ -1610,33 +2046,80 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     to: to.recordingId,
     transform: rigid(found.move),
     yawDegrees: headingOf(found.move),
-    uncertainty: doubt(found, found.spread, agreeing),
+    uncertainty,
     residual: residuals,
-    places: agreeing.length,
+    places: good.length,
     overlap: { ofFrom: round(found.shared.from, 3), ofTo: round(found.shared.to, 3) },
     tilt: { degrees: round(found.tilt?.degrees ?? 0, 3), corrected: !!found.tilt?.used },
+    walls,
+    moved: found.moved
+      .filter((m) => m.metres > Math.max(0.03, uncertainty.metresAtPivot))
+      .map((m) => ({ at: m.at.map((v) => round(v, 2)), metres: round(m.metres, 3), seenIn: m.seenIn })),
     disagreeing: found.contested.map(({ at, seenIn }) => ({ at: at.map((v) => round(v, 2)), seenIn })),
     runnerUp: runnerUp
       ? { ...candidateOf(runnerUp), metresApart: round(apartFrom(runnerUp).metres, 2) }
       : null,
     evidence: round(best.evidence, 1),
-    conflictShare: round(best.conflict, 3),
+    conflictShare: round(found.conflict, 3),
     frames: found.frames,
     sampled,
   }
 }
 
-type Mapped = ReturnType<typeof mapSpace>
+export const sameRecording = () =>
+  new Refusal(
+    'same_recording',
+    'Both names are the same recording. Give two recordings of the place.',
+    'request',
+  )
 
-export function requirePlaced(target: Mapped): asserts target is Extract<Mapped, { known: true }> {
-  if (!target.known)
-    throw refuse(
-      'unknown_alignment',
-      `The recording to align to has no place in the place frame yet. ${target.message} If it should set the frame, run ./kumo places map-space PLACE RECORDING --yaw 0 --within-metres 0 --within-degrees 0 --by stated --evidence "This scan sets the place frame", then try again.`,
-    )
+type Mapped = ReturnType<typeof mapSpace>
+type Trail = {
+  recordingId: string
+  unlinkedAt: string | null
+  space: {
+    id: string
+    mapping: string
+    by: string
+    current: boolean
+    from: number | null
+    to: number | null
+    transform: number[] | null
+    evidence: string
+  }[]
 }
 
-type Trail = { recordingId: string; space: { current: boolean; evidence: string }[] }
+const short = (id: string) => id.slice(0, 14)
+const live = (trail: Trail | undefined) => trail?.space.filter((v) => v.current) ?? []
+const standsOn = (evidence: string) => {
+  const found = /^kumo-align\/\d+ against ([\w-]+), mapping ([\w-]+)@\d+\./.exec(evidence)
+  return found && { recording: found[1], mapping: found[2] }
+}
+
+export function requirePlaced(target: Mapped, from: string, to: string, recordings: Trail[]) {
+  if (target.known) return
+  const placed = recordings.filter((r) => !r.unlinkedAt && live(r).some((v) => v.transform))
+  const other = placed.find((r) => r.recordingId === from) ?? placed.find((r) => r.recordingId !== to)
+  const advice: Record<string, () => string> = {
+    no_mapping: () =>
+      !other
+        ? 'No recording of this place sets its frame yet. If the one to align to should, run ./kumo places map-space PLACE RECORDING --yaw 0 --within-metres 0 --within-degrees 0 --by stated --evidence "This scan sets the place frame", then try again.'
+        : other.recordingId === from
+          ? `The place already has a frame, and the recording you gave first stands in it. Align the other way round: ./kumo places align PLACE ${short(to)} --to ${short(from)} --save.`
+          : `The place already has a frame, and neither recording stands in it yet. First align the one to align to with a recording that does: ./kumo places align PLACE ${short(to)} --to ${short(other.recordingId)} --save.`,
+    time_needed: () => {
+      const [first] = live(recordings.find((r) => r.recordingId === to)).filter((v) => v.transform)
+      return `Its space mapping ${first?.id ?? ''} covers only part of it${first ? `, from ${first.from ?? 0} s to ${first.to === null ? 'the end' : `${first.to} s`}` : ''}, and an alignment uses the whole recording. If the mapping holds throughout, correct it with --mapping and --whole. Otherwise align to another recording.`
+    },
+    withdrawn: () =>
+      'Its space mapping was corrected to unknown, so it can no longer carry another recording. Align to another recording, or give this one a new mapping first.',
+  }
+  throw refuse(
+    'unknown_alignment',
+    `Nothing was saved. ${(advice[target.reason] ?? (() => target.message))()}`,
+    { reason: target.reason, recordingId: to },
+  )
+}
 
 export function requireUncircular(from: string, to: string, recordings: Trail[]) {
   const met = new Set<string>()
@@ -1649,15 +2132,41 @@ export function requireUncircular(from: string, to: string, recordings: Trail[])
       )
     if (met.has(id)) continue
     met.add(id)
-    for (const { current, evidence } of recordings.find((r) => r.recordingId === id)?.space ?? []) {
-      const parent = /^kumo-align\/\d+ against ([\w-]+),/.exec(evidence)?.[1]
-      if (current && parent) waiting.push(parent)
+    for (const { evidence } of live(recordings.find((r) => r.recordingId === id))) {
+      const parent = standsOn(evidence)?.recording
+      if (parent) waiting.push(parent)
     }
   }
 }
 
-export function inPlace(found: Alignment, target: Mapped) {
-  requirePlaced(target)
+export function replacing(from: string, recordings: Trail[]) {
+  const own = live(recordings.find((r) => r.recordingId === from))
+  const given = own.find((v) => v.by !== 'inferred')
+  if (given)
+    throw refuse(
+      'mapping_kept',
+      `This recording already has a ${given.by} space mapping, ${given.id}. An alignment is inferred, so Kumo will not replace it unless you name it: add --mapping ${given.mapping}. Nothing was changed.`,
+      { mapping: given.id, by: given.by },
+    )
+  return recordings
+    .filter((r) => r.recordingId !== from && !r.unlinkedAt)
+    .filter((r) =>
+      live(r).some((v) => {
+        const base = standsOn(v.evidence)
+        return base?.recording === from || own.some((o) => o.mapping === base?.mapping)
+      }),
+    )
+    .map((r) => r.recordingId)
+}
+
+export const mappingNeeded = (mapping: string, others: string[]) =>
+  refuse(
+    'mapping_needed',
+    `Other recordings were placed from this one's space mapping ${mapping}: ${others.map(short).join(', ')}. Changing it would leave them where they were. To change it anyway, add --mapping ${mapping.split('@')[0]}, then align each of them again. Nothing was changed.`,
+    { mapping, recordings: others },
+  )
+
+export function inPlace(found: Alignment, target: Extract<Mapped, { known: true }>) {
   const { metresAtPivot, degrees, pivot } = target.uncertainty
   const { uncertainty, residual: checked, frames } = found
   const centre = apply(target.transform, ...(uncertainty.pivot as Vec))
