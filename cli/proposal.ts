@@ -1,6 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { type FileHandle, mkdir, open, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { type FileHandle, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Scan } from '../core/capture.ts'
@@ -30,9 +29,10 @@ import {
   unreadRecords,
   unreadWarning,
 } from '../core/proposal.ts'
-import { type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
+import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
 import { fold } from '../core/rooms.ts'
-import { fileRefusal, fileSource, readReference, requireInput } from './files.ts'
+import { readReference, requireInput } from './files.ts'
+import { withOpened } from './kept.ts'
 import { resolveScan, settingsFolder, takeLock } from './rooms.ts'
 
 const help =
@@ -44,6 +44,25 @@ const invalid = (message: string) => new Refusal('invalid_argument', message, 'r
 
 type Room = { opened: OpenedScan; scan: Scan; recording: Recording }
 
+const digests = new WeakMap<Scan, Promise<string>>()
+
+async function hashOf({ source }: Scan) {
+  const hash = createHash('sha256')
+  for (let at = 0; at < source.size; at += 1 << 23)
+    hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
+  return hash.digest('hex')
+}
+
+function digestOf(scan: Scan) {
+  let digest = digests.get(scan)
+  if (!digest) {
+    digest = hashOf(scan)
+    digests.set(scan, digest)
+    digest.catch(() => digests.delete(scan))
+  }
+  return digest
+}
+
 async function withRoom<T>(input: string, use: (room: Room) => Promise<T>): Promise<T> {
   const path = await resolveScan(input)
   const unsupported = () =>
@@ -53,31 +72,19 @@ async function withRoom<T>(input: string, use: (room: Room) => Promise<T>): Prom
       'unsupported',
     )
   if (await requireInput(path)) throw unsupported()
-  let file: FileHandle
-  try {
-    file = await open(path, constants.O_RDONLY)
-  } catch (e) {
-    throw fileRefusal(e, 'input')
-  }
-  try {
-    const source = fileSource(file, (await file.stat()).size)
-    const opened = await openRecording(source, { video: true, continuous: true })
+  return withOpened(path, async ({ opened, scan }) => {
     if ('continuous' in opened) throw unsupported()
-    if (opened.format !== 'KUMO')
+    if (!scan || opened.format !== 'KUMO')
       throw new Refusal(
         'missing_scale',
         'This clip has no depth or scale, so positions in metres would mean nothing. Make the proposal on a KUMO/1 scan of the place.',
         'unavailable',
         { recordingId: opened.recordingId, format: opened.format },
       )
-    const hash = createHash('sha256')
-    for (let at = 0; at < source.size; at += 1 << 23)
-      hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
-    const recording = { recordingId: opened.recordingId, sha256: hash.digest('hex'), bytes: source.size }
-    return await use({ opened, scan: { ...opened.index, source }, recording })
-  } finally {
-    await file.close()
-  }
+    const sha256 = await digestOf(scan)
+    const recording = { recordingId: opened.recordingId, sha256, bytes: scan.source.size }
+    return use({ opened, scan, recording })
+  })
 }
 
 async function readJson<T>(path: string): Promise<T | null> {

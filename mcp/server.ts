@@ -3,7 +3,10 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { keepPicture } from '../cli/keep.ts'
+import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
+import { briefObjects } from '../cli/object.ts'
+import { renderOverlay } from '../cli/overlay.ts'
 import { renderPicture } from '../cli/picture.ts'
 import { renderBrief } from '../cli/plan.ts'
 import { listPlaces } from '../cli/places.ts'
@@ -19,6 +22,7 @@ import { findRoom, findScan, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
+import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
 import { axes } from '../core/size.ts'
@@ -28,9 +32,11 @@ const instructions = [
   'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
+  '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
+  '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
   'Give sizes as say words them, with at least one range and the photographs (frames) it was read from. Say what was not seen: walls that may go on past where the scan stops, hatching, a missing ceiling, hidden sides. Unknown stays unknown. Never fill it in.',
@@ -54,6 +60,7 @@ const along = z.enum(axes)
 const fit = z.number().positive().describe('Length to fit, in metres.')
 const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
 const mostImageBytes = 650_000
+const mostSetBytes = 210_000
 const videos =
   'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
@@ -247,6 +254,47 @@ function proposalTools(server: McpServer) {
   )
 }
 
+function overlayTool(server: McpServer) {
+  server.registerTool(
+    'show_proposal',
+    {
+      description:
+        'Show one revision of a proposal on the room: the plan from above, a 3D view and an original photograph, with the same pink marks and labels. Use it to show where equipment goes and how a path runs. Pink is proposed and not in the room. A thin pale line is behind something, and a hollow one may be. Each picture has its own file, and say tells what is visible, hidden or outside in it. Pass that on. shares are good to within sharesWithin. A mark without a name has a number, the same in every picture, listed below the picture. Kumo chooses the photograph and the angle, and why says how. Pass frame, or view from a view_room reference, to choose. omitted says why a picture is missing. Never describe one that was not returned. Pass a picture reference back as the arguments to draw it again, alone and sharper.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        alternative: z.string().optional().describe('Needed when the proposal has more than one.'),
+        revision: z.int().optional().describe('The latest unless given.'),
+        pictures: z.array(z.enum(pictures)).min(1).optional().describe('All three unless given.'),
+        frame: z.int().optional(),
+        view: z.record(z.string(), z.unknown()).optional(),
+      }),
+    },
+    ({ room, ...ask }) =>
+      attempt(async () => {
+        const { made, answer } = await renderOverlay(await scanOf(room), ask, async (_, count) => ({
+          most: count > 1 ? mostSetBytes : mostImageBytes,
+        }))
+        const { items, pictures } = briefOverlay(made.map(({ picture }) => picture))
+        const { recordingId } = answer
+        const shown: CallToolResult[] = []
+        for (const [i, { kind, shows, brief }] of pictures.entries())
+          shown.push(await show(`proposal_${shows}`, kind, made[i].jpeg, { recordingId, ...brief }))
+        const result = reply({
+          ...answer,
+          items,
+          pictures: shown.map(({ structuredContent }) => {
+            const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
+            return one
+          }),
+        })
+        result.content.push(...shown.flatMap(({ content }) => content.filter(({ type }) => type === 'image')))
+        return result
+      }),
+  )
+}
+
 function createServer() {
   const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
   server.registerTool(
@@ -266,6 +314,34 @@ function createServer() {
           skipped: skipped.length,
           note,
         })
+      }),
+  )
+  server.registerTool(
+    'read_objects',
+    {
+      description:
+        'List the separate things in a room, such as table-1 and table-2, or describe one by object ID, a box in metres or a photograph pixel. Say sizes as say words them. seen is only what the scan holds, so a hidden side may reach further. unsure says what may or may not belong to it. frames are photographs to check it in with look_closer.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        object: z.string().optional().describe('Object ID from this tool or from draw_plan.'),
+        box: z.array(z.number()).length(6).optional().describe('[x0, y0, z0, x1, y1, z1] in metres, Y up.'),
+        pixel: z
+          .strictObject({ frame: z.int(), x: z.int(), y: z.int() })
+          .optional()
+          .describe('Upright original pixels, as in look_closer.'),
+      }),
+    },
+    ({ room, object, box, pixel }) =>
+      attempt(async () => {
+        const picks = [
+          ...(object === undefined ? [] : [{ id: object }]),
+          ...(box === undefined ? [] : [{ box }]),
+          ...(pixel === undefined ? [] : [{ pixel }]),
+        ]
+        if (picks.length > 1)
+          throw new Refusal('invalid_argument', 'Pick with one of object, box or pixel.', 'request')
+        return reply(await briefObjects(await scanOf(room), picks[0]))
       }),
   )
   server.registerTool(
@@ -435,9 +511,11 @@ function createServer() {
       }),
   )
   proposalTools(server)
+  overlayTool(server)
   return server
 }
 
 export function serve() {
+  keepScans()
   serveStdio(createServer)
 }
