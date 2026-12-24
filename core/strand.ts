@@ -47,7 +47,7 @@ const settings = {
   confirm: 5,
   jumpTurn: 25,
   like: 0.75,
-  tinted: 0.3,
+  tinted: 0.17,
   offTint: 0.5,
   changed: 4,
   uneven: 0.6,
