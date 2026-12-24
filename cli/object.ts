@@ -2,6 +2,8 @@ import { extname, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import {
+  briefList,
+  briefObject,
   describeObject,
   exportObject,
   listObjects,
@@ -35,6 +37,14 @@ export function showObjects(input: string, pick?: ObjectPick) {
     const set = await readObjects(opened, scan)
     if (!pick) return listObjects(set)
     return describeObject(set, await pickObject(set, scan, pick))
+  })
+}
+
+export function briefObjects(input: string, pick?: ObjectPick) {
+  return withScan(input, async ({ opened, scan }) => {
+    const set = await readObjects(opened, scan)
+    if (!pick) return briefList(set)
+    return briefObject(set, await pickObject(set, scan, pick))
   })
 }
 

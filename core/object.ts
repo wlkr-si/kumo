@@ -1,3 +1,4 @@
+import { spoken } from './brief.ts'
 import { classes, observations, type Scan, view, type XYZ } from './capture.ts'
 import { type Box, surface } from './geometry.ts'
 import { observePlan, type PlanMeasurement, roomThings } from './plan.ts'
@@ -678,6 +679,55 @@ export function listObjects(set: ObjectSet) {
       triangles: object.triangles.length,
     })),
     issues: set.issues,
+  }
+}
+
+const long = { width: 'wide', depth: 'deep', height: 'high', length: 'long' }
+const extent = (box: Box) => {
+  const [x, y, z] = sizeOf(box).map((v) => v.toFixed(2))
+  return `${x} m along X, ${z} m along Z and ${y} m high`
+}
+
+const worded = (m: PlanMeasurement) => spoken(m as Parameters<typeof spoken>[0])
+
+export function briefList(set: ObjectSet) {
+  return {
+    recordingId: set.recordingId,
+    objects: set.objects.map((object) => ({
+      id: object.id,
+      kind: object.kind,
+      ...(object.on ? { on: object.on } : {}),
+      say: object.plan?.sizes.length
+        ? object.plan.sizes
+            .map((m) => {
+              const { words, size } = worded(m)
+              return `${words} ${size} m ${long[m.what]}`.trim()
+            })
+            .join(', ')
+        : `seen over ${extent(object.bounds)}`,
+    })),
+    issues: set.issues,
+  }
+}
+
+export function briefObject(set: ObjectSet, object: RoomObject) {
+  const { id, kind, on, carries, bounds, selection, doubt, leftOut, sources } = describeObject(set, object)
+  const unsure = [...doubt.reasons.map((reason) => reason.message), ...(leftOut ? [leftOut.message] : [])]
+  return {
+    recordingId: set.recordingId,
+    id,
+    kind,
+    ...(on ? { on } : {}),
+    ...(carries.length ? { carries } : {}),
+    sizes: (object.plan?.sizes ?? []).map((m) => {
+      const { words, size, range } = worded(m)
+      return { id: m.id, say: `${words} ${size} m${range ? `, likely ${range} m` : ''}`.trim() }
+    }),
+    seen: extent(object.bounds),
+    ...bounds,
+    ...(selection.inferred.triangles ? { inferredSquareMetres: selection.inferred.squareMetres } : {}),
+    ...(unsure.length ? { unsure } : {}),
+    frames: sources.frames?.best.map((frame) => frame.index) ?? [],
   }
 }
 

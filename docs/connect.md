@@ -22,10 +22,20 @@ For Claude Desktop and Cursor, replace `/absolute/path/to/kumo` with the executa
 
 ## Try it
 
-Ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where and when did you last see my monitor?”
+Ask “Draw my office to scale, show me two useful perspectives and tell me what you couldn’t see.” The reply should hold a plan, two views and the gaps. See [what it can draw from](ask.md#ask-for-a-drawing).
 
-The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and only read the scan. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
+Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where and when did you last see my monitor?”
+
+The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and never change a scan. [Proposals](proposals.md) are kept apart from it. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
+
+## Where the pictures go
+
+A picture in a tool result reaches the app, but many apps do not show it to you. Claude Code gives it to the model, and its reply is text only. So Kumo also keeps each picture as a file and the app puts it in the reply as a Markdown image. An app that shows local images shows it in the conversation. Others show its name or path, which you can open on the Mac that runs Kumo.
+
+The files are in `~/Library/Caches/Kumo/pictures/`, or in `pictures` inside `KUMO_HOME` when that is set. Only your account can read them. Kumo chooses the folder and the name, so an app cannot write anywhere else. It removes a picture 30 days after it was last made, the next time it keeps one. Until then, treat them like the scan. You can delete them at any time.
+
+## If something is missing
 
 If no rooms appear, put a `.kumo` scan in Downloads or another watched folder. If the app cannot find Node.js 22 or newer, include its bin folder in the server’s `env.PATH`. Kumo checks standard Homebrew and nvm installations.
 
-Claude Code and Codex CLI answered the questions with temporary connections to the synthetic office. Their setup commands were checked against CLI help. The other setups, including ChatGPT desktop, were checked against documentation only.
+Claude Code answered the drawing request, and Claude Code and Codex CLI answered the other questions, with temporary connections to the synthetic office. Their setup commands were checked against CLI help. The other setups, including ChatGPT desktop, were checked against documentation only.

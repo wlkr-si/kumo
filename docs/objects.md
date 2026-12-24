@@ -82,4 +82,4 @@ The move becomes a named alternative in a [proposal](proposals.md): one piece of
 
 In the [viewer](view.md), click or tap an object. It is tinted and named with its sizes, and **Copy reference** gives the same reference as the command. Agents use `await kumo.objects()` and `await kumo.selectObject(pick)`, where `pick` is an ID, `{box}`, `{pixel: [frame, x, y]}`, `{point: [x, y, z]}`, a reference or `null`. The selection is in `kumo.object`. A page from `./kumo open` holds no mesh, so open the scan itself.
 
-[Connected apps](connect.md) get `read_objects`, which lists and describes objects. It takes room names and writes nothing. Exports are commands.
+[Connected apps](connect.md) get `read_objects`, which lists the objects or describes one in a short answer whose sizes are worded ready to say, as in `draw_plan`. It takes room names and writes nothing. Exports are commands.

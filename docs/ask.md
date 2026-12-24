@@ -2,6 +2,38 @@
 
 [Connect an AI app](connect.md) or use the commands below. Start with a KUMO/1 scan and a plain question. Every command returns JSON and refuses to overwrite an existing output file. All pictures are upright, with `x,y` counted in whole pixels from the top left of the full-resolution image.
 
+## Ask for a drawing
+
+With an [AI app connected](connect.md), name the room and ask in one sentence:
+
+> Draw my office to scale, show me two useful perspectives and tell me what you couldn't see.
+
+You run no commands and pick no points. The app chooses the views and replies with:
+
+| Picture | What it is | Made by |
+| --- | --- | --- |
+| The plan | **Drawn** from above, to scale, with sizes on it | `draw_plan`, the same as [`./kumo plan`](plan.md) |
+| Two perspectives | **Rendered** from the scan, usually one from above and one from inside | `view_room`, the same as [`./kumo view`](view.md) |
+| Photographs, when they help | What the phone's camera recorded | `look_over` and `look_closer` |
+
+The plan and the views use the recording's own coordinates, so a desk on the plan is the same place in a view. `draw_plan` gives a place on the scanned surface near the middle of each thing as `point`. The app passes it to `view_room`, which answers with its pixel in the view and whether something is in front. That is how one feature can be found in all three pictures.
+
+Expect each size with its likely range and the frames it was read from. "At least" means the scan stopped or a side was hidden. Hatching means nobody looked there. The reply should list those gaps, and a wall, door or ceiling that was never recorded stays unknown.
+
+### What it can work from
+
+| Recording | Plan to scale | Perspectives | Photographs |
+| --- | --- | --- | --- |
+| Kumo scan (`.kumo`) with depth and a mesh | Yes | Yes | Yes |
+| Kumo scan with depth and no mesh | Yes, without names, and furniture sizes are "at least" | Yes | Yes |
+| Kumo scan with a mesh and no camera frames | Yes, without checking what a camera saw | Surface look only | No |
+| Ordinary video (`.mp4`, `.mov` or `.m4v`, H.264) | No | No | Yes, by time |
+| Continuous recording (`.kumoc`) | Not yet | Not yet | [By command only](continuous.md) |
+
+A video has no scale, depth or camera positions, so a plan drawn from it would have made-up sizes. The app is told so (`missing_metric_reference`), can still show frames with `look_closer` and should say what is missing. To get a plan, scan the same place with Kumo on iPhone. An app is offered a video only from [a folder you added](rooms.md#where-kumo-looks).
+
+## Work with commands
+
 Every command below runs on `dist/office.kumo` from the repo root after `npm run build`:
 
 ```sh
