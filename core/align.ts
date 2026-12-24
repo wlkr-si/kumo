@@ -2300,6 +2300,7 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     )
   const rescan =
     'If this is one room, scan it again in one recording, slowly, ending where you began, and align that. If they are two rooms, film the way from one to the other.'
+  const contents = found && weighContents(found)
   if (found && best?.against.length && best.evidence >= leastEvidence / 2 && best.conflict <= 0.2) {
     const [worst] = best.against
     throw refuse(
@@ -2314,11 +2315,11 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
           ...(w.metres === null ? {} : { metresApart: round(Math.abs(w.metres), 3) }),
           seenIn: w.seenIn,
         })),
+        contents,
         sampled,
       },
     )
   }
-  const contents = found && weighContents(found)
   const listed = (patches: Seen[]) =>
     patches.map((p) => ({
       at: p.at.map((v) => round(v, 2)),
