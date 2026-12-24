@@ -1,18 +1,18 @@
 import type { Scan, XYZ } from './capture.ts'
 import { unproject } from './capture.ts'
-import { surface } from './geometry.ts'
+import { roomSurface } from './geometry.ts'
 import { type Flat, observePlan, type RoomThing, roomThings } from './plan.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
 import {
   type Bead,
-  isCord,
   beads,
-  chromaGap,
   type Colour,
+  chromaGap,
   coloured,
-  light,
   evenly,
+  isCord,
+  light,
   lightRatio,
   Near,
   seenIn,
@@ -311,7 +311,7 @@ async function buildingOf(scan: Scan, cloud: Cloud, plan: Plan, owner: Int32Arra
   }
   const wall = new Near(settings.besideWall)
   for (const i of evenly(shell, 60000)) wall.add(p.subarray(3 * i, 3 * i + 3), i)
-  const mesh = scan.meshes.length ? await surface(scan).catch(() => null) : null
+  const mesh = scan.meshes.length ? await roomSurface(scan).catch(() => null) : null
   const marks = new Float32Array(3 * (mesh?.categories.length ?? 0))
   const labelled = new Near(0.1)
   for (let t = 0; t < marks.length / 3; t++) {

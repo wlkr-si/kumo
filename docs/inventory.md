@@ -28,6 +28,7 @@ Give a scan's path or its [room name or ID](rooms.md). Answers are JSON. [An AI 
 - A side that stops where a touching neighbour begins was not seen to end. The size says `at least`, `hiddenSides` names the side, `mayBeOneWith` names the neighbour and `confidence` is never high. A seat that seems to stand on a table gets the same doubt.
 - `mayBeOneWith` names listed things it touches closely. Look at both before you count them. Two things that touch are listed apart when their colour and shape say so. When Kumo cannot tell, `why` says it may be more than one thing and `confidence` is never high. Two touching things of one colour and one height can still be listed as one.
 - Small, flat, shiny or hidden things can be missing. `leftOut` counts what is not listed and `leftOutAs` says why: seen too poorly, or a piece of wall, ceiling or other part of the building.
+- When part of the mesh cannot be read it is left out and `note` says so, because a table or seat there may be missing or listed as something else.
 
 ## Follow a cable
 
@@ -73,6 +74,7 @@ When you start from a pixel and the depth way does not prove the connection, Kum
 
 - The marked photograph has a thin blue line on each side of the cable, so you can check it by eye. A jump to another cable is easiest to see there. It can happen where a cable ends beside one that looks the same.
 - It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, where its colour or one side of it changes so that it looks like an edge, and at the edge of the last useful photograph.
+- Two cables that touch and look alike can still be followed as one when no line shows between them.
 - `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing.
 - Kumo refuses only when it finds nothing like a cable: less than about 30 pixels, something far too wide, or an edge. A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
 

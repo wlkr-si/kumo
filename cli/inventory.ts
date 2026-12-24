@@ -5,11 +5,11 @@ import { parseArgs } from 'node:util'
 import { lookAt, readPerspective } from '../core/camera.ts'
 import { type Frame, photo, type Scan, type XYZ } from '../core/capture.ts'
 import {
-  alreadyHeld,
   type Anchor,
+  type Author,
+  alreadyHeld,
   anchorOf,
   applied,
-  type Author,
   authors,
   batch,
   type Edit,
@@ -21,10 +21,13 @@ import {
   readNotes,
   requireRoom,
 } from '../core/corrections.ts'
-import { endWords, picturesOf, thingSheet } from '../core/drawthings.ts'
 import { svg } from '../core/drawing.ts'
+import { endWords, picturesOf, thingSheet } from '../core/drawthings.ts'
+import { damagedNote, damagedSections } from '../core/geometry.ts'
 import { boxOf, colourName, instances, measured } from '../core/inventory.ts'
+import { traceFrom } from '../core/photographed.ts'
 import { recordingMark, relate } from '../core/places.ts'
+import { checked } from '../core/proof.ts'
 import type { Recording } from '../core/proposal.ts'
 import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
 import {
@@ -43,8 +46,6 @@ import {
   whichAt,
   worded,
 } from '../core/things.ts'
-import { traceFrom } from '../core/photographed.ts'
-import { checked } from '../core/proof.ts'
 import { followFrom, type Trace, verdict } from '../core/trace.ts'
 import { drawMarks, drawPicture, readPhotograph } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
@@ -140,16 +141,21 @@ async function inventoryOf({
     if (other) detached.push(...lostRejections(rejected, id, other.edits))
   }
   const lost = new Set(detached.map((d) => d.edit))
+  const damaged = scan.meshes.length ? await damagedSections(scan).catch(() => 0) : 0
+  const said = [
+    ...(notes && !same
+      ? ['Names and corrections were made on a different copy of this recording, so they were not applied.']
+      : []),
+    ...(damaged
+      ? [`${damagedNote(damaged)} A table or seat there may be missing or listed as something else.`]
+      : []),
+  ]
   return {
     ...inventory,
     names,
     rejected: rejected.filter((r) => !lost.has(r.edit)),
     detached,
-    ...(notes && !same
-      ? {
-          note: 'Names and corrections were made on a different copy of this recording, so they were not applied.',
-        }
-      : {}),
+    ...(said.length ? { note: said.join(' ') } : {}),
   }
 }
 
@@ -423,7 +429,10 @@ export function traceCable(
       ...(cables.length
         ? {}
         : {
-            note: 'No cable was seen ending here. One that is hidden, very thin or the colour of what is behind it would not show, so this does not prove that nothing is connected. If a photograph shows one, start from a pixel in its middle.',
+            note: [
+              'No cable was seen ending here. One that is hidden, very thin or the colour of what is behind it would not show, so this does not prove that nothing is connected. If a photograph shows one, start from a pixel in its middle.',
+              ...(inventory.note ? [inventory.note] : []),
+            ].join(' '),
           }),
     }
   })
@@ -485,7 +494,12 @@ export function matchThings(
         return name ? { name, ...m } : m
       }
       const notApplied = [...(old.detached ?? []), ...(now.detached ?? [])]
+      const notes = [
+        ...(old.note ? [`Earlier scan: ${old.note}`] : []),
+        ...(now.note ? [`Later scan: ${now.note}`] : []),
+      ]
       const base = {
+        ...(notes.length ? { note: notes.join(' ') } : {}),
         ...(notApplied.length ? { notApplied } : {}),
         earlier: old.recordingId,
         later: now.recordingId,
