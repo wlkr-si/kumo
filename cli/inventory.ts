@@ -284,7 +284,7 @@ function cable(inventory: Named, trace: Trace, n: number) {
       gapMetres: Number(o.gapMetres.toFixed(2)),
       from: spot(o.from),
       to: spot(o.to),
-      why: `It looks the same, but ${o.gapMetres.toFixed(2)} m between them was never seen, so they are two cables until something shows otherwise.`,
+      why: `It looks the same, but Kumo could not follow it across the ${o.gapMetres.toFixed(2)} m between them, so they are two cables until something shows otherwise.`,
     })),
     path: trace.line.map(spot),
   }

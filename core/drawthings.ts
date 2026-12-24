@@ -4,6 +4,7 @@ import {
   type Drawing,
   type Mark,
   type Point,
+  lineSlab,
   type Slab,
   slabCorners,
   slabsTouch,
@@ -11,6 +12,7 @@ import {
   textWidth,
 } from './drawing.ts'
 import { answerPlan, ink } from './drawplan.ts'
+import { colourName } from './inventory.ts'
 import type { PicturePanel, PictureSpec } from './picture.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
@@ -79,6 +81,9 @@ class Board {
   avoid(slab: Slab) {
     this.taken.push(slab)
   }
+  follow(points: Point[]) {
+    for (let i = 1; i < points.length; i++) this.avoid(lineSlab([points[i - 1], points[i]], 10))
+  }
   keep(at: Point, radius: number) {
     this.avoid({ x: at[0], y: at[1], width: 2 * radius, height: 2 * radius, angle: 0 })
   }
@@ -140,6 +145,11 @@ export function endWords(inventory: Named, { state, thing, hiddenBy }: End) {
   if (state === 'disappears') return `goes behind ${hiddenBy ? called(inventory, hiddenBy) : 'something'}`
   return 'lost here'
 }
+
+const labelled = (inventory: Named, traces: Trace[], trace: Trace, end: End) =>
+  traces.length > 1
+    ? `${colourName(trace.colour)} cable ${endWords(inventory, end)}`
+    : endWords(inventory, end)
 
 function endMark(id: string, at: Point, { state }: End, radius: number): Mark[] {
   if (state === 'contact seen')
@@ -234,6 +244,7 @@ export async function planOf(
       round: true,
       halo: seenInk.halo,
     })
+    board.follow(trace.line.map(at))
     for (const end of trace.ends) {
       board.marks.push(...endMark(id, at(end.at), end, 8))
       board.keep(at(end.at), 10)
@@ -246,7 +257,7 @@ export async function planOf(
   for (const [n, trace] of traces.entries())
     for (const end of trace.ends)
       if (end.state !== 'contact seen')
-        board.write(endWords(inventory, end), at(end.at), seenInk.cable, `cable-${n + 1}`)
+        board.write(labelled(inventory, traces, trace, end), at(end.at), seenInk.cable, `cable-${n + 1}`)
   if (traces.length) board.marks.push(...legend(kept, camera.height))
   return {
     shows: 'plan' as const,
@@ -323,6 +334,7 @@ export async function photographOf(
     const seen = await visible(scan, frame, line)
     let run: Point[] = []
     const flush = () => {
+      if (run.length > 1) board.follow(run)
       if (run.length > 1)
         board.marks.push({
           kind: 'line',
@@ -350,7 +362,7 @@ export async function photographOf(
       const at = place(q)
       board.marks.push(...endMark(id, at, trace.ends[i], 9))
       board.keep(at, 12)
-      labels.push([endWords(inventory, trace.ends[i]), at, seenInk.cable, id])
+      labels.push([labelled(inventory, traces, trace, trace.ends[i]), at, seenInk.cable, id])
     }
   }
   for (const [text, at, color, id] of labels) board.write(text, at, color, id)

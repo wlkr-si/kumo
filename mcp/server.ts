@@ -363,7 +363,7 @@ function thingTools(server: McpServer) {
     'trace_cable',
     {
       description:
-        'Follow a cable through every photograph, from a thing or from a pixel on the cable. Each end is contact seen, disappears (hiddenBy says behind what) or lost. Only connection: verified means a connection was seen from end to end. Report unproven ones as unproven, with why. notJoined lists cables that look the same with an unseen gap: never call them one cable or guess where they go. If nothing is found from a thing, find the cable with look_closer and try a pixel in its middle. Blue lines are cables that were seen. A filled dot is a contact, a ring is where it goes out of sight, a cross is where it was lost.',
+        'Follow a cable through every photograph, from a thing or from a pixel on the cable. Each end is contact seen, disappears (hiddenBy says behind what) or lost. Only connection: verified means a connection was seen from end to end. Report unproven ones as unproven, with why. notJoined lists cables that look the same with a gap Kumo could not follow: never call them one cable or guess where they go. An end that disappears behind a thing is not known to touch it or to come from it. If nothing is found from a thing, find the cable with look_closer and try a pixel in its middle. Blue lines are cables that were seen. A filled dot is a contact, a ring is where it goes out of sight, a cross is where it was lost.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -406,7 +406,7 @@ function thingTools(server: McpServer) {
     'correct_things',
     {
       description:
-        "Save names and corrections in Kumo's own notes, in one call. They never change the scan or a measured value, are marked as made by an AI app and can be undone. Only name what you recognised in a picture. edits: {name: ID, as, what}, {merge: [ID, ID]} for one thing listed twice, {split: ID, above: height in scan metres, or box: [x0,y0,z0,x1,y1,z1]}, {reject: ID, recording: full ID of the other scan, other: ID there} for a wrong match, {undo: edit ID}. Add why when it helps.",
+        "Save names and corrections in Kumo's own notes, in one call. They never change the scan or a measured value, are marked as made by an AI app and can be undone. Only name what you recognised in a picture, never a thing for looking like another. edits: {name: ID, as, what}, {merge: [ID, ID]} for one thing listed twice, {split: ID, above: height in scan metres, or box: [x0,y0,z0,x1,y1,z1]}, {reject: ID, recording: full ID of the other scan, other: ID there} for a wrong match, {undo: edit ID}. Add why when it helps.",
       annotations: writes,
       inputSchema: z.strictObject({
         room,

@@ -113,7 +113,12 @@ function tintsOf({ z, rgba }: Seen): Tints {
   return { unit, long, light: lights }
 }
 
-function thinAt({ width, height, z, pixel }: Seen, { unit, long, light }: Tints, i: number) {
+function thinAt(
+  { width, height, z, pixel }: Seen,
+  { unit, long, light }: Tints,
+  i: number,
+  besideOthers: boolean,
+) {
   const x = i % width,
     y = (i - x) / width
   const at = z[i]
@@ -135,6 +140,7 @@ function thinAt({ width, height, z, pixel }: Seen, { unit, long, light }: Tints,
     const most = Math.floor(settings.widest / step) + 1
     let wide = 1
     let held = true
+    let covered = 0
     for (let side = -1; held && side <= 1; side += 2) {
       let n = 1
       for (; n <= most; n++) {
@@ -147,7 +153,7 @@ function thinAt({ width, height, z, pixel }: Seen, { unit, long, light }: Tints,
         const j = v * width + u
         if (!z[j]) continue
         if (z[j] < at - settings.sideNearer) {
-          held = false
+          held = besideOthers && !covered++
           break
         }
         if (!differs(j)) continue
@@ -171,7 +177,7 @@ function thinPixels(seen: Seen, like?: Colour) {
   for (let i = 0; i < z.length; i++) {
     if (!z[i] || !level[i]) continue
     if (like && !sameStrand(like, rgba.subarray(4 * i, 4 * i + 3))) continue
-    if (thinAt(seen, tints, i)) kept[i] = edge.push(i) && 1
+    if (thinAt(seen, tints, i, !!like)) kept[i] = edge.push(i) && 1
   }
   const all = [...edge]
   for (let round = 0; round < settings.grown; round++) {
