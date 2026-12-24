@@ -77,7 +77,9 @@ Every place says which it is. `[x, y, z]` on its own is assumed. An observed pla
 | `{"kind": "size", "reference", "pair", "end"}` | End `a` or `b` of a saved size answer. `pair` starts at 1. |
 | `{"kind": "mesh"}` | The surface the phone reconstructed. Give `at`. This is a reconstruction, so it says less than a depth sample. |
 
-A claim more than 0.03 m from its source is refused with `unsupported_observation`, which says how far off it is. The stored place carries `checked`: the supported point and the gap, with the image sample, time and depth confidence (0 is lowest) or the surface class. `edge: true` means two surfaces met near the pixel and the nearer one was used.
+A claim more than 0.03 m from its source, or whose gap cannot be worked out, is refused with `unsupported_observation`, which says how far off it is. The stored place carries `checked`: the supported point and the gap, with the image sample, time and depth confidence (0 is lowest) or the surface class. `edge: true` means two surfaces met near the pixel and the nearer one was used. A flat triangle, with no area, supports nothing.
+
+An edge pixel or one with depth confidence 0 is weak evidence. The place stays `observed`, and `geometry` says why beside it: `weakEvidence` on each box, point, vertex and path lists `edge` and `low_confidence`, and is empty otherwise. Show it wherever the status is shown, or pick a clearer pixel.
 
 A path end on an equipment anchor is observed only when it is the anchor that was observed. The other points of the box rest on the stated size, so they are assumed. A box's or path's `status` describes its places. The item itself is always `proposed`.
 
@@ -111,7 +113,7 @@ A path end on an equipment anchor is observed only when it is the anchor that wa
 }
 ```
 
-A revision is never overwritten. Give `--revision` with the number you read. If someone else got there first, the change is refused with `stale_revision`, the current number and what changed. Sending a change that is already in place answers `changed: false`.
+A revision is never overwritten. Give `--revision` with the number you read. If someone else got there first, the change is refused with `stale_revision`, the current number and what changed. Sending a change that is already in place answers `changed: false`, and no revision is saved. A turn of 0.01 degrees or less is not a change.
 
 `compare` lists what was `added`, `removed`, `moved` (metres between box centres or points, and each path's length), `resized`, `turned` and otherwise `changed`. A hidden alternative is only named by `show` unless you ask for it. `delete` keeps the files, and `restore` brings them back. Every command that changes something takes `--dry-run`.
 
@@ -124,5 +126,7 @@ A revision is never overwritten. Give `--revision` with the number you read. If 
 ## Where they are kept
 
 In `proposals` inside `~/Library/Application Support/Kumo`, or inside `KUMO_HOME` when that is set. Each alternative is its own file, replaced whole, so changing one leaves the others byte for byte.
+
+A proposal whose files cannot be read, were edited into something else or come from a newer Kumo is listed under `damaged` with the reason, and its name where that can be read. It is refused with `proposals_invalid`, its files are left alone and other proposals keep working. Its name cannot be used for a new one. If even the name cannot be read, no new proposal can be made for that recording until the folder is repaired or moved out. A second command that cannot get its turn to save answers `proposals_busy`.
 
 A proposal belongs to one recording and to the exact bytes of the file it was made on. Another recording is refused with `wrong_recording`, and another copy with different bytes with `changed_copy`. A clip has no scale and is refused with `missing_scale`. Continuous recordings are not supported yet.
