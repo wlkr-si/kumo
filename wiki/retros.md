@@ -71,3 +71,17 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** the first version gave an error in metres that left out rotation, so 0.05 m could really be 0.35 m. It also trusted recording IDs, which come from header fields, so another file with the same header was taken for the linked one. The builder's checks used transforms near the origin and files that were all different.
 - **Fix:** each linked recording now carries a second mark from its contents, checked by every command and the viewer. The proof scripts for the three states run in two commands on any checkout, with the browser on brewbox, so nothing opens on the Mac.
 - **Keep:** ask reviewers to test stated errors with random trials. It turned a plausible number into a checked one.
+
+## #58 scaled overhead plan (closed 2026-12-23, #77)
+
+- **Human step-in:** none.
+- **Slow:** four review rounds over about two and a half hours. #60, #63 and #11 were built on its branch meanwhile, so they did not wait for the merge.
+- **Wrong:** the first version was right on the office and on the builder's own noisy rooms. Real scans and a reviewer with a separate generator broke it: shared IDs, cupboards drawn as walls, mirrors, curtains, second floor levels and half-labelled tables.
+- **Fix:** private scripts now run each geometry command on the existing phone scans and print only counts and sizes. The reviewer's scene generator is reused, so a fix can be checked against the scenes that failed in seconds.
+- **Keep:** say what "done" means before the third review round.
+
+## #61 proposed equipment and paths (closed 2026-12-23, #76)
+
+- **Human step-in:** none.
+- **Wrong:** a damaged file was reported as missing, and one bad header broke every proposal. A rule I accepted, blocking new proposals while a damaged one was unreadable, was too strict and left an AI app with no way out.
+- **Fix:** stored files are checked strictly when read, and one bad file is listed by itself. Refusals now have to say what an agent without a shell can do next.

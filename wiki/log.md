@@ -61,3 +61,8 @@
 - 2026-12-23 · Merged places (#12) as #75 (wlkr-si/kumo@e3eb7b0). Built by Sonnet 5.6, reviewed by Opus 5.6. Space mappings store the point their rotation is known about, so an error in metres can include rotation over distance. #65 should fit with that point at the centre of its landmarks.
 - 2026-12-23 · Decided a clip without camera positions cannot be aligned to a place. Placing a fixed camera belongs to #13, which is deferred.
 - 2026-12-23 · Decided AI apps may write to one store only, the proposals folder (#61). They cannot change a recording, a room name or a place, and deleting a proposal stays a command. This replaces the milestone 04 and 05 rule that the server writes nothing.
+- 2026-12-23 · Merged proposals (#61) as #76 (wlkr-si/kumo@81a7391) and the overhead plan (#58) as #77 (wlkr-si/kumo@292875e). Both closed.
+- 2026-12-23 · Decided what ends review of the plan: nothing it calls seen, exact or "at least" may be false in the cases found, and anything it leaves out is a listed limit. Without that line, each round found rarer rooms.
+- 2026-12-23 · Finding: phones label only the clear part of a table top. A plan that trusted labels made two real tables 0.25 m too shallow and called both sides seen. Joined level surfaces decide now, whatever their labels.
+- 2026-12-23 · Decided AI apps see videos only from a folder the owner adds with `--videos`, and never from Downloads (#60). Folders added earlier for scans show none.
+- 2026-12-23 · Decided pictures given to AI apps are kept for 30 days in Kumo's own cache folder, because a reply is text and can only link a file (#60). This adds a second thing the server writes, after proposals.
