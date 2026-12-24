@@ -76,7 +76,7 @@ When you start from a pixel and the depth way does not prove the connection, Kum
 - It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, where its colour or one side of it changes so that it looks like an edge, and at the edge of the last useful photograph.
 - Two cables that touch and look alike can still be followed as one when no line shows between them.
 - `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing.
-- Kumo refuses only when it finds nothing like a cable: less than about 30 pixels, something far too wide, or an edge. A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
+- Kumo refuses only when it finds nothing like a cable: less than about 30 pixels, something far too wide, or an edge. A line as straight as a ruler, or one with a different background on each side, is refused as an edge or a groove. If your cable is pulled tight or lies along an edge, pick a place where it bends and the same background shows on both sides.
 
 What it cannot tell:
 

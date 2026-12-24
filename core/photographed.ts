@@ -3,6 +3,7 @@ import { Refusal } from './select.ts'
 import {
   type Crossing,
   type Look,
+  offTint,
   type Photograph,
   type Photographs,
   pickStrand,
@@ -11,7 +12,6 @@ import {
   runAlong,
   type Spot,
   type Stop,
-  offTint,
   strandsInside,
   strandsNear,
   unlike,
@@ -325,7 +325,8 @@ export async function followPhotographs(
   ) {
     const second = await attempt(other)
     if (!(second instanceof Refusal) && !second.followed?.inPicture) return second
-    if (!(second instanceof Refusal) && first instanceof Refusal) return second
+    if (!(second instanceof Refusal) && first instanceof Refusal && first.issue.code !== 'cable_too_short')
+      return second
   }
   if (first instanceof Refusal) throw first
   return first
@@ -373,7 +374,7 @@ async function followStrand(
     strandsNear(start.image, x, y, angle, 1.8 * look.width, look).filter(
       (s) => s.contrast > 0.5 * found.contrast && unlike(s.colour, found.colour) < settings.alike / 2,
     ).length > 1
-  const met = runs.some((r) => r.stop === 'look-alike' || r.stop === 'together')
+  const met = runs.some((r) => r.stop === 'together')
   if (pixels < settings.few && !together && !met)
     throw refuse(
       'cable_too_short',
@@ -439,6 +440,11 @@ async function followStrand(
     tipOf(1, runs[1], pick.frame, marks[marks.length - 1]),
   ]
   const inPicture = async (reason: 'short' | 'wide' | 'unplaced'): Promise<Trace> => {
+    if (uneven > settings.edge && bend < 7 + 0.02 * pixels)
+      throw refuse(
+        'not_a_cable',
+        'One side of what was picked is unlike the other, so it looks like the edge of something and was not followed as a cable. If it is a cable, pick a place where the same background shows on both sides of it.',
+      )
     const long = Math.round(pixels)
     const note = {
       short: `It was followed for only ${long} pixels.`,
