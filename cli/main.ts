@@ -46,6 +46,7 @@ import { places } from './places.ts'
 import { proposal } from './proposal.ts'
 import { object } from './object.ts'
 import { resolveInput, resolveScan, rooms } from './rooms.ts'
+import { route } from './route.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -113,6 +114,9 @@ const usage = [
   '  ./kumo proposal list|create|show|revise|move|compare|hide|unhide|delete|restore SCAN PROPOSAL',
   '          Proposed equipment and paths in metres, Y up, kept beside the settings. The scan is never',
   '          changed. Changes take --dry-run, revise and move take --revision N. See docs/proposals.md.',
+  '  ./kumo route ROOM PROPOSAL ALT[@REVISION] PATH [--compare ALT[@REVISION][/PATH]]  Length, what to buy',
+  '          and what is in the way  [--slack METRES|PERCENT%] [--sold 1,2,3,5] [--radius METRES] [--clearance METRES]',
+  '          Stretches are clear, touching, blocked or unknown. See docs/routes.md.',
   '  ./kumo object list|show|export|layout ROOM  Pick one object, export it and read back where it was moved.',
   '          Pick by ID, --box, --pixel or --ref. export takes --at room|base, --close and --whole-room.',
   '          layout ROOM ID MOVED.glb PROPOSAL ALTERNATIVE saves the move as a proposal. See docs/objects.md.',
@@ -797,6 +801,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   proposal,
   object,
   rooms,
+  route,
   sheet,
   size,
   view,

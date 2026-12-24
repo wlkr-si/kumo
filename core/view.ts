@@ -522,6 +522,7 @@ export type RoomPage = {
   points: { count: number; bounds: Box; radius: number }
   answers: SizeAnswer[]
   pictures: RoomPicture[]
+  notes?: string[]
 }
 
 export function roomPicture(scan: Pick<Scan, 'frames'>, frame: number): RoomPicture {

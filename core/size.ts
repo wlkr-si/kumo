@@ -6,7 +6,7 @@ export const axes = ['line', 'up', 'level'] as const
 export type Along = (typeof axes)[number]
 export type PickAt = { frame: number; x: number; y: number }
 
-const limits = {
+export const limits = {
   windowCells: 1,
   surfaceGapMetres: 0.05,
   surfaceGapFraction: 0.03,
@@ -182,7 +182,7 @@ function direction(a: XYZ, b: XYZ, along: Along): XYZ {
   return size > 1e-6 ? (delta.map((v) => v / size) as XYZ) : [0, 1, 0]
 }
 
-function endVariance(scan: Scan, end: End, n: XYZ) {
+export function endVariance(scan: Scan, end: End, n: XYZ) {
   const f = scan.frames[end.frame]
   const [fx, fy] = f.intrinsics
   const right = axis(f, 0),
@@ -208,7 +208,7 @@ function otherLengths(a: End, b: End, along: Along) {
   return others
 }
 
-function sharedSigma(a: End, b: End, along: Along) {
+export function sharedSigma(a: End, b: End, along: Along) {
   const distances = separation(a.world, b.world)
   const n = direction(a.world, b.world, along)
   const tilted = along === 'up' ? distances.level : along === 'level' ? distances.up : 0
