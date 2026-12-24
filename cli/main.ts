@@ -41,6 +41,7 @@ import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
 import { proposal } from './proposal.ts'
 import { resolveInput, rooms } from './rooms.ts'
+import { route } from './route.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -95,6 +96,9 @@ const usage = [
   '  ./kumo proposal list|create|show|revise|move|compare|hide|unhide|delete|restore SCAN PROPOSAL',
   '          Proposed equipment and paths in metres, Y up, kept beside the settings. The scan is never',
   '          changed. Changes take --dry-run, revise and move take --revision N. See docs/proposals.md.',
+  '  ./kumo route ROOM PROPOSAL ALT[@REVISION] PATH [--compare ALT[@REVISION][/PATH]]  Length, what to buy',
+  '          and what is in the way  [--slack METRES|PERCENT%] [--sold 1,2,3,5] [--radius METRES] [--clearance METRES]',
+  '          Stretches are clear, touching, blocked or unknown. See docs/routes.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -862,6 +866,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   picture,
   proposal,
   rooms,
+  route,
   sheet,
   size,
   view,

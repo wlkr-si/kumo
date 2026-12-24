@@ -12,6 +12,7 @@ import {
   showProposal,
 } from '../cli/proposal.ts'
 import { findRoom, listRooms } from '../cli/rooms.ts'
+import { renderRoute } from '../cli/route.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
@@ -188,6 +189,40 @@ function proposalTools(server: McpServer) {
     },
     ({ room, proposal, from, to }) =>
       answer(async () => compareProposals(await path(room), proposal, from, to)),
+  )
+  const at = {
+    alternative: z.string().describe('Name, or name@revision.'),
+    path: z.string().describe('Path id.'),
+  }
+  server.registerTool(
+    'check_route',
+    {
+      description:
+        'Measure a proposed path and see what is in its way: 3D length by segment, slack, length to buy, and stretches that are clear, touching a surface, blocked or unknown. Blocked says where and by what. Unknown means no camera saw it, so never call it clear. Give compare to set a second path or revision beside the first. Tell the person about everything in summary.attention, and never say a run can be installed because nothing was found.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        ...at,
+        compare: z.strictObject(at).optional(),
+        radius: z.number().optional().describe('Half the thickness, in metres. 0.003 unless given.'),
+        clearance: z.number().optional().describe('Free space wanted around it, in metres.'),
+        slack: z
+          .union([z.strictObject({ metres: z.number() }), z.strictObject({ percent: z.number() })])
+          .optional(),
+        sold: z.array(z.number()).optional().describe('Lengths sold, in metres. Rounded up to the next one.'),
+      }),
+    },
+    ({ room, proposal, alternative, path: id, compare, radius, clearance, slack, sold }) =>
+      answer(async () =>
+        renderRoute(
+          await path(room),
+          proposal,
+          { alternative, path: id },
+          { radiusMetres: radius, clearanceMetres: clearance, slack, soldMetres: sold },
+          compare,
+        ),
+      ),
   )
 }
 
