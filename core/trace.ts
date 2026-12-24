@@ -44,7 +44,7 @@ const settings = {
   mostCrossing: 0.45,
   armLong: 0.25,
   mostEdge: 0.4,
-  beadFrames: 115,
+  beadFrames: 100,
   endFrames: 80,
   throughFrames: 160,
   coloursHere: 3,
@@ -256,7 +256,7 @@ export class Near {
     while (heads[h] >= 0 && keys[h] !== key) h = (h + 1) & mask
     return h
   }
-  private keyOf(p: ArrayLike<number>) {
+  cellOf(p: ArrayLike<number>) {
     const { size } = this
     const [x, y, z] = [Math.floor(p[0] / size), Math.floor(p[1] / size), Math.floor(p[2] / size)]
     return ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
@@ -281,7 +281,7 @@ export class Near {
       this.next = next
     }
     if (2 * this.cells > this.keys.length) this.widen()
-    const key = this.keyOf(p)
+    const key = this.cellOf(p)
     const h = this.slot(key)
     if (this.heads[h] < 0) {
       this.keys[h] = key
@@ -295,7 +295,7 @@ export class Near {
     for (let at = this.heads[this.slot(key)]; at >= 0; at = this.next[at]) found.push(this.ids[at])
   }
   around(p: ArrayLike<number>) {
-    const middle = this.keyOf(p)
+    const middle = this.cellOf(p)
     const found: number[] = []
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
@@ -304,7 +304,7 @@ export class Near {
   }
   closest(p: ArrayLike<number>, positions: ArrayLike<number>, within: number) {
     const { size, heads, ids, next } = this
-    const middle = this.keyOf(p)
+    const middle = this.cellOf(p)
     const into = [0, 1, 2].map((k) => p[k] - size * Math.floor(p[k] / size))
     let best = -1
     let least = within * within
@@ -348,7 +348,7 @@ export class Near {
   }
   here(p: ArrayLike<number>) {
     const found: number[] = []
-    this.gather(this.keyOf(p), found)
+    this.gather(this.cellOf(p), found)
     return found
   }
 }
@@ -415,21 +415,18 @@ function surest(all: Bead[], ids: number[], most = settings.beadsOfColour) {
 
 export class Edges {
   private from: Int32Array
-  private list = new Int32Array(1 << 12)
-  private count = 0
-  constructor(size: number) {
-    this.from = new Int32Array(size + 1)
-  }
-  add(i: number, j: number) {
-    if (this.count === this.list.length) {
-      const longer = new Int32Array(2 * this.count)
-      longer.set(this.list)
-      this.list = longer
+  private list: Int32Array
+  constructor(size: number, pairs: Int32Array) {
+    const from = new Int32Array(size + 1)
+    for (const i of pairs) from[i + 1]++
+    for (let i = 0; i < size; i++) from[i + 1] += from[i]
+    const at = from.slice()
+    this.list = new Int32Array(pairs.length)
+    for (let k = 0; k < pairs.length; k += 2) {
+      this.list[at[pairs[k]]++] = pairs[k + 1]
+      this.list[at[pairs[k + 1]]++] = pairs[k]
     }
-    this.list[this.count++] = j
-  }
-  end(i: number) {
-    this.from[i + 1] = this.count
+    this.from = from
   }
   of(i: number) {
     return this.list.subarray(this.from[i], this.from[i + 1])
@@ -439,14 +436,25 @@ export class Edges {
 export function strung(all: Bead[]) {
   const grid = new Near(settings.link)
   for (const [i, bead] of all.entries()) grid.add(bead.at, i)
-  const edges = new Edges(all.length)
+  const beside = new Map<number, number[]>()
+  let pairs = new Int32Array(1 << 14)
+  let count = 0
   for (const [i, a] of all.entries()) {
-    for (const j of grid.around(a.at)) {
-      if (j === i || gap(a.at, all[j].at) > settings.link || !sameStrand(a.colour, all[j].colour)) continue
-      edges.add(i, j)
+    const cell = grid.cellOf(a.at)
+    const near = beside.get(cell) ?? grid.around(a.at)
+    beside.set(cell, near)
+    for (const j of near) {
+      if (j <= i || gap(a.at, all[j].at) > settings.link || !sameStrand(a.colour, all[j].colour)) continue
+      if (count === pairs.length) {
+        const longer = new Int32Array(2 * count)
+        longer.set(pairs)
+        pairs = longer
+      }
+      pairs[count++] = i
+      pairs[count++] = j
     }
-    edges.end(i)
   }
+  const edges = new Edges(all.length, pairs.subarray(0, count))
   const group = new Int32Array(all.length).fill(-1)
   const groups: number[][] = []
   for (let i = 0; i < all.length; i++) {

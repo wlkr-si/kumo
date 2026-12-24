@@ -1447,17 +1447,16 @@ function columns(cloud: Cloud, owned: Int32Array, boxes: Placed[], floors: numbe
   return wanted.map(({ gap, seen }) => ({ gap, filled: seen.filter((n) => n > 2).length >= 3 }))
 }
 
-function overlapping(cloud: Cloud, all: Instance[], boxes: Placed[]) {
+function overlapping(cloud: Cloud, all: Instance[], boxes: Placed[], tints: Colour[]) {
   const p = cloud.positions
   const found = all.map((): string[] => [])
-  const inside = (ids: number[], { base, width, height, depth, yawDegrees }: Placed) => {
+  const inside = (ids: number[], { base, width, height, depth, yawDegrees }: Placed, flat: boolean) => {
     const [u, v] = turnOf(yawDegrees)
     const few = evenly(ids, 500)
     const n = few.filter((i) => {
       const [dx, dy, dz] = [p[3 * i] - base[0], p[3 * i + 1] - base[1], p[3 * i + 2] - base[2]]
       return (
-        dy > -0.03 &&
-        dy < height + 0.03 &&
+        (flat || (dy > -0.03 && dy < height + 0.03)) &&
         Math.abs(dx * u[0] + dz * u[1]) < width / 2 + 0.03 &&
         Math.abs(dx * v[0] + dz * v[1]) < depth / 2 + 0.03
       )
@@ -1469,10 +1468,13 @@ function overlapping(cloud: Cloud, all: Instance[], boxes: Placed[]) {
       const other = all[b]
       const [x, y] = [boxes[a], boxes[b]]
       const [low, high] = x.base[1] < y.base[1] ? [x, y] : [y, x]
-      if (high.base[1] > low.base[1] + low.height - settings.touches) continue
+      const apart = high.base[1] - low.base[1] - low.height
+      const [chroma, ratio] = [chromaGap(tints[a], tints[b]), lightRatio(tints[a], tints[b])]
+      const most = chroma < 0.08 && ratio < 1.8 ? settings.touches : -settings.touches
+      if (most < apart) continue
       const near = (Math.hypot(x.width, x.depth) + Math.hypot(y.width, y.depth)) / 2 + 0.06
       if (Math.hypot(x.base[0] - y.base[0], x.base[2] - y.base[2]) > near) continue
-      const share = Math.max(inside(one.part.points, y), inside(other.part.points, x))
+      const share = Math.max(inside(one.part.points, y, apart > 0), inside(other.part.points, x, apart > 0))
       if (share < 0.4) continue
       if (!touching(cloud, one.part.points, other.part.points)) continue
       found[a].push(other.id)
@@ -1528,7 +1530,7 @@ export async function measured(
   const floors = plan.floors.map((f) => f.height)
   const spare = settings.floorAbove + 2 * noise
   const under = columns(cloud, owned, boxes, floors)
-  const overlaps = overlapping(cloud, all, boxes)
+  const overlaps = overlapping(cloud, all, boxes, tints)
   const sheets = all.map(({ part }) => part.from !== 'furniture' && isSheet(cloud, part))
   const crumb = (k: number) => {
     const { width, height, depth } = boxes[k]
@@ -1572,7 +1574,7 @@ export async function measured(
     if (spread < 20) why.push('It was seen from nearly one direction.')
     if (points.length < 60) why.push('Few depth readings fell on it.')
     if (overlaps[k].length)
-      why.push(`It overlaps and touches ${overlaps[k].join(' and ')}, so they may be one thing.`)
+      why.push(`It touches and lies over ${overlaps[k].join(' and ')}, so they may be one thing.`)
     const tall =
       boxes[k].height > 2 ||
       (plan.heights.ceiling !== null && base[1] + boxes[k].height > plan.heights.ceiling - 0.3)
