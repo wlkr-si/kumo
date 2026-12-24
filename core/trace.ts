@@ -1,4 +1,5 @@
 import { type Frame, observations, type Scan, unproject, type XYZ } from './capture.ts'
+import type { Followed } from './photographed.ts'
 import { Refusal } from './select.ts'
 import { depthToStored, toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
 
@@ -518,13 +519,13 @@ function reach(all: Bead[], edges: Edges, from: number) {
   return { far, back, end }
 }
 
-const gap = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+export const gap = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   const [x, y, z] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
   return Math.sqrt(x * x + y * y + z * z)
 }
-const lengthOf = (line: XYZ[]) => line.slice(1).reduce((sum, p, i) => sum + gap(p, line[i]), 0)
+export const lengthOf = (line: XYZ[]) => line.slice(1).reduce((sum, p, i) => sum + gap(p, line[i]), 0)
 
-function straightened(line: XYZ[], within: number): XYZ[] {
+export function straightened(line: XYZ[], within: number): XYZ[] {
   if (line.length < 3) return line
   const [a, b] = [line[0], line[line.length - 1]]
   const d = b.map((v, k) => v - a[k])
@@ -628,6 +629,7 @@ export type End = {
   hiddenBy: string | null
   photograph: Shot | null
   views: { contact: number; hidden: number; open: number; edge: number }
+  near?: string
   why: string
 }
 type Vote = {
@@ -1078,6 +1080,7 @@ export type Trace = {
   breaks: XYZ[]
   bridges: XYZ[]
   others: { line: XYZ[]; metres: number; gapMetres: number; from: XYZ; to: XYZ }[]
+  followed?: Followed
 }
 
 const cableLike = (s: Strand) =>
@@ -1269,15 +1272,19 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
   return { traces: found.sort((a, b) => b.metres - a.metres), tangles, skipped }
 }
 
-export function verdict({ ends, branches, breaks, bridges }: Trace) {
+export function verdict({ ends, branches, breaks, bridges, followed }: Trace) {
   const [a, b] = ends
   const reached = ends.filter((e) => e.state === 'contact seen' && e.join === 'ends at its side')
-  const whole = !branches.length && !breaks.length && !bridges.length
-  if (reached.length === 2 && a.thing !== b.thing && whole)
+  const met = followed?.crossings ?? []
+  const whole = !branches.length && !breaks.length && !bridges.length && !met.length
+  const agreed = !followed || followed.agreed
+  if (reached.length === 2 && a.thing !== b.thing && whole && agreed)
     return {
       status: 'verified' as const,
       between: [a.thing, b.thing],
-      why: 'One unbroken path was seen from end to end, and both contacts were seen.',
+      why: followed
+        ? 'One unbroken strand was followed from end to end, photographs from different places agree on all of it, and both ends were seen to meet their things.'
+        : 'One unbroken path was seen from end to end, and both contacts were seen.',
     }
   const reasons = [
     ...(breaks.length
@@ -1288,9 +1295,13 @@ export function verdict({ ends, branches, breaks, bridges }: Trace) {
           'Along it something of its colour is wider or flatter than the cable, so a gap there would not show.',
         ]
       : []),
-    ...(branches.length
+    ...(branches.length || met.some((c) => c.kind === 'look-alike' || c.kind === 'beside')
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']
       : []),
+    ...(met.some((c) => c.kind === 'covered' || c.kind === 'faded')
+      ? ['Something crosses over it or it fades for a short way, and Kumo carried on in the same direction.']
+      : []),
+    ...(agreed ? [] : ['Not all of it was seen in photographs from two different places that agree.']),
     ...(reached.length === 2 && a.thing === b.thing ? [`Both ends are at ${a.thing}.`] : []),
     ...ends.flatMap((e) => (reached.includes(e) ? [] : [e.why])),
   ]

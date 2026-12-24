@@ -21,7 +21,17 @@ import { depthPixel, type End, seenIn, spaced, type Trace } from './trace.ts'
 import { depthToStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
 
 export const seenInk = { cable: '#1257d6', halo: '#ffffff', other: '#5b6b86', text: '#0b2f7a' }
-const layout = { tile: 230, columns: 6, page: 30, photo: 1000, text: 20, photos: 3, line: 5 }
+const layout = {
+  tile: 230,
+  columns: 6,
+  page: 30,
+  photo: 1000,
+  close: 1440,
+  text: 20,
+  photos: 3,
+  line: 5,
+  rail: 12,
+}
 
 export function thingSheet(opened: OpenedScan, inventory: Named, page = 1) {
   const { frames } = opened.index
@@ -140,7 +150,7 @@ class Board {
   }
 }
 
-export function endWords(inventory: Named, { state, join, thing, hiddenBy }: End) {
+export function endWords(inventory: Named, { state, join, thing, hiddenBy, near }: End) {
   if (state === 'contact seen') {
     const how = { 'ends at its side': 'meets', 'lies on it': 'lies on', unclear: 'touches' }[
       join ?? 'unclear'
@@ -148,7 +158,7 @@ export function endWords(inventory: Named, { state, join, thing, hiddenBy }: End
     return `${how} ${called(inventory, thing as string)}`
   }
   if (state === 'disappears') return `goes behind ${hiddenBy ? called(inventory, hiddenBy) : 'something'}`
-  return 'lost here'
+  return near ? `lost near ${called(inventory, near)}` : 'lost here'
 }
 
 const labelled = (inventory: Named, traces: Trace[], trace: Trace, end: End) =>
@@ -315,6 +325,15 @@ async function choose(scan: Scan, traces: Trace[], most: number) {
   return chosen
 }
 
+function beside(points: Point[], off: number): Point[] {
+  const some = points.filter((_, i) => i % 3 === 0 || i === points.length - 1)
+  return some.map(([x, y], i) => {
+    const [a, b] = [some[Math.max(0, i - 2)], some[Math.min(some.length - 1, i + 2)]]
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+    return [x - (off * (b[1] - a[1])) / long, y + (off * (b[0] - a[0])) / long]
+  })
+}
+
 export async function photographOf(
   scan: Scan,
   inventory: Named,
@@ -325,7 +344,9 @@ export async function photographOf(
   const f = scan.frames[frame]
   const turn = uprightTurn(scan, frame)
   const [width, height] = uprightSize(f, turn)
-  const scale = layout.photo / Math.max(width, height)
+  const close = traces.some((t) => t.followed)
+  const scale =
+    (close ? Math.min(layout.close, Math.max(width, height)) : layout.photo) / Math.max(width, height)
   const [wide, tall] = [Math.round(width * scale), Math.round(height * scale)]
   const place = ({ x, y }: { x: number; y: number }): Point => {
     const [u, v] = toUpright(f, turn, depthToStored(f, [x, y]))
@@ -335,6 +356,33 @@ export async function photographOf(
   const labels: [string, Point, string, string][] = []
   for (const [n, trace] of traces.entries()) {
     const id = `cable-${n + 1}`
+    const track = trace.followed?.tracks.find((t) => t.frame === frame)
+    if (trace.followed) {
+      if (!track) continue
+      const points = track.points.map((p): Point => {
+        const [u, v] = toUpright(f, turn, p)
+        return [(u + 0.5) * scale - 0.5, (v + 0.5) * scale - 0.5]
+      })
+      for (const side of [-1, 1])
+        board.marks.push({
+          kind: 'line',
+          id,
+          points: beside(points, side * layout.rail),
+          stroke: seenInk.cable,
+          width: 2.5,
+          round: true,
+          halo: seenInk.halo,
+        })
+      board.follow(points.filter((_, i) => i % 8 === 0))
+      for (const end of trace.ends) {
+        if (end.photograph?.frame !== frame) continue
+        const at = end.photograph.at.map((v) => (v + 0.5) * scale - 0.5) as Point
+        board.marks.push(...endMark(id, at, end, 9))
+        board.keep(at, 12)
+        labels.push([labelled(inventory, traces, trace, end), at, seenInk.cable, id])
+      }
+      continue
+    }
     const line = spaced(trace.line, 0.02)
     const seen = await visible(scan, frame, line)
     let run: Point[] = []
@@ -411,12 +459,15 @@ export async function picturesOf(
     await planOf(opened, scan, inventory, ids, traces),
   ]
   const proof = traces.flatMap((t) => t.ends.flatMap((e) => (e.photograph ? [e.photograph.frame] : [])))
-  const frames = traces.length
-    ? [...new Set([...(await choose(scan, traces, 1)), ...proof])].slice(0, layout.photos)
-    : [...new Set(ids.flatMap((k) => inventory.things[k].views.slice(0, 1).map((v) => v.frame)))].slice(
-        0,
-        layout.photos,
-      )
+  const tracked = traces.flatMap((t) => t.followed?.tracks.map((k) => k.frame) ?? [])
+  const frames = tracked.length
+    ? [...new Set(tracked)].slice(0, layout.photos)
+    : traces.length
+      ? [...new Set([...(await choose(scan, traces, 1)), ...proof])].slice(0, layout.photos)
+      : [...new Set(ids.flatMap((k) => inventory.things[k].views.slice(0, 1).map((v) => v.frame)))].slice(
+          0,
+          layout.photos,
+        )
   for (const frame of frames) pictures.push(await photographOf(scan, inventory, frame, ids, traces))
   return pictures
 }

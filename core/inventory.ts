@@ -72,6 +72,10 @@ const settings = {
   stepShare: 0.18,
   filled: 0.5,
   sameSpace: 0.6,
+  cutNear: 0.025,
+  cutShare: 0.35,
+  ended: 0.3,
+  offFloor: 0.2,
 }
 
 export type Cloud = Pick<RoomCloud, 'positions' | 'normals' | 'colors'> & {
@@ -610,6 +614,24 @@ function regionsOf(cloud: Cloud, points: number[], u: Flat) {
     )
   })
   return { split: whole && (!upright || stands), own: large.map((g) => g.own) }
+}
+
+function endToEnd(cloud: Cloud, points: number[], [ux, uz]: Flat) {
+  const [a, b] = colourRegions(cloud, points)
+    .filter(({ own, share }) => share >= settings.apartShare && own.length >= settings.apartPoints)
+    .sort((x, y) => y.own.length - x.own.length)
+  if (!a || !b) return false
+  const p = cloud.positions
+  return [
+    [ux, uz],
+    [-uz, ux],
+  ].some(([x, z]) => {
+    const [m, n] = [a, b].map(({ own }) => {
+      const along = own.map((i) => p[3 * i] * x + p[3 * i + 2] * z).sort((s, t) => s - t)
+      return [along[Math.floor(0.05 * along.length)], along[Math.floor(0.95 * along.length)]]
+    })
+    return Math.min(m[1], n[1]) - Math.max(m[0], n[0]) < 0.2 * Math.min(m[1] - m[0], n[1] - n[0])
+  })
 }
 
 function carried(cloud: Cloud, points: number[], u: Flat) {
@@ -1480,6 +1502,40 @@ function columns(cloud: Cloud, owned: Int32Array, boxes: Placed[], floors: numbe
   return wanted.map(({ gap, seen }) => ({ gap, filled: seen.filter((n) => n > 2).length >= 3 }))
 }
 
+function cutSides(cloud: Cloud, all: Instance[], boxes: Placed[], owned: Int32Array) {
+  const { positions: p, normals: n } = cloud
+  const grid = new Near(settings.cutNear)
+  for (let i = 0; i < owned.length; i++) if (owned[i] >= 0) grid.add(p.subarray(3 * i, 3 * i + 3), i)
+  return all.map(({ part }, k) => {
+    const cuts: { side: Side; by: number }[] = []
+    if (part.wall) return cuts
+    const { base, width, height, depth, yawDegrees } = boxes[k]
+    const [u, v] = turnOf(yawDegrees)
+    const lowest = base[1] + Math.max(0.03, 0.15 * height)
+    const some = evenly(part.points, 20000)
+    for (const [side, axis, sign] of faces) {
+      if (axis === 2) continue
+      const [way, half] = axis === 0 ? [u, width / 2] : [v, depth / 2]
+      const out = (i: number) =>
+        sign * ((p[3 * i] - base[0]) * way[0] + (p[3 * i + 2] - base[2]) * way[1]) - half
+      const edge = some.filter((i) => out(i) > -settings.cutNear && p[3 * i + 1] > lowest)
+      if (edge.length < settings.leastPoints) continue
+      const ended = edge.filter((i) => sign * (n[3 * i] * way[0] + n[3 * i + 2] * way[1]) > 80).length
+      if (ended > settings.ended * edge.length) continue
+      const by = new Map<number, number>()
+      for (const i of evenly(edge, 400)) {
+        const beyond = new Set<number>()
+        for (const j of grid.around(p.subarray(3 * i, 3 * i + 3)))
+          if (owned[j] !== k && p[3 * j + 1] > lowest && out(j) > out(i)) beyond.add(owned[j])
+        for (const j of beyond) by.set(j, (by.get(j) ?? 0) + 1)
+      }
+      const [most] = [...by].sort((a, b) => b[1] - a[1])
+      if (most && most[1] > settings.cutShare * Math.min(400, edge.length)) cuts.push({ side, by: most[0] })
+    }
+    return cuts
+  })
+}
+
 function overlapping(cloud: Cloud, all: Instance[], boxes: Placed[], tints: Colour[]) {
   const p = cloud.positions
   const found = all.map((): string[] => [])
@@ -1581,8 +1637,29 @@ export async function measured(
   })
   for (const list of overlaps.values())
     list.splice(0, list.length, ...list.filter((id) => !faint[all.findIndex((one) => one.id === id)]))
+  const cuts = cutSides(cloud, all, boxes, owned)
+  const isTable = (j: number) => all[j].part.planned?.kind === 'table' && all[j].part.from === 'furniture'
+  const seatOnTable = all.map(({ part }, k) => {
+    if (!part.seat && part.planned?.kind !== 'seat') return -1
+    const { base } = boxes[k]
+    if (floors.some((f) => Math.abs(base[1] - f) < settings.offFloor)) return -1
+    return boxes.findIndex(
+      (box, j) =>
+        j !== k &&
+        isTable(j) &&
+        base[1] < box.base[1] + box.height + 0.06 &&
+        touching(cloud, all[j].part.points, part.points),
+    )
+  })
+  for (const [k, { id }] of all.entries())
+    for (const j of [...cuts[k].map(({ by }) => by), seatOnTable[k]]) {
+      if (j < 0 || faint[k] || faint[j]) continue
+      if (!overlaps[k].includes(all[j].id)) overlaps[k].push(all[j].id)
+      if (!overlaps[j].includes(id)) overlaps[j].push(id)
+    }
   const things = all.map(({ id, part, from }, k): Thing => {
     const { base } = boxes[k]
+    for (const { side } of cuts[k]) if (!open[k].includes(side)) open[k].push(side)
     const ground = [
       ...floors.filter((f) => Math.abs(base[1] - f) < settings.onFloor + spare),
       ...supports.flatMap((s) =>
@@ -1606,8 +1683,16 @@ export async function measured(
       why.push('Every photograph cuts it off at its edge, so it may go on.')
     if (spread < 20) why.push('It was seen from nearly one direction.')
     if (points.length < 60) why.push('Few depth readings fell on it.')
+    if (cuts[k].length)
+      why.push(
+        `Its ${cuts[k].map(({ side }) => side).join(' and ')} side was not seen to end: it stops where ${[...new Set(cuts[k].map(({ by }) => all[by].id))].join(' and ')} begins.`,
+      )
+    if (seatOnTable[k] >= 0)
+      why.push(
+        `It is a seat that seems to stand on ${all[seatOnTable[k]].id}, so part of it may be listed there.`,
+      )
     if (overlaps[k].length)
-      why.push(`It touches and lies over ${overlaps[k].join(' and ')}, so they may be one thing.`)
+      why.push(`It touches ${overlaps[k].join(' and ')} closely, so they may be one thing.`)
     const tall =
       boxes[k].height > 2 ||
       (plan.heights.ceiling !== null && base[1] + boxes[k].height > plan.heights.ceiling - 0.3)
@@ -1625,6 +1710,8 @@ export async function measured(
         stepped(cloud, points, boxes[k]))
     )
       why.push('Its shape or its colours change part way, so it may be more than one thing.')
+    if (part.from === 'furniture' && from.length === 1 && endToEnd(cloud, points, turnOf(yaws[k])[0]))
+      why.push('One end of it has other colours than the rest, so it may be more than one thing.')
     const doubts = why.length
     return {
       id,

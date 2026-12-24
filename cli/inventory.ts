@@ -3,7 +3,7 @@ import { type FileHandle, mkdir, readFile, rename, unlink, writeFile } from 'nod
 import { extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { lookAt, readPerspective } from '../core/camera.ts'
-import type { Frame, Scan, XYZ } from '../core/capture.ts'
+import { type Frame, photo, type Scan, type XYZ } from '../core/capture.ts'
 import {
   alreadyHeld,
   type Anchor,
@@ -43,8 +43,9 @@ import {
   whichAt,
   worded,
 } from '../core/things.ts'
-import { follow, followFrom, seedAt, type Trace, verdict } from '../core/trace.ts'
-import { drawMarks, drawPicture } from './draw.ts'
+import { traceFrom } from '../core/photographed.ts'
+import { followFrom, type Trace, verdict } from '../core/trace.ts'
+import { drawMarks, drawPicture, readPhotograph } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
 import { places, placesHolding } from './places.ts'
 import { findScan, settingsFolder, takeLock } from './rooms.ts'
@@ -258,9 +259,34 @@ const render = (all: Pictures, most: number) =>
     Promise.resolve([] as (Pictures[number] & { jpeg?: string })[]),
   )
 
+function followedOf(inventory: Named, { ends, frames }: Trace, followed: NonNullable<Trace['followed']>) {
+  const [a, b] = ends.map((end) => endWords(inventory, end).replace(/^lost/, 'is lost'))
+  const [first] = followed.tracks
+  return {
+    say: `Followed along ${followed.pixels} pixels of photograph ${first.frame}, and in ${frames} photograph${frames === 1 ? '' : 's'} in all. One end ${worded(inventory, a)}, the other ${worded(inventory, b)}.`,
+    startedIn: first.frame,
+    stretches: followed.stretches.map((s) => ({
+      from: spot(s.from),
+      to: spot(s.to),
+      metres: Number(s.metres.toFixed(2)),
+      photographs: s.photographs,
+    })),
+    withinMetres: followed.errorMetres,
+    notPlaced: followed.unplaced,
+    crossings: followed.crossings.map((c) => ({
+      kind: c.kind,
+      frame: c.frame,
+      ...(c.at ? { at: spot(c.at) } : {}),
+    })),
+  }
+}
+
 function cable(inventory: Named, trace: Trace, n: number) {
   const result = verdict(trace)
-  const { metres, low, high } = sized(trace.metres, 0.03 + 0.02 * trace.metres, false)
+  const { followed } = trace
+  const open = !!followed && followed.unplaced > 0.03
+  const slack = followed ? 2 * followed.errorMetres + 0.06 * trace.metres : 0.03 + 0.02 * trace.metres
+  const { metres, low, high } = sized(trace.metres, slack, open)
   return {
     id: `cable-${n + 1}`,
     looks: colourName(trace.colour),
@@ -273,8 +299,14 @@ function cable(inventory: Named, trace: Trace, n: number) {
       metres,
       low,
       high,
-      say: `${metres.toFixed(2)} m of it was seen, likely ${low.toFixed(2)} to ${(high as number).toFixed(2)} m`,
+      say:
+        followed?.unplaced === 1
+          ? 'Its length is not known, because nothing shows how far in front of the surface behind it the cable hangs.'
+          : high === null
+            ? `At least ${low.toFixed(2)} m of it was seen. Part of it could not be placed in the room.`
+            : `${metres.toFixed(2)} m of it was seen, likely ${low.toFixed(2)} to ${high.toFixed(2)} m`,
     },
+    ...(followed ? { followed: followedOf(inventory, trace, followed) } : {}),
     ends: trace.ends.map((end) => ({
       say: endWords(inventory, end),
       state: end.state,
@@ -309,6 +341,7 @@ export function traceCable(
   input: string,
   from: { pixel?: Pick; thing?: string },
   most: number | false = false,
+  out?: string,
 ) {
   if ((from.pixel === undefined) === (from.thing === undefined))
     throw invalid('Start from one place: a pixel on the cable in one photograph, or a thing.')
@@ -319,7 +352,8 @@ export function traceCable(
     let traces: Trace[]
     let more: { tangles: number; skipped: number } | null = null
     let start: number | null = null
-    if (from.pixel) traces = [await follow(scan, view, await seedAt(scan, from.pixel))]
+    if (from.pixel)
+      traces = [await traceFrom(scan, view, async (f) => readPhotograph(await photo(scan, f)), from.pixel)]
     else {
       start = indexOf(inventory, from.thing as string)
       const p = inventory.cloud.positions
@@ -335,13 +369,15 @@ export function traceCable(
         }),
     )
     if (start !== null) ids.add(start)
-    const pictures =
-      most && traces.length
-        ? await render(await picturesOf(opened, scan, inventory, [...ids], traces), most)
-        : []
+    const drawings =
+      (most || out) && traces.length ? await picturesOf(opened, scan, inventory, [...ids], traces) : []
+    const pictures = most ? await render(drawings, most) : []
+    const marked = drawings.find(({ kind }) => kind === 'photograph')
+    if (out && marked) await drawMarks(marked.drawing, out)
     const cables = traces.map((t, n) => cable(inventory, t, n))
     return {
       pictures,
+      ...(out && marked ? { picture: out, pictureFrame: marked.frame } : {}),
       ...common(inventory),
       ...(start === null
         ? { from: from.pixel }
@@ -639,7 +675,7 @@ const actions: Record<string, { names: [number, number]; flags: string[] }> = {
   list: { names: [1, 1], flags: ['picture', 'page'] },
   show: { names: [2, 3], flags: ['frame', 'eye', 'target', 'pictures'] },
   which: { names: [1, 1], flags: ['pixel'] },
-  trace: { names: [1, 1], flags: ['pixel', 'thing', 'pictures'] },
+  trace: { names: [1, 1], flags: ['pixel', 'thing', 'picture', 'pictures'] },
   match: { names: [2, 2], flags: ['place', 'pair'] },
   name: { names: [3, 3], flags: ['what', ...editing] },
   merge: { names: [3, 20], flags: editing },
@@ -713,6 +749,16 @@ async function saveAll(folder: string | undefined, pictures: (Pictures[number] &
   return files
 }
 
+async function newPicture(path: string | undefined) {
+  if (path === undefined) return undefined
+  const out = resolve(path)
+  if (extname(out).toLowerCase() !== '.png') throw invalid('Give --picture as a new .png path.')
+  if (await exists(out))
+    throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  await requireOutputFolder(out)
+  return out
+}
+
 export async function inventory(argv: string[]) {
   const { values, positionals } = parse(argv)
   const [action = '', ...given] = positionals
@@ -722,13 +768,7 @@ export async function inventory(argv: string[]) {
     if (!rule.flags.includes(key)) throw invalid(`Unsupported option for inventory ${action} --${key}`)
   const [room, ...rest] = given
   if (action === 'list') {
-    const out = values.picture === undefined ? undefined : resolve(values.picture)
-    if (out !== undefined) {
-      if (extname(out).toLowerCase() !== '.png') throw invalid('Give --picture as a new .png path.')
-      if (await exists(out))
-        throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-      await requireOutputFolder(out)
-    }
+    const out = await newPicture(values.picture)
     return listThings(room, { page: whole(values.page, 'page'), full: true, out, picture: out !== undefined })
   }
   if (action === 'show') {
@@ -754,6 +794,7 @@ export async function inventory(argv: string[]) {
       room,
       { pixel, thing: values.thing },
       values.pictures !== undefined && 650_000,
+      await newPicture(values.picture),
     )
     return { ...answer, pictures: await saveAll(values.pictures, pictures) }
   }
