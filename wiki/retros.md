@@ -55,3 +55,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Fix:** a load is one object with an abort signal and a promise that settles once (`web/load.ts`). The lock is now the kernel's. The `tools` list in `cli/main.ts` has one entry per line, so parallel work stops conflicting there.
 - **Keep:** ask AI apps a plain question with no hints. The first Codex answer showed a weakness in the tool text that no comparison of numbers could.
 - **Still open:** `npm run check` prints 48 old notices that bury real output. Background tabs time out on screenshots of the 3D view.
+
+## #59 views without a window (closed 2026-12-23, #74)
+
+- **Human step-in:** none.
+- **Faster:** a written contract and one merged camera file let #58, #59, #12 and the generated scenes run at once with no conflict.
+- **Slow:** the Mac's load passed 600 during the build, partly from two workers running sweeps.
+- **Wrong:** the first version called scanned surfaces that face away "nothing scanned", and answered occlusion from a depth buffer that changed with picture size. The builder's own checks used one picture size and a scan whose triangles all faced the right way.
+- **Fix:** builds share one lock at low priority, and workers move sweeps to brewbox. The connection guide no longer counts tools, so parallel work stops making it wrong. A small script calls the server over standard input and output, so each piece can prove its tool the same way.
