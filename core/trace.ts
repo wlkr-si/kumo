@@ -28,6 +28,8 @@ const settings = {
   offViews: 3,
   wideViews: 0.6,
   spreadMore: 0.0045,
+  dip: 0.0065,
+  dipReach: 14,
   coarse: 0.03,
   sharp: 0.008,
   bend: 0.006,
@@ -834,10 +836,19 @@ async function breaksIn(scan: Scan, line: XYZ[], colour: Colour) {
     const [a, b] = [points[Math.max(0, k - 6)], points[Math.min(points.length - 1, k + 6)]]
     return gap(a, b) < 0.93 * (gap(a, q) + gap(q, b))
   })
+  const high = points.map((_, k) => {
+    const near = points.slice(Math.max(0, k - 2), k + 3).map((q) => q[1])
+    return near.reduce((sum, y) => sum + y, 0) / near.length
+  })
+  const sunk = high.map((y, k) => {
+    const before = high.slice(Math.max(0, k - settings.dipReach), k + 1)
+    const after = high.slice(k, k + settings.dipReach + 1)
+    return Math.min(Math.max(...before), Math.max(...after)) - y > settings.dip
+  })
   const wide = seen.map(({ far, pixel }, k) => {
     if (!pixel) return true
     const blur = Math.max(0, pixel - settings.sharp) + (bends[k] ? settings.bend : 0)
-    return far > usual + Math.max(settings.spreadMore, 0.8 * usual) + blur
+    return sunk[k] || far > usual + Math.max(settings.spreadMore, 0.8 * usual) + blur
   })
   for (let k = edge; k < seen.length - edge; k++) {
     if (seen[k].gap && !seen[k - 1].gap) breaks.push(points[k])
@@ -1273,7 +1284,9 @@ export function verdict({ ends, branches, breaks, bridges }: Trace) {
       ? ['What is behind it shows through at a place along it, so it may be broken or two cables there.']
       : []),
     ...(bridges.length
-      ? ['Along it lies something of its colour that is wider than a cable, so a gap there would not show.']
+      ? [
+          'Along it something of its colour is wider or flatter than the cable, so a gap there would not show.',
+        ]
       : []),
     ...(branches.length
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']

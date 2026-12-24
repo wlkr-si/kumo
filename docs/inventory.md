@@ -42,13 +42,13 @@ Start from a thing, or from a pixel in the middle of a cable. Kumo follows its c
 | `disappears` | It goes behind `hiddenBy`. Where it goes from there is unknown. |
 | `lost` | It stops short, stops in plain view or leaves every photograph. `why` says which. |
 
-**Only `verified` is a connection.** It needs one unbroken seen path and both ends seen to stop at the side of a different thing. An end that lies on a thing touches it and proves nothing. Everything else is `unproven`, with the reason. A cable that goes behind a cabinet and one like it that comes out on the other side are two cables. The second is in `notJoined` with the length of the gap that Kumo could not follow. If two cables that look alike meet or cross, neither is verified, and `meetsLookAlikes` says where. A path over something of the cable's colour that is wider than a cable is not proven either, because a gap there would not show. A table or seat a cable ends on is never a connection.
+**Only `verified` is a connection.** It needs one unbroken seen path and both ends seen to stop at the side of a different thing. An end that lies on a thing touches it and proves nothing. Everything else is `unproven`, with the reason. A cable that goes behind a cabinet and one like it that comes out on the other side are two cables. The second is in `notJoined` with the length of the gap that Kumo could not follow. If two cables that look alike meet or cross, neither is verified, and `meetsLookAlikes` says where. A path over something of the cable's colour that is wider or flatter than the cable is not proven either, because a gap there would not show. A table or seat a cable ends on is never a connection.
 
 In the pictures a cable that was seen is blue with a white edge. A filled dot is an end at a thing's side, a ring is where it goes out of sight and a cross is where it was lost or only lies on something. Pink is kept for proposals and orange for what was worked out. A photograph shows only the part of the cable visible in it.
 
 What it cannot tell:
 
-- A gap or a loose end closer than about 2 cm can look like a join. So can a longer gap over a flat strip of the cable's own colour that is less than about twice as wide as the cable.
+- A gap or a loose end closer than about 2 cm can look like a join. So can a longer gap bridged by something of the cable's own colour, width and height.
 - A cable much thinner than one depth reading, about 1 cm wide at 2 m, or the colour of what is behind it is not found. Finding nothing does not prove that nothing is connected.
 - Where many strands that look alike run together Kumo refuses with `cables_too_tangled`. Start again from a pixel on one cable where it runs alone. `notFollowed` says when an answer leaves out tangles or shorter cables.
 - A connection shows that a cable reaches both things, not that it carries power or data.
