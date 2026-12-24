@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
+import { correctThings, listThings, matchThings, showThings, thingAt, traceCable } from '../cli/inventory.ts'
 import { briefObjects } from '../cli/object.ts'
 import { renderOverlay } from '../cli/overlay.ts'
 import { renderPicture } from '../cli/picture.ts'
@@ -34,6 +35,7 @@ const instructions = [
   'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
+  '- Where everything is, and what is connected to what: list_things, name each thing you recognise with correct_things, then trace_cable from the thing asked about.',
   '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
@@ -348,6 +350,133 @@ function overlayTool(server: McpServer) {
   )
 }
 
+type Shown = {
+  shows: 'plan' | 'photograph'
+  kind: 'drawn' | 'photograph'
+  frame: number | null
+  jpeg?: string
+}
+
+async function withPictures(recordingId: string, answer: Record<string, unknown>, pictures: Shown[]) {
+  const shown = await Promise.all(
+    pictures.map(({ shows, kind, frame, jpeg }) =>
+      show(`things_${shows}`, kind, jpeg, { recordingId, shows, ...(frame === null ? {} : { frame }) }),
+    ),
+  )
+  const result = reply({
+    ...answer,
+    pictures: shown.map(({ structuredContent }) => {
+      const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
+      return one
+    }),
+  })
+  result.content.push(...shown.flatMap(({ content }) => content.filter(({ type }) => type === 'image')))
+  return result
+}
+
+function thingTools(server: McpServer) {
+  const pixel = z
+    .strictObject({ frame: z.int(), x: z.int(), y: z.int() })
+    .describe('Upright original pixels, as in look_closer.')
+  server.registerTool(
+    'list_things',
+    {
+      description:
+        'List every separate thing Kumo found, with one labelled crop each on a sheet. Kumo does not know what they are: look at the crops, check with look_closer when unsure, and save names with correct_things. Give things with one ID or name for all its details, or two for the distance between them; with frame, also which is in front in that photograph. Give pixel to learn which listed thing a photograph shows. Say sizes as say words them. where is what it stands on or hangs on. mayBeOneWith and why say when an entry may be part of another, or more than one thing: look before you count it. leftOut counts what was too poorly seen or is wall or ceiling. A thing missing here may still be in the room.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        things: z.array(z.string()).min(1).max(2).optional().describe('IDs or saved names.'),
+        frame: z.int().optional(),
+        pixel: pixel.optional(),
+        page: z.int().optional(),
+      }),
+    },
+    ({ room, things, frame, pixel, page }) =>
+      attempt(async () => {
+        if (
+          [things, pixel, page].filter((v) => v !== undefined).length > 1 ||
+          (frame !== undefined && !things)
+        )
+          throw new Refusal(
+            'invalid_argument',
+            'Give things (with frame if you like), pixel or page.',
+            'request',
+          )
+        const path = await scanOf(room)
+        if (pixel) return reply(await thingAt(path, pixel))
+        if (things) {
+          const { pictures, ...answer } = await showThings(path, things, { frame }, mostSetBytes)
+          return withPictures(answer.recordingId, answer, pictures)
+        }
+        const { jpeg, ...list } = await listThings(path, { page })
+        return show('things', 'photograph', jpeg, list)
+      }),
+  )
+  server.registerTool(
+    'trace_cable',
+    {
+      description:
+        'Follow a cable through every photograph, from a thing or from a pixel on the cable. Each end is contact seen, disappears (hiddenBy says behind what) or lost. A contact with join: lies on it only touches the thing and is not a connection. Only connection: verified means a connection was seen from end to end. Report unproven ones as unproven, with why. notJoined lists cables that look the same with a gap Kumo could not follow: never call them one cable or guess where they go. An end that disappears behind a thing is not known to touch it or to come from it. If nothing is found from a thing, or Kumo refuses with cables_too_tangled, find the cable with look_closer and give a pixel in its middle where it runs alone. From a pixel Kumo can also follow a thin cable in the full photographs: followed.say tells how far and where it stopped. With onlyInPicture its length and place in the room are unknown: give no length. If betterPhotograph is there, try that pixel next. Pass that on even when it is unproven, and check the marked photograph yourself: the cable runs between the two thin blue lines. Otherwise blue lines are cables that were seen. A filled dot is an end at the side of a thing, a ring is where it goes out of sight, a cross is where it was lost or only lies on something.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        thing: z.string().optional().describe('ID or saved name.'),
+        pixel: pixel.optional(),
+      }),
+    },
+    ({ room, thing, pixel }) =>
+      attempt(async () => {
+        const { pictures, cables, ...answer } = await traceCable(await scanOf(room), { thing, pixel }, mostSetBytes)
+        const short = cables.map(({ path: _, ends, ...cable }) => ({
+          ...cable,
+          ends: ends.map(({ why: _, photographsThatShow: __, ...end }) => end),
+        }))
+        return withPictures(answer.recordingId, { ...answer, cables: short }, pictures)
+      }),
+  )
+  server.registerTool(
+    'match_things',
+    {
+      description:
+        'Match the things of a later scan to those of an earlier one of the same place: same, moved, uncertain or not listed before, each with its evidence, and what is missing. Position decides first, so both scans must be aligned in one place (list_places). Two things that only look alike are never matched, and one earlier thing never matches two later ones. Pass on uncertain, not seen and why. Give pair as [earlier ID, later ID] to check one match.',
+      annotations,
+      inputSchema: z.strictObject({
+        earlier: room,
+        later: room,
+        pair: z.array(z.string()).length(2).optional(),
+      }),
+    },
+    ({ earlier, later, pair }) =>
+      attempt(async () =>
+        reply(
+          await matchThings(await scanOf(earlier), await scanOf(later), {
+            pair: pair as [string, string] | undefined,
+          }),
+        ),
+      ),
+  )
+  server.registerTool(
+    'correct_things',
+    {
+      description:
+        "Save names and corrections in Kumo's own notes, in one call. They never change the scan or a measured value, are marked as made by an AI app and can be undone. Only name what you recognised in a picture, never a thing for looking like another. edits: {name: ID, as, what}, {merge: [ID, ID]} for one thing listed twice, {split: ID, above: height in scan metres, or box: [x0,y0,z0,x1,y1,z1]}, {reject: ID, recording: full ID of the other scan, other: ID there} for a wrong match, {undo: edit ID}. Add why when it helps.",
+      annotations: writes,
+      inputSchema: z.strictObject({
+        room,
+        edits: items,
+        revision: z.int().optional().describe('From list_things, to refuse if someone changed it since.'),
+        dryRun: z.boolean().optional(),
+      }),
+    },
+    ({ room, edits, revision, dryRun }) =>
+      attempt(async () => {
+        const by = { kind: 'agent' as const, name: server.server.getClientVersion()?.name ?? null }
+        return reply(await correctThings(await scanOf(room), edits, by, { revision, dryRun }))
+      }),
+  )
+}
+
 function createServer() {
   const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
   server.registerTool(
@@ -565,6 +694,8 @@ function createServer() {
   )
   proposalTools(server)
   overlayTool(server)
+
+  thingTools(server)
   return server
 }
 
