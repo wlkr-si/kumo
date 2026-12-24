@@ -73,3 +73,4 @@
 - 2026-12-23 · Finding: the first alignment of two recordings (#65) joined different rooms that shared furniture, and followed a desk that had been pushed 12 cm. Its 559 blind pairs had no such case. Fixed surfaces now have to decide a join.
 - 2026-12-23 · Merged picking one object (#11) as #82 (wlkr-si/kumo@67a6cd4) and closed it. Built by Sonnet 5.6, reviewed by Opus 5.6. A proposal can now say which scanned object it moves and what place that frees, which #68 needs.
 - 2026-12-23 · Decided a face in the plane of a wall the plan found belongs to the wall, unless its own label says otherwise. When Kumo cannot tell, it leaves the face with the room and says so.
+- 2026-12-23 · Merged reading long scans in full and keeping opened scans in the server. A scan of 3,000 frames now takes 10.5 s to draw where it took 3.6 s, because a picture may not call a scanned place unscanned. A second question about a room takes 0.3 to 2.2 s where it took 2 to 8 s.
