@@ -1275,6 +1275,8 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
 }
 
 const doubtWords = ({ look, photograph }: Doubt) => {
+  if (look === 'unseen')
+    return 'Too little of it shows clearly in the photographs to rule out a gap that something of its colour hides.'
   const what = {
     flat: 'lies flat where the rest of the cable stands up',
     width: 'is wider or thinner than the rest of the cable',

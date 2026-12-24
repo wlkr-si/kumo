@@ -14,7 +14,7 @@ import {
   verdict,
 } from './trace.ts'
 
-export type Doubt = { at: XYZ; look: 'flat' | 'width'; photograph: Shot | null }
+export type Doubt = { at: XYZ; look: 'flat' | 'width' | 'unseen'; photograph: Shot | null }
 
 const settings = {
   step: 0.01,
@@ -28,6 +28,7 @@ const settings = {
   wider: 1.4,
   thinner: 0.68,
   run: 4,
+  shown: 0.4,
   readings: 2,
 }
 
@@ -143,6 +144,9 @@ export async function checked(scan: Scan, read: Photographs, trace: Trace): Prom
       'flat',
     )
   const width = steady(await widthsAlong(scan, read, trace, placed, covers))
+  const shown = width.filter((w) => w !== null).length / width.length
+  if (shown < settings.shown)
+    doubts.push({ at: points[points.length >> 1], look: 'unseen', photograph: null })
   doubt(
     width.map((w) => (w === null ? null : w > settings.wider || w < settings.thinner)),
     'width',
@@ -151,12 +155,6 @@ export async function checked(scan: Scan, read: Photographs, trace: Trace): Prom
 }
 
 type Placed = ({ x: number; y: number; z: number; angle: number } | null)[]
-
-function small({ width, height, rgba }: Seen): Photograph {
-  const rgb = new Uint8Array(3 * width * height)
-  for (let i = 0; i < width * height; i++) rgb.set(rgba.subarray(4 * i, 4 * i + 3), 3 * i)
-  return { width, height, rgb }
-}
 
 async function widthsAlong(
   scan: Scan,
@@ -169,7 +167,8 @@ async function widthsAlong(
   const widths = Array.from({ length: count }, (): number[] => [])
   const seenBy = new Array(count).fill(0)
   const taken = new Set<number>()
-  while (taken.size < settings.photographs) {
+  const most = Math.min(18, settings.photographs + Math.round(0.04 * count))
+  while (taken.size < most) {
     let best = { n: -1, gain: 0 }
     for (const { n } of covers) {
       const f = scan.frames[n]
@@ -181,7 +180,8 @@ async function widthsAlong(
     if (best.n < 0) break
     taken.add(best.n)
     const f = scan.frames[best.n]
-    const image = await read(f).catch(async () => small(await seenIn(scan, f)))
+    const image = await read(f).catch(() => null)
+    if (!image) continue
     const focal = (f.intrinsics[0] * image.width) / f.imageWidth
     const found = placed[best.n].map((q) =>
       q ? widthAt(image, image.width / f.width, q, focal, trace) : null,

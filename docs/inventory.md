@@ -73,7 +73,8 @@ When the depth way finds too little, Kumo follows the two edges of the cable in 
 
 What it cannot tell:
 
-- A gap or a loose end closer than about 2 cm can look like a join. So can a longer gap bridged by something of the cable's own colour, width and height.
+- A gap or a loose end closer than about 2 cm can look like a join. From a pixel, in sharp photographs that show the join from the side, about 5 mm is enough to tell.
+- A flat strip or seam of the cable's colour and width can hide a long gap. Before Kumo says `verified` it looks along the whole path, in depth and in the photographs, for a stretch that lies flat or changes width. It then says `unproven` and names the photograph to look at. A strip that is as wide as the cable and too thin a cable for the depth sensor cannot be told apart.
 - A cable about the colour of what is behind it, or less than about 3 pixels wide in the photograph, is not found. Neither is one much thinner than a depth reading, about 1 cm wide at 2 m, when you start from a thing instead of a pixel. Finding nothing does not prove that nothing is connected.
 - Where many strands that look alike run together Kumo refuses with `cables_too_tangled`. Start again from a pixel on one cable where it runs alone. `notFollowed` says when an answer leaves out tangles or shorter cables.
 - A connection shows that a cable reaches both things, not that it carries power or data.
