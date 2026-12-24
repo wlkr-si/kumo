@@ -44,3 +44,79 @@ An export holds the whole scan, the same as `./kumo points` or `./kumo mesh`, ev
 | `await kumo.setHeight(metres)` | Metres above the floor, which also limits exports. `'auto'` returns to the opening view and `null` shows everything, and both export the whole scan |
 
 A page from `./kumo open` returns `recording_needed` for `select` and `measure`, which read the original scan. [Video](video.md#in-the-viewer) lists the calls for frames, clips and files.
+
+## Get a picture without a window
+
+`./kumo open` is for a person at the Mac. `./kumo view` draws the room straight to a PNG, so an agent can look at it and put it in an answer. It opens no window, and it needs no browser, graphics card, upload or account. An app connected through `./kumo mcp` calls the same thing as `view_room`.
+
+```sh
+out=$(mktemp -d)
+./kumo view dist/office.kumo "$out/above.png"
+./kumo view dist/office.kumo "$out/inside.png" --preset inside --look surface
+./kumo view dist/office.kumo "$out/desk.png" --eye 1.6,1.5,1.2 --target=-0.6,0.8,-1.1 --fov 45
+```
+
+| Option | What it does |
+| --- | --- |
+| `--preset overview` | From above, facing the side with the most to see, with the whole room in the picture. This is the default |
+| `--preset top` | Straight down, with +X to the right and +Z down the picture. It has perspective, so do not read a scale from it |
+| `--preset inside` | From the recorded phone position that takes in the most of the room. `view.frame` says which. Kumo does not know whether that is a doorway, so say where it is only if a picture shows it |
+| `--eye x,y,z --target x,y,z` | From any place toward another, in metres in the scan's own coordinates, Y up |
+| `--fov DEGREES` | Vertical field of view, 5 to 140. The presets choose their own, and an eye starts at 60 |
+| `--look colour` or `surface` | `colour` draws the depth points in their recorded colours. `surface` draws the scan's mesh, coloured by what the phone labelled each part. Without this, Kumo uses colour when there is depth |
+| `--cut METRES` or `none` | Leaves out everything higher than this above the floor. Without this, the ceiling goes only when the camera is above it |
+| `--size WxH` | 960x720 unless you say otherwise. At least 64 on a side, at most 4096 on a side and 4.2 million pixels in all |
+
+The result has `kind: "rendered"`, because this is a drawing made from the scan and never a camera image. For the original photograph use `./kumo picture`. It also gives the `recordingId`, the `camera` with its pose and intrinsics, the `clipping` that was used, and `units`.
+
+**Grey hatching means there is no scanned surface to draw there.** It is unseen, not empty space, and `emptyFraction` says how much of the picture it covers. The colour look uses only depth Kumo could trust within 5 metres, so the surface look can fill places where colour shows hatching.
+
+**Pale blue with dots means a scanned surface was left out.** Surfaces that face away from the camera are left out so you can look in through a wall, and so is anything above the cut. `leftOutFraction` counts these places, and `emptyFraction` never does. The 3D page leaves out colour points that face away in the same way, but its Mesh view draws both sides.
+
+The surface look depends on which side of the mesh faces the room. Kumo checks that against what the recorded cameras saw and reports it in `meshFacing`. `kept` means they agree. `reversed` means the mesh was stored the wrong way round, so Kumo turned it. `mixed` and `unchecked` mean it could not tell, and `notes` says so. `agreement` is the share of the mesh those cameras saw from its front.
+
+If the recording ended early, `recordingStatus` is `partial` and `notes` says so, because missing parts may be lost rather than never scanned.
+
+### Draw the same view again
+
+Every result has a `reference`. Pass it back, alone or as the whole saved result, and the picture is the same byte for byte with the same version of Kumo and Node:
+
+```sh
+./kumo view dist/office.kumo "$out/first.png" --preset inside > "$out/first.json"
+./kumo view dist/office.kumo "$out/again.png" --ref "$out/first.json"
+./kumo view dist/office.kumo "$out/labelled.png" --ref "$out/first.json" --look surface
+```
+
+The last line keeps the camera and changes only the look, so the two pictures line up. A reference from another recording returns `wrong_recording`, and one from a copy with more or fewer samples returns `changed_recording`.
+
+### Find where a place lands
+
+Repeat `--point x,y,z` for up to 100 places. Each comes back in `points` with its pixel, where a whole number is the centre of a pixel and y counts down from the top. Nothing is drawn on the picture. `state` is one of:
+
+| `state` | Meaning |
+| --- | --- |
+| `visible` | A drawn surface is at that place, within `toleranceMetres`, with nothing drawn in front |
+| `hidden` | Something drawn is in front. `drawn` says how far away it is, where, and what it was made from |
+| `open` | Nothing drawn is in front, and no surface is at that place. `drawn` is the surface behind it, or `null` if none is drawn along that line |
+| `left_out` | The surface at that place was scanned, but it faces away, so this view leaves it out |
+| `cut_away` | It is above the cut |
+| `outside`, `behind_camera` | It is not in the picture |
+
+Kumo answers by following the line from the eye to the place through the scan, so the picture size makes no difference. `toleranceMetres` is 0.03. A place up to 3 cm from a surface counts as on it, even just behind it. A surface seen almost edge on does not hide a place on its own plane within 30 cm of where the line meets it.
+
+This is about the picture. Walls facing away and anything above the cut are not drawn, so they never hide a point. `pastLeftOut` is true when one of them is in the way.
+
+### In an AI app
+
+`view_room` takes a room name or ID, the same choices, `points` and `reference`. Its picture stays under 650,000 bytes. If the size you asked for would be larger, Kumo returns a smaller one, says so in `notes`, and gives the camera, points and reference for the size you got. `bytes`, `width` and `height` are what was sent.
+
+### When it cannot draw
+
+| Code | What to do |
+| --- | --- |
+| `missing_geometry`, `missing_depth`, `missing_mesh` | The scan has nothing to draw, or not for that look. The message names the look that will work |
+| `unsupported_format` | A video has no shape. Use `./kumo frame` for its pictures |
+| `missing_path` | The scan has no phone position that suits `inside`. The message says why. Use the overview or an eye |
+| `invalid_point`, `eye_is_target`, `fov_out_of_range`, `invalid_camera`, `invalid_cut` | Correct the number the message names |
+| `invalid_size`, `oversize_view` | Ask for a size within the limits |
+| `renderer_unavailable` | The Mac is out of memory. Ask for a smaller size or close other work |
