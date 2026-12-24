@@ -44,17 +44,23 @@ Every segment is cut into `stretches`, in metres from its start:
 | `clear` | The whole radius and clearance is free: recorded depth rays passed through it and went on, and nothing scanned is inside it. |
 | `touching` | It rests on a surface, runs along one or passes within about 0.03 m, on the side the cameras saw. Up to 0.06 m away it can also say this, where depth cannot tell the two apart. |
 | `blocked` | The centre line goes through a surface, something is inside the radius, or something is nearer than the clearance. `hits` gives the surface, its class, the place, and the frame, time and pixel that show it. |
-| `unknown` | No camera showed this space to be free. `reason` is `outside_view`, `no_depth`, `hidden`, `too_close` or `uncertain`, and `hiddenBy` names what stood in front of the longest hidden stretches. |
+| `unknown` | No camera showed this space to be free. `reason` is `outside_view`, `no_depth`, `hidden`, `too_close`, `leaving`, `sampled` or `uncertain`, and `hiddenBy` names what stood in front of the longest hidden stretches. |
 
 Space inside a wall, behind furniture or outside the scan is `unknown`, never `clear`.
 
 **Going through a surface.** A path whose centre line goes from one side of a surface to the other is `blocked`, at any angle and however thin the thing is. The mesh and the depth readings are checked separately and either one is enough. Three readings that agree make a surface. Fewer make the stretch `unknown`. So does a leg of 1 or 2 cm that is missing from the mesh and only a few pixels wide in the depth, quite often. Stray readings that ten times as many others contradict are left out.
 
-**Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. Bumps up to 0.02 m above that surface are then part of it, or 0.03 m where only a few readings show them, and so is the surface itself when you ask for clearance.
+**Resting on one.** A path rests on a surface when it stays in front of it, within 0.03 m, for at least 0.05 m. A pipe may sink up to 0.03 m into it, because scans are out by that much at times. Bumps up to 0.02 m above the surface are then part of it, or 0.03 m where the readings are rough or few, and so is the surface itself when you ask for clearance. What lies behind it does not count either, because the surface is in between.
+
+This holds only where the path really rests: right in front of scanned surface, not past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table.
+
+**Meeting and leaving a surface.** Where a path goes over an edge or comes down to a floor, that surface is nearer than the clearance for a moment. This is not an obstruction, but the space is not free either, so the stretch is `unknown` with the reason `leaving`. Going straight round an outside corner reads `touching`.
 
 **Too close to tell.** Scans are out by about a centimetre. When the path dips up to 0.01 m behind a surface and comes back out of the same side, or starts or stops there, the stretch is `unknown` with the reason `too_close`. A path drawn through points picked on a surface often does this. Move it out by 0.02 m.
 
 **Ends.** A path end sits on its port or wall. Contact with that one face is allowed for the first and last 0.03 m, or a quarter of the path if that is shorter, and reads `touching`. Everything else near an end counts as usual. The tube itself stops square at the end, so a pipe may leave a wall. Clearance is measured in every direction, so a path that leaves a wall is `blocked` until it is as far from the wall as the clearance you asked for, and `endFace` says that the wall is the one it starts from.
+
+**Many pictures.** When too many pictures show a long or wide path, Kumo checks an even share of them. If those do not settle a stretch, its reason is `sampled`. Check a shorter part to use them all.
 
 ## Reading the summary
 

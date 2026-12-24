@@ -124,6 +124,7 @@ function withoutRepeats(document: Document, vertices: Vertex[], placed: PathLine
     return anchor.source?.kind === 'mesh' ? 2 : placed[i].weakEvidence.length ? 1 : 0
   }
   return groups.map((group) => ({
+    first: group[0],
     index: group.reduce((best, i) => (firm(i) < firm(best) ? i : best)),
     joined: group.find((i) => placed[i].equipment || placed[i].point) ?? group[0],
   }))
@@ -200,17 +201,17 @@ async function measured(
 
 function buying(length: number, { slack, sold, given }: Options) {
   const extra = !slack ? 0 : 'metres' in slack ? slack.metres : (length * slack.percent) / 100
-  const needed = length + extra
-  const chosen = sold.find((v) => v >= needed - 1e-6) ?? null
+  const needed = round(round(length) + round(extra))
+  const chosen = sold.find((v) => v >= needed) ?? null
   const reason = !slack ? 'slack (none chosen)' : 'metres' in slack ? 'slack' : `slack, ${slack.percent}%`
-  const sum = `${round(length)} m path + ${round(extra)} m ${reason} = ${round(needed)} m`
+  const sum = `${round(length)} m path + ${round(extra)} m ${reason} = ${needed} m`
   return {
     slack: {
       metres: round(extra),
       ...(slack && 'percent' in slack ? { percent: slack.percent } : {}),
       chosen: !!slack,
     },
-    neededMetres: round(needed),
+    neededMetres: needed,
     purchaseMetres: chosen,
     spareMetres: chosen === null ? null : round(chosen - needed),
     sold: { metres: sold, from: given.sold ? 'given' : 'default' },
@@ -286,6 +287,7 @@ export async function checkRoute(
         contact: false,
         near: null,
         gap: Infinity,
+        leaving: false,
         views: 0,
       })
     }
@@ -382,7 +384,7 @@ export async function checkRoute(
     })
     const delta = minus(line[segment + 1], line[segment])
     return {
-      index: segment,
+      index: kept[segment + 1].first - 1,
       from: line[segment],
       to: line[segment + 1],
       lengthMetres: round(long),
@@ -437,6 +439,10 @@ export async function checkRoute(
     hidden: 'something stood in front of it in every view',
     too_close:
       'it runs nearer to a surface than the scan can tell apart, so it may pass through. Move it out by 0.02 m',
+    leaving:
+      'it meets or leaves a surface it lies on, which is nearer there than the clearance. If that is expected, ask for less clearance',
+    sampled:
+      'only some of the pictures that show it were checked, because there are so many. Check a shorter part',
     uncertain: 'the depth readings there were too few or disagreed, or it runs just behind a surface',
   }
   const doubtWords: Record<Doubt, string> = {
