@@ -261,18 +261,42 @@ const render = (all: Pictures, most: number) =>
   )
 
 function followedOf(inventory: Named, { ends, frames }: Trace, followed: NonNullable<Trace['followed']>) {
-  const [a, b] = ends.map((end) => endWords(inventory, end).replace(/^lost/, 'is lost'))
+  const [a, b] = ends.map((end) => {
+    const words = endWords(inventory, end).replace(/^lost/, 'is lost')
+    if (!followed.inPicture || !end.photograph) return words
+    return `${words.replace(/ here$/, '')} at pixel ${end.photograph.at.join(',')}`
+  })
   const [first] = followed.tracks
+  const { better, inPicture, together } = followed
+  const where = inPicture
+    ? `Followed along ${followed.pixels} pixels of photograph ${first.frame} only.`
+    : `Followed along ${followed.pixels} pixels of photograph ${first.frame}, and in ${frames} photograph${frames === 1 ? '' : 's'} in all.`
   return {
-    say: `Followed along ${followed.pixels} pixels of photograph ${first.frame}, and in ${frames} photograph${frames === 1 ? '' : 's'} in all. One end ${worded(inventory, a)}, the other ${worded(inventory, b)}.`,
+    say: [
+      ...(together ? ['Two or more cables run together here.'] : []),
+      where,
+      `One end ${worded(inventory, a)}, the other ${worded(inventory, b)}.`,
+      ...(better
+        ? [
+            `Photograph ${better.frame} shows more of it: try pixel ${better.frame},${better.pixel.join(',')}.`,
+          ]
+        : []),
+    ].join(' '),
     startedIn: first.frame,
-    stretches: followed.stretches.map((s) => ({
-      from: spot(s.from),
-      to: spot(s.to),
-      metres: Number(s.metres.toFixed(2)),
-      photographs: s.photographs,
-    })),
-    withinMetres: followed.errorMetres,
+    onlyInPicture: !!inPicture,
+    ...(together ? { together } : {}),
+    ...(better ? { betterPhotograph: { frame: better.frame, pixel: better.pixel } } : {}),
+    ...(inPicture
+      ? {}
+      : {
+          stretches: followed.stretches.map((s) => ({
+            from: spot(s.from),
+            to: spot(s.to),
+            metres: Number(s.metres.toFixed(2)),
+            photographs: s.photographs,
+          })),
+          withinMetres: followed.errorMetres,
+        }),
     notPlaced: followed.unplaced,
     crossings: followed.crossings.map((c) => ({
       kind: c.kind,
@@ -288,7 +312,9 @@ function cable(inventory: Named, trace: Trace, n: number) {
   const { followed } = trace
   const open = !!followed && followed.unplaced > 0.03
   const slack = followed ? 2 * followed.errorMetres + 0.06 * trace.metres : 0.03 + 0.02 * trace.metres
-  const { metres, low, high } = sized(trace.metres, slack, open)
+  const { metres, low, high } = followed?.inPicture
+    ? { metres: null, low: null, high: null }
+    : sized(trace.metres, slack, open)
   return {
     id: `cable-${n + 1}`,
     looks: colourName(trace.colour),
@@ -302,8 +328,8 @@ function cable(inventory: Named, trace: Trace, n: number) {
       low,
       high,
       say:
-        followed?.unplaced === 1
-          ? 'Its length is not known, because nothing shows how far in front of the surface behind it the cable hangs.'
+        metres === null
+          ? 'Its length is not known.'
           : high === null
             ? `At least ${low.toFixed(2)} m of it was seen. Part of it could not be placed in the room.`
             : `${metres.toFixed(2)} m of it was seen, likely ${low.toFixed(2)} to ${high.toFixed(2)} m`,
@@ -315,7 +341,7 @@ function cable(inventory: Named, trace: Trace, n: number) {
       ...(end.join ? { join: end.join } : {}),
       ...(end.thing ? { thing: end.thing } : {}),
       ...(end.hiddenBy ? { hiddenBy: end.hiddenBy } : {}),
-      at: spot(end.at),
+      ...(end.at ? { at: spot(end.at) } : {}),
       photograph: end.photograph,
       photographsThatShow: end.views,
       why: worded(inventory, end.why),

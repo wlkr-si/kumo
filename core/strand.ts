@@ -3,7 +3,7 @@ import type { Frame } from './capture.ts'
 export type Photograph = { width: number; height: number; rgb: Uint8Array }
 export type Photographs = (f: Frame) => Promise<Photograph>
 export type RGB = [number, number, number]
-export type Look = { colour: RGB; width: number; clear?: number }
+export type Look = { colour: RGB; width: number; clear?: number; picked?: RGB }
 export type Spot = {
   x: number
   y: number
@@ -12,15 +12,23 @@ export type Spot = {
   contrast: number
   shade: boolean
   crisp: number
+  colour: RGB
+  uneven: number
 }
-export type Stop = 'border' | 'ended' | 'faded' | 'look-alike' | 'too long'
+export type Stop = 'border' | 'ended' | 'faded' | 'look-alike' | 'together' | 'changed' | 'too long'
 export type Crossing = {
   x: number
   y: number
   kind: 'look-alike' | 'beside' | 'covered' | 'faded' | 'gap'
   pixels: number
 }
-export type Run = { spots: Spot[]; stop: Stop; crossings: Crossing[]; ahead: number | null }
+export type Run = {
+  spots: Spot[]
+  stop: Stop
+  crossings: Crossing[]
+  ahead: number | null
+  rivals: number
+}
 
 const settings = {
   thinnest: 2.2,
@@ -39,6 +47,12 @@ const settings = {
   confirm: 5,
   jumpTurn: 25,
   like: 0.75,
+  tinted: 0.3,
+  offTint: 0.5,
+  changed: 4,
+  uneven: 0.6,
+  unevenRun: 9,
+  twoWide: 6,
   open: 0.35,
   bare: 0.45,
   gap: 3,
@@ -285,6 +299,77 @@ function stepFrom(image: Photograph, x: number, y: number, angle: number, look: 
   return best
 }
 
+const tint = ([r, g, b]: ArrayLike<number> & Iterable<number>): [number, number] => {
+  const size = light([r, g, b]) + 5
+  return [(r - g) / size, ((r + g) / 2 - b) / size]
+}
+
+export function offTint(c: RGB, picked: RGB[]) {
+  const [u, v] = tint(c)
+  const own = picked.map(tint)
+  if (Math.hypot(...own[0]) < settings.tinted) return false
+  return own.every(([p, q]) => Math.hypot(u - p, v - q) > settings.offTint * Math.hypot(p, q))
+}
+
+function changedFrom(spots: Spot[], picked: RGB) {
+  const count = spots.length
+  const early = spots.slice(0, 12)
+  const usual = [0, 1, 2].map(
+    (k) => early.map((s) => s.colour[k]).sort((a, b) => a - b)[early.length >> 1],
+  ) as RGB
+  const off = (s: Spot) => offTint(s.colour, [picked, usual])
+  if (count >= settings.changed && spots.slice(-settings.changed).every(off)) {
+    let from = count - settings.changed
+    while (from > 0 && off(spots[from - 1])) from--
+    return from
+  }
+  const uneven = (s: Spot) => s.uneven > settings.uneven
+  const run = settings.unevenRun
+  if (count < 2 * run || !spots.slice(-run).every(uneven)) return null
+  let from = count - run
+  while (from > 0 && uneven(spots[from - 1])) from--
+  const before = spots.slice(0, from)
+  if (before.length < run || before.filter(uneven).length > 0.3 * before.length) return null
+  const [a, b] = [spots[from], spots[count - 1]]
+  const long = Math.hypot(b.x - a.x, b.y - a.y) || 1
+  const bent = spots
+    .slice(from)
+    .some((s) => Math.abs((s.x - a.x) * (b.y - a.y) - (s.y - a.y) * (b.x - a.x)) / long > 1.2)
+  return bent ? null : from
+}
+
+export function strandsInside(
+  image: Photograph,
+  { x, y, angle, width }: Omit<Spot, 'colour' | 'uneven' | 'crisp' | 'shade' | 'contrast'>,
+) {
+  if (width < settings.twoWide) return 1
+  const reach = Math.ceil(0.5 * width)
+  const { rgb } = section(image, x, y, angle, reach, 7)
+  const tone = Array.from({ length: 2 * reach + 1 }, (_, i) =>
+    Math.sqrt((rgb[3 * i] ** 2 + rgb[3 * i + 1] ** 2 + rgb[3 * i + 2] ** 2) / 3),
+  )
+  const span = Math.max(...tone) - Math.min(...tone)
+  const least = Math.max(5, 0.08 * span)
+  let [peaks, low, high, rising] = [0, tone[0], tone[0], true]
+  for (const t of tone) {
+    if (rising) {
+      high = Math.max(high, t)
+      if (t < high - least) {
+        if (high > low + least) peaks++
+        rising = false
+        low = t
+      }
+    } else {
+      low = Math.min(low, t)
+      if (t > low + least) {
+        rising = true
+        high = t
+      }
+    }
+  }
+  return peaks
+}
+
 const between = (a: number, b: number) => {
   const d = (((a - b) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)
   return Math.abs(d - Math.PI)
@@ -457,6 +542,8 @@ const spotOf = ({ x, y, angle, found }: { x: number; y: number; angle: number; f
   contrast: found.contrast,
   shade: found.shade,
   crisp: found.crisp,
+  colour: found.colour,
+  uneven: apart(...found.sides) / Math.max(1, found.contrast),
 })
 
 export function runAlong(
@@ -487,10 +574,19 @@ export function runAlong(
     const [a, b] = [spots[Math.max(0, spots.length - 1 - back)], spots[spots.length - 1]]
     return a && a !== b ? Math.atan2(b.y - a.y, b.x - a.x) : angle
   }
-  const done = (stop: Stop): Run => {
+  const picked = look.picked ?? look.colour
+  const beside = () => {
+    const end = spots[spots.length - 1] ?? start
+    return crossings.some((c) => c.kind === 'beside' && Math.hypot(c.x - end.x, c.y - end.y) < 80 + c.pixels)
+  }
+  let rivals = 0
+  const done = (stop: Stop): Run => ({ ...finish(stop), rivals })
+  const finish = (stop: Stop): Omit<Run, 'rivals'> => {
+    if (stop === 'look-alike' && beside()) return { spots, stop: 'together', crossings, ahead: null }
+    if (stop === 'changed') return { spots, stop, crossings, ahead: null }
     if (meeting && meeting.seen > 2 && !meeting.clean) {
       spots.length = meeting.from
-      return { spots, stop: 'look-alike', crossings, ahead: null }
+      return { spots, stop: beside() ? 'together' : 'look-alike', crossings, ahead: null }
     }
     const end = spots[spots.length - 1]
     const ahead = end ? openAhead(image, end, { colour, width, clear }, Math.max(40, 6 * width)) : null
@@ -522,6 +618,16 @@ export function runAlong(
       sides = next.found.sides
       clear += (spots.length > 1 ? 0.2 : 1) * (clearOf(next.found, colour) - clear)
       if (looped(spots)) return done('too long')
+      const from = changedFrom(spots, picked)
+      if (from !== null) {
+        spots.length = from
+        const end = spots[from - 1] ?? start
+        const kept = crossings.filter((c) =>
+          [end, ...spots].some((s) => Math.hypot(s.x - c.x, s.y - c.y) < 2 * width + 4),
+        )
+        crossings.splice(0, crossings.length, ...kept)
+        return done('changed')
+      }
       const rival = next.all.some((s) => {
         const off = Math.abs(s.at - next.found.at)
         return off > 0.75 * width && off < 1.9 * width && unlike(s.colour, colour) < 0.6 && fits(s, now)
@@ -529,11 +635,19 @@ export function runAlong(
       if (rival) {
         touching ??= { seen: 0, quiet: 0 }
         touching.quiet = 0
+        const least = 0.5 * next.found.contrast
+        const sure = next.all.some(
+          (s) =>
+            Math.abs(s.at - next.found.at) > 0.75 * width &&
+            s.contrast > least &&
+            unlike(s.colour, colour) < Math.min(0.5, clear),
+        )
+        if (sure) rivals++
         if (++touching.seen === 4) crossings.push({ x, y, kind: 'beside', pixels: pace })
       } else if (touching && ++touching.quiet > 3) {
         if (touching.seen > 3) {
           spots.length = Math.max(1, spots.length - touching.quiet)
-          return done('look-alike')
+          return done('together')
         }
         touching = null
       }

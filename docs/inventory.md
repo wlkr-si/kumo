@@ -51,6 +51,8 @@ In the pictures a cable that was seen is blue with a white edge. A filled dot is
 
 ### Follow a thin cable
 
+**What to expect:** in an ordinary room a trace is a help for your eye, seldom proof. You get a photograph with the cable marked, how far Kumo could follow it and where it lost it. `unproven` is the usual answer, and often only part of the cable is followed. Look at the marked picture before you rely on it.
+
 ```sh
 ./kumo picture ROOM look.png --frame 12 --grid
 ./kumo inventory trace ROOM --pixel 12,830,687 --picture marked.png
@@ -61,15 +63,18 @@ When you start from a pixel and the depth way does not prove the connection, Kum
 | Field | Meaning |
 | --- | --- |
 | `say` | How far it was followed, and what happened at each end |
+| `onlyInPicture` | `true` when nothing shows how far away the cable is, or only a short piece shows. Then `seenLength` has no numbers and `path` is empty. Each end gives its pixel in `photograph` and, where it can be told, the thing that begins there. |
+| `betterPhotograph` | Another photograph and pixel that show more of it, when there is one |
+| `together` | `true` when two or more cables run together there. Kumo cannot say which one goes where. |
 | `stretches` | Each part of the path, and in how many photographs it was seen there |
 | `withinMetres` | How far off the path may be where the cable lies on a surface. It is wider than for the depth way. |
-| `notPlaced` | The share that was followed in a photograph but not placed in the room, because the depth jumps beside it or other photographs show it hangs in front of what is behind it. At 1 the length is not known. |
+| `notPlaced` | The share that was followed in a photograph but not placed in the room, because the depth jumps beside it or other photographs show it hangs in front of what is behind it. |
 | `crossings` | Where a strand that looks the same meets it or runs beside it, something covers it for a short way, or there may be a gap |
 
 - The marked photograph has a thin blue line on each side of the cable, so you can check it by eye. A jump to another cable is easiest to see there. It can happen where a cable ends beside one that looks the same.
-- It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, and at the edge of the last useful photograph.
-- `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing. Expect `unproven` most of the time. How far it was followed and where it stopped is the useful part.
-- A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
+- It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, where its colour or one side of it changes so that it looks like an edge, and at the edge of the last useful photograph.
+- `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing.
+- Kumo refuses only when it finds nothing like a cable: less than about 30 pixels, something far too wide, or an edge. A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
 
 What it cannot tell:
 

@@ -150,7 +150,8 @@ class Board {
   }
 }
 
-export function endWords(inventory: Named, { state, join, thing, hiddenBy, near }: End) {
+export function endWords(inventory: Named, { state, join, thing, hiddenBy, near, begins }: End) {
+  if (begins) return `stops where ${called(inventory, begins)} begins`
   if (state === 'contact seen') {
     const how = { 'ends at its side': 'meets', 'lies on it': 'lies on', unclear: 'touches' }[
       join ?? 'unclear'
@@ -250,6 +251,7 @@ export async function planOf(
   }
   for (const [n, trace] of traces.entries()) {
     const id = `cable-${n + 1}`
+    if (!trace.line.length) continue
     board.marks.push({
       kind: 'line',
       id,
@@ -261,6 +263,7 @@ export async function planOf(
     })
     board.follow(trace.line.map(at))
     for (const end of trace.ends) {
+      if (!end.at) continue
       board.marks.push(...endMark(id, at(end.at), end, 8))
       board.keep(at(end.at), 10)
     }
@@ -271,7 +274,7 @@ export async function planOf(
   }
   for (const [n, trace] of traces.entries())
     for (const end of trace.ends)
-      if (end.join !== 'ends at its side')
+      if (end.at && end.join !== 'ends at its side')
         board.write(labelled(inventory, traces, trace, end), at(end.at), seenInk.cable, `cable-${n + 1}`)
   if (traces.length) board.marks.push(...legend(kept, camera.height))
   return {
@@ -302,7 +305,7 @@ async function visible(scan: Scan, frame: number, points: XYZ[]) {
 async function choose(scan: Scan, traces: Trace[], most: number) {
   const samples = traces.flatMap((t) => spaced(t.line, 0.04))
   const weight = [...samples.map(() => 1), ...traces.flatMap((t) => t.ends.map(() => samples.length / 6))]
-  const points = [...samples, ...traces.flatMap((t) => t.ends.map((e) => e.at))]
+  const points = [...samples, ...traces.flatMap((t) => t.ends.flatMap((e) => (e.at ? [e.at] : [])))]
   const every = Math.max(1, Math.ceil(scan.frames.length / 200))
   const views: { frame: number; sees: Set<number> }[] = []
   for (let frame = 0; frame < scan.frames.length; frame += every) {
@@ -408,7 +411,7 @@ export async function photographOf(
     const shown = await visible(
       scan,
       frame,
-      trace.ends.map((e) => e.at),
+      trace.ends.flatMap((e) => (e.at ? [e.at] : [])),
     )
     for (const [i, q] of shown.entries()) {
       if (!q) continue
@@ -455,9 +458,10 @@ export async function picturesOf(
   ids: number[],
   traces: Trace[],
 ) {
-  const pictures: (Awaited<ReturnType<typeof planOf>> | Awaited<ReturnType<typeof photographOf>>)[] = [
-    await planOf(opened, scan, inventory, ids, traces),
-  ]
+  const pictures: (Awaited<ReturnType<typeof planOf>> | Awaited<ReturnType<typeof photographOf>>)[] =
+    traces.length && traces.every((t) => t.followed?.inPicture)
+      ? []
+      : [await planOf(opened, scan, inventory, ids, traces)]
   const proof = traces.flatMap((t) => t.ends.flatMap((e) => (e.photograph ? [e.photograph.frame] : [])))
   const tracked = traces.flatMap((t) => t.followed?.tracks.map((k) => k.frame) ?? [])
   const frames = tracked.length

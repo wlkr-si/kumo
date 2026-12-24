@@ -11,7 +11,10 @@ import {
   runAlong,
   type Spot,
   type Stop,
+  offTint,
+  strandsInside,
   strandsNear,
+  unlike,
 } from './strand.ts'
 import {
   depthPixel,
@@ -46,6 +49,13 @@ const settings = {
   thin: 0.0014,
   thick: 0.0108,
   second: 35,
+  alike: 0.6,
+  few: 28,
+  short: 60,
+  widest: 2.2,
+  edge: 0.55,
+  better: 1.6,
+  looks: 4,
   straightLong: 180,
   straight: 0.0008,
   back: 0.12,
@@ -76,6 +86,7 @@ type Node = {
   lifted?: boolean
 }
 type Mark = { x: number; y: number; angle: number; width: number }
+type Pick = { frame: number; x: number; y: number }
 type Join = { shown: number; short: number; clear: boolean }
 type Tip = { stop: Stop; frame: number; mark: Mark; at: XYZ | null; ahead: number | null }
 export type Track = { frame: number; points: [number, number][] }
@@ -85,6 +96,9 @@ export type Followed = {
   errorMetres: number
   unplaced: number
   pixels: number
+  together: boolean
+  inPicture?: { reason: 'short' | 'wide' | 'unplaced'; note: string }
+  better?: { frame: number; pixel: [number, number]; pixels: number }
   crossings: { at: XYZ | null; kind: Crossing['kind']; frame: number; pixel: [number, number] }[]
   agreed: boolean
 }
@@ -100,12 +114,7 @@ const inPhotograph = (f: Frame, q: ArrayLike<number>) => {
 const middle = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1]
 const eyeOf = (f: Frame): XYZ => [f.pose[12], f.pose[13], f.pose[14]]
 
-export async function traceFrom(
-  scan: Scan,
-  room: Room,
-  read: Photographs,
-  pick: { frame: number; x: number; y: number },
-): Promise<Trace> {
+export async function traceFrom(scan: Scan, room: Room, read: Photographs, pick: Pick): Promise<Trace> {
   const attempt = (work: () => Promise<Trace>) =>
     work().catch((e): Refusal => {
       if (e instanceof Refusal) return e
@@ -121,13 +130,14 @@ export async function traceFrom(
   const passes = !(byDepth instanceof Refusal) && passesBy(scan, byDepth.line, pick)
   if (passes && verdict(byDepth as Trace).status === 'verified') return byDepth as Trace
   const byPhotograph = await attempt(() => followPhotographs(scan, room, read, pick))
-  if (!(byPhotograph instanceof Refusal)) return byPhotograph
+  if (!(byPhotograph instanceof Refusal))
+    return passes && byPhotograph.followed?.inPicture?.reason === 'wide' ? (byDepth as Trace) : byPhotograph
   if (passes && byPhotograph.details.widest !== undefined) return byDepth as Trace
   const tangled = byDepth instanceof Refusal && byDepth.issue.code === 'cables_too_tangled'
   throw tangled ? byDepth : byPhotograph
 }
 
-function passesBy(scan: Scan, line: XYZ[], pick: { frame: number; x: number; y: number }) {
+function passesBy(scan: Scan, line: XYZ[], pick: Pick) {
   const f = scan.frames[pick.frame]
   const [x, y] = toStored(f, uprightTurn(scan, pick.frame), [pick.x, pick.y])
   const near = (1.5 * f.imageWidth) / f.width
@@ -267,7 +277,7 @@ const sharpness = (scan: Scan, n: number) => {
   return scan.frames[n].jpegBytes / (middle(around) || 1)
 }
 
-export async function pickIn(scan: Scan, read: Photographs, pick: { frame: number; x: number; y: number }) {
+export async function pickIn(scan: Scan, read: Photographs, pick: Pick) {
   const f = scan.frames[pick.frame]
   if (!f?.jpegBytes || f.imageWidth < settings.sharper * f.width) return null
   const turn = uprightTurn(scan, pick.frame)
@@ -284,7 +294,7 @@ export async function followPhotographs(
   scan: Scan,
   room: Room,
   read: Photographs,
-  pick: { frame: number; x: number; y: number },
+  pick: Pick,
 ): Promise<Trace> {
   const start = await pickIn(scan, read, pick)
   if (!start?.found)
@@ -295,22 +305,37 @@ export async function followPhotographs(
       { pick },
     )
   const { image, found } = start
-  return followStrand(scan, room, read, pick, { image, found }).catch((e) => {
-    if (!(e instanceof Refusal)) throw e
-    const widest = typeof e.details.widest === 'number' ? 0.85 * e.details.widest : undefined
-    const other = pickStrand(image, start.x, start.y, 9, widest ? undefined : found.angle, widest)
-    if (!other || other.found.shade || other.found.contrast < settings.second) throw e
-    return followStrand(scan, room, read, pick, { image, found: other }).catch(() => {
+  const attempt = (strand: typeof found) =>
+    followStrand(scan, room, read, pick, { image, found: strand }).catch((e): Refusal => {
+      if (e instanceof Refusal) return e
       throw e
     })
-  })
+  const first = await attempt(found)
+  const reason = first instanceof Refusal ? 'refused' : first.followed?.inPicture?.reason
+  if (!(first instanceof Refusal) && (!reason || reason === 'unplaced' || first.followed?.together))
+    return first
+  const widest =
+    reason === 'wide' ? 0.85 * found.found.width : first instanceof Refusal ? first.details.widest : 0
+  const limit = typeof widest === 'number' && widest > 0 ? widest : undefined
+  const other = pickStrand(image, start.x, start.y, 9, limit ? undefined : found.angle, limit)
+  const clear = other && !other.found.shade && other.found.contrast >= settings.second
+  if (
+    clear &&
+    (first instanceof Refusal || unlike(other.found.colour, found.found.colour) < settings.alike)
+  ) {
+    const second = await attempt(other)
+    if (!(second instanceof Refusal) && !second.followed?.inPicture) return second
+    if (!(second instanceof Refusal) && first instanceof Refusal) return second
+  }
+  if (first instanceof Refusal) throw first
+  return first
 }
 
 async function followStrand(
   scan: Scan,
   room: Room,
   read: Photographs,
-  pick: { frame: number; x: number; y: number },
+  pick: Pick,
   start: Start,
 ): Promise<Trace> {
   const refuse = (code: string, message: string, more: Record<string, unknown> = {}) =>
@@ -340,35 +365,56 @@ async function followStrand(
   const tracks: Track[] = [{ frame: pick.frame, points: marks.map((m) => [m.x, m.y]) }]
   const known = () => nodes.flatMap(({ p }) => (p ? [p] : []))
   const pixels = marks.slice(1).reduce((sum, m, i) => sum + Math.hypot(m.x - marks[i].x, m.y - marks[i].y), 0)
-  if (pixels < 60)
+  const spots = [...runs[0].spots, ...runs[1].spots]
+  const rivals = runs[0].rivals + runs[1].rivals
+  const together =
+    (rivals > 3 && rivals > 0.4 * spots.length) ||
+    severalIn(start.image, marks) ||
+    strandsNear(start.image, x, y, angle, 1.8 * look.width, look).filter(
+      (s) => s.contrast > 0.5 * found.contrast && unlike(s.colour, found.colour) < settings.alike / 2,
+    ).length > 1
+  const met = runs.some((r) => r.stop === 'look-alike' || r.stop === 'together')
+  if (pixels < settings.few && !together && !met)
     throw refuse(
       'cable_too_short',
-      `This can be followed for only ${Math.round(pixels)} pixels in photograph ${pick.frame}. ${stopWords(runs[0].stop)} ${stopWords(runs[1].stop)} Pick another place on it, or another photograph.`,
+      `Only ${Math.round(pixels)} pixels of a strand show here in photograph ${pick.frame}. ${stopWords(runs[0].stop)} ${stopWords(runs[1].stop)} Pick another place on it, or another photograph.`,
     )
   const scales = nodes.flatMap(({ p, width }) =>
     p ? [(width * (inPhotograph(first, p)?.z ?? 0)) / first.intrinsics[0]] : [],
   )
-  const spots = [...runs[0].spots, ...runs[1].spots]
-  const widths = spots.map((s) => s.width)
-  const crisp = Math.max(0.35, middle(spots.map((s) => s.crisp / s.width)))
+  const crisp = spots.length ? Math.max(0.35, middle(spots.map((s) => s.crisp / s.width))) : 1
   const metres = scales.length ? middle(scales) * crisp : 0.005
   const shade = spots.filter((s) => s.shade).length / (spots.length || 1)
-  if (scales.length > 4 && (metres < settings.thin || metres > settings.thick))
+  const uneven = spots.length ? middle(spots.map((s) => s.uneven)) : 0
+  const bend = bendOf(marks)
+  const placedWell = scales.length > 4
+  const tooWide = placedWell && metres > settings.thick
+  if (
+    placedWell &&
+    (metres < settings.thin ||
+      metres > (together ? 2 : 1) * settings.widest * settings.thick ||
+      (tooWide && !together && uneven > settings.edge))
+  )
     throw refuse(
       'not_a_cable',
       `What was picked is about ${(1000 * metres).toFixed(1)} mm wide, so it was not followed as a cable. Pick the middle of the cable.`,
-      { widest: (settings.thick * middle(widths)) / metres },
+      { widest: (settings.thick * middle(spots.map((s) => s.width))) / metres },
     )
-  const bend = bendOf(marks)
   if (
-    (pixels > settings.straightLong && bend < 0.8 + settings.straight * pixels) ||
-    (shade > 0.7 && bend < 2.5 + 0.004 * pixels)
+    pixels > settings.short &&
+    ((pixels > settings.straightLong && bend < 0.8 + settings.straight * pixels) ||
+      ((shade > 0.7 || uneven > settings.edge) && bend < 2.5 + 0.004 * pixels))
   )
     throw refuse(
       'not_a_cable',
       'What was picked is as straight as a ruler. It looks like an edge, a groove or a shadow, so it was not followed as a cable. Pick the middle of the cable, or a place where it bends.',
     )
-  const own = { colour: found.colour as RGB, width: look.width, metres: metres / Math.sqrt(crisp) }
+  const own = {
+    colour: found.colour as RGB,
+    picked: found.colour as RGB,
+    width: look.width,
+    metres: metres / Math.sqrt(crisp),
+  }
   const crossed = (some: Node[], c: Crossing, frame: number): Followed['crossings'][number] => ({
     at: nearestNode(some, c),
     kind: c.kind,
@@ -392,6 +438,47 @@ async function followStrand(
     tipOf(0, runs[0], pick.frame, { ...marks[0], angle: marks[0].angle + Math.PI }),
     tipOf(1, runs[1], pick.frame, marks[marks.length - 1]),
   ]
+  const inPicture = async (reason: 'short' | 'wide' | 'unplaced'): Promise<Trace> => {
+    const long = Math.round(pixels)
+    const note = {
+      short: `It was followed for only ${long} pixels.`,
+      wide: `If it lies on what is behind it, it is about ${(1000 * metres).toFixed(0)} mm wide. So it is a thick cable, several side by side, or one that hangs well in front.`,
+      unplaced:
+        'It is known only in the photograph. The depth beside it jumps or is missing, or it hangs in front of what is behind it, so nothing shows how far away it is.',
+    }[reason]
+    const better = await betterView(scan, read, see, images, pick, {
+      ...own,
+      mark: start.found,
+      nodes,
+      pixels,
+    })
+    const kept = tracks[0].points.length > 1 ? tracks[0] : { ...tracks[0], points: dash(start.found) }
+    return {
+      colour: found.colour,
+      line: [],
+      metres: 0,
+      frames: 1,
+      ends: [await endInPicture(scan, room, see, tips[0]), await endInPicture(scan, room, see, tips[1])],
+      branches: [],
+      breaks: [],
+      bridges: [],
+      others: [],
+      followed: {
+        tracks: [kept],
+        stretches: [],
+        errorMetres: 0,
+        unplaced: 1,
+        pixels: long,
+        together,
+        inPicture: { reason, note },
+        ...(better ? { better } : {}),
+        crossings: crossings.filter((c) => c.frame === pick.frame),
+        agreed: false,
+      },
+    }
+  }
+  if (tooWide) return inPicture('wide')
+  if (pixels < settings.short) return inPicture('short')
   const tail = (side: 0 | 1, far = settings.back) => {
     const from = side ? [...nodes].reverse() : nodes
     const out: Node[] = []
@@ -568,15 +655,8 @@ async function followStrand(
   for (const node of nodes)
     if (!node.lifted && node.seen.size === 1 && (node.against || node.missed.size > 1)) node.p = null
   const unplaced = nodes.filter(({ p }) => !p).length / nodes.length
-  if (known().length < 3 || lengthOf(known()) < settings.shortest)
-    for (const node of nodes)
-      if (node.z !== null) node.p = placed(scan.frames[node.frame], node.u, node.v, node.z)
   const points = known()
-  if (points.length < 3)
-    throw refuse(
-      'cable_not_placed',
-      `This strand can be followed for ${Math.round(pixels)} pixels in photograph ${pick.frame}, but the depth beside it is missing, so Kumo cannot say where in the room it runs. Pick it where it lies on a surface.`,
-    )
+  if (points.length < 3 || lengthOf(points) < settings.shortest) return inPicture('unplaced')
   const course = smoothed(points)
   const line = straightened(course, 0.006)
   const error = Number((0.015 + 0.01 * middle(points.map((p) => gap(p, eyeOf(first))))).toFixed(3))
@@ -588,9 +668,9 @@ async function followStrand(
   )) as [End, End]
   const stretches = stretchesOf(nodes)
   const gaps = crossings.filter((c) => c.kind === 'gap')
-  const met = crossings.filter((c) => c.kind !== 'gap')
-  if (gaps.length > settings.gaps) met.push({ ...gaps[0], kind: 'faded' })
-  else met.push(...gaps)
+  const kept = crossings.filter((c) => c.kind !== 'gap')
+  if (gaps.length > settings.gaps) kept.push({ ...gaps[0], kind: 'faded' })
+  else kept.push(...gaps)
   return {
     colour: found.colour,
     line,
@@ -607,8 +687,9 @@ async function followStrand(
       errorMetres: error,
       unplaced: Number(unplaced.toFixed(2)),
       pixels: Math.round(pixels),
-      crossings: met,
-      agreed: !unplaced && nodes.every(({ p, seen }) => p && apartViews(scan, seen)),
+      together,
+      crossings: kept,
+      agreed: !unplaced && !together && nodes.every(({ p, seen }) => p && apartViews(scan, seen)),
     },
   }
 }
@@ -624,7 +705,69 @@ function lookAt(image: Photograph, mark: Mark, own: Look & { metres: number }, f
   const z = inPhotograph(f, p)?.z ?? 1
   const width = Math.max(2.4, (own.metres * f.intrinsics[0]) / z)
   const [here] = strandsNear(image, mark.x, mark.y, mark.angle, 4, { colour: own.colour, width })
-  return here ? { colour: here.colour, width: here.width } : { colour: own.colour, width }
+  const { colour, picked = own.colour } = own
+  return here && !offTint(here.colour, [picked])
+    ? { colour: here.colour, width: here.width, picked }
+    : { colour, width, picked }
+}
+
+const dash = ({ x, y, angle }: { x: number; y: number; angle: number }): [number, number][] =>
+  [-8, 8].map((far) => [x + far * Math.cos(angle), y + far * Math.sin(angle)])
+
+function severalIn(image: Photograph, marks: Mark[]) {
+  const some = evenly(marks, 24)
+  return some.filter((m) => strandsInside(image, m) > 1).length > Math.max(2, 0.25 * some.length)
+}
+
+async function betterView(
+  scan: Scan,
+  read: Photographs,
+  see: (n: number) => Promise<Seen>,
+  images: Map<number, Photograph>,
+  pick: Pick,
+  own: Look & { metres: number; mark: { x: number; y: number }; nodes: Node[]; pixels: number },
+): Promise<Followed['better']> {
+  const { x, y } = own.mark
+  const f = scan.frames[pick.frame]
+  const seen = await see(pick.frame)
+  const [cx, cy] = [Math.round((x * f.width) / f.imageWidth), Math.round((y * f.height) / f.imageHeight)]
+  const depths: number[] = []
+  for (let v = cy - 4; v <= cy + 4; v++)
+    for (let u = cx - 4; u <= cx + 4; u++)
+      if (u >= 0 && v >= 0 && u < f.width && v < f.height && seen.z[v * f.width + u])
+        depths.push(seen.z[v * f.width + u])
+  const at = nearestNode(own.nodes, own.mark) ?? (depths.length > 5 ? placed(f, x, y, middle(depths)) : null)
+  if (!at) return undefined
+  const clear = (n: number, z: number) => Math.min(1.3, sharpness(scan, n)) ** 2 / z
+  const least = clear(pick.frame, inPhotograph(f, at)?.z ?? 1)
+  const views = scan.frames.flatMap((g, n) => {
+    const q = inPhotograph(g, at)
+    if (!q || n === pick.frame || !g.jpegBytes || g.imageWidth < settings.sharper * g.width) return []
+    if (q.x < 150 || q.y < 150 || q.x > g.imageWidth - 150 || q.y > g.imageHeight - 150) return []
+    const score = clear(n, q.z)
+    return score > 0.8 * least ? [{ n, q, score }] : []
+  })
+  views.sort((a, b) => b.score - a.score || a.n - b.n)
+  let looked = 0
+  for (const { n, q } of views.slice(0, 16)) {
+    if (looked >= settings.looks) break
+    const g = scan.frames[n]
+    if (!inSight(g, await see(n), at)) continue
+    looked++
+    const image = images.get(n) ?? (await read(g))
+    const strand = pickStrand(image, q.x, q.y, 25)
+    if (!strand || unlike(strand.found.colour, own.colour, 0.8) > settings.alike) continue
+    if (offTint(strand.found.colour, [own.picked ?? own.colour])) continue
+    const look = { colour: strand.found.colour, width: strand.found.width, picked: own.picked }
+    const runs = [Math.PI, 0].map((turn) => runAlong(image, { ...strand, angle: strand.angle + turn }, look))
+    const spots = [...[...runs[0].spots].reverse(), ...runs[1].spots]
+    const long = spots.slice(1).reduce((sum, s, i) => sum + Math.hypot(s.x - spots[i].x, s.y - spots[i].y), 0)
+    if (long < Math.max(100, settings.better * own.pixels)) continue
+    if (bendOf(spots) < 0.8 + settings.straight * long) continue
+    const pixel = toUpright(g, uprightTurn(scan, n), [strand.x, strand.y]).map(Math.round)
+    return { frame: n, pixel: pixel as [number, number], pixels: Math.round(long) }
+  }
+  return undefined
 }
 
 function nearestNode(nodes: Node[], { x, y }: { x: number; y: number }): XYZ | null {
@@ -842,8 +985,54 @@ export const stopWords = (stop: Stop) =>
     faded: 'It gets too faint, too blurred or too much like what is behind it to follow further.',
     'look-alike':
       'Another strand that looks the same meets it or runs against it, so which way it goes is not clear.',
+    together:
+      'Something that looks the same runs against it here, another cable or an edge, so which one it is from here on is not clear.',
+    changed:
+      'Its colour or what is beside it changes here. What goes on from here looks like an edge and not this cable, so this is where the cable was last seen.',
     'too long': 'It turns back on itself, so Kumo stopped there.',
   })[stop]
+
+async function endInPicture(
+  scan: Scan,
+  room: Room,
+  see: (n: number) => Promise<Seen>,
+  { stop, frame, mark }: Tip,
+): Promise<End> {
+  const f = scan.frames[frame]
+  const seen = await see(frame)
+  const [gx, gy] = [(mark.x * f.width) / f.imageWidth, (mark.y * f.height) / f.imageHeight]
+  const views = { contact: 0, hidden: 0, open: 1, edge: 0 }
+  const base = { at: null, thing: null, hiddenBy: null, photograph: shotOf(scan, frame, gx, gy), views }
+  if (stop === 'border')
+    return { ...base, state: 'lost', views: { ...views, open: 0, edge: 1 }, why: stopWords(stop) }
+  const lost: End = { ...base, state: 'lost', why: stopWords(stop) }
+  if (stop !== 'ended' && stop !== 'faded' && stop !== 'changed') return lost
+  const [dx, dy] = [Math.cos(mark.angle), Math.sin(mark.angle)]
+  const cellAt = (along: number, side: number) => {
+    const [u, v] = [Math.round(gx + along * dx - side * dy), Math.round(gy + along * dy + side * dx)]
+    const z = u < 0 || v < 0 || u >= f.width || v >= f.height ? 0 : seen.z[v * f.width + u]
+    if (!z) return []
+    return [
+      { z, owner: room.whose(placed(f, (u * f.imageWidth) / f.width, (v * f.imageHeight) / f.height, z)) },
+    ]
+  }
+  const beside = [-2, -3].flatMap((along) => [-3, -2, 2, 3].flatMap((side) => cellAt(along, side)))
+  const ahead = [1, 2, 3, 4].flatMap((along) => cellAt(along, 0))
+  const behind = beside.length > 3 ? middle(beside.map((c) => c.z)) : null
+  const nearer = ahead.filter((c) => behind !== null && c.z < behind - settings.hides - 0.02 * behind)
+  const fresh = ahead.filter((c) => c.owner >= 0 && !beside.some((b) => b.owner === c.owner))
+  const by = nearer.length > 1 ? nearer[0].owner : fresh.length > 1 ? fresh[0].owner : -1
+  if (nearer.length < 2 && by < 0) return lost
+  const begins = room.name(by)
+  const what = begins ?? 'something Kumo did not list'
+  return {
+    ...base,
+    state: nearer.length > 1 ? 'disappears' : 'lost',
+    hiddenBy: nearer.length > 1 ? begins : null,
+    begins: what,
+    why: `In the photograph it stops where ${what} begins. It may go behind it, end at it or only pass near it: without its own distance Kumo cannot tell.`,
+  }
+}
 
 async function endAt(
   scan: Scan,
@@ -870,7 +1059,7 @@ async function endAt(
     return lost(`${stopWords(stop)} No other photograph Kumo tried carries it on.`)
   }
   views.open = 1
-  if (stop !== 'ended' && stop !== 'faded') return lost(stopWords(stop))
+  if (stop !== 'ended' && stop !== 'faded' && stop !== 'changed') return lost(stopWords(stop))
   const own = depthPixel(f, end)?.z ?? 0
   const cells = [1, 2, 3, 4].map((k) => {
     const [gx, gy] = [

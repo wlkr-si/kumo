@@ -623,7 +623,7 @@ export type Room = {
 }
 export type Shot = { frame: number; time: number; at: [number, number] }
 export type End = {
-  at: XYZ
+  at: XYZ | null
   state: 'contact seen' | 'disappears' | 'lost'
   join?: 'ends at its side' | 'lies on it' | 'unclear'
   thing: string | null
@@ -631,6 +631,7 @@ export type End = {
   photograph: Shot | null
   views: { contact: number; hidden: number; open: number; edge: number }
   near?: string
+  begins?: string
   why: string
 }
 type Vote = {
@@ -1299,7 +1300,12 @@ export function verdict({ ends, branches, breaks, bridges, followed, doubts = []
         ? 'One unbroken strand was followed from end to end, photographs from different places agree on all of it, and both ends were seen to meet their things.'
         : 'One unbroken path was seen from end to end, and both contacts were seen.',
     }
+  const alike = met.some((c) => c.kind === 'look-alike' || (c.kind === 'beside' && !followed?.together))
   const reasons = [
+    ...(followed?.together
+      ? ['Two or more cables run together here, so which one goes where is not proven.']
+      : []),
+    ...(followed?.inPicture ? [followed.inPicture.note] : []),
     ...doubts.slice(0, 2).map(doubtWords),
     ...(breaks.length
       ? ['What is behind it shows through at a place along it, so it may be broken or two cables there.']
@@ -1309,7 +1315,7 @@ export function verdict({ ends, branches, breaks, bridges, followed, doubts = []
           'Along it something of its colour is wider or flatter than the cable, so a gap there would not show.',
         ]
       : []),
-    ...(branches.length || met.some((c) => c.kind === 'look-alike' || c.kind === 'beside')
+    ...(branches.length || alike
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']
       : []),
     ...(met.some((c) => c.kind === 'gap')
@@ -1322,7 +1328,9 @@ export function verdict({ ends, branches, breaks, bridges, followed, doubts = []
           'Something crosses over it, or it is hard to tell from what is behind it, and Kumo carried on in the same direction. A small gap there would not show.',
         ]
       : []),
-    ...(agreed ? [] : ['Not all of it was seen in photographs from two different places that agree.']),
+    ...(agreed || followed?.inPicture
+      ? []
+      : ['Not all of it was seen in photographs from two different places that agree.']),
     ...(reached.length === 2 && a.thing === b.thing ? [`Both ends are at ${a.thing}.`] : []),
     ...ends.flatMap((e) => (reached.includes(e) ? [] : [e.why])),
   ]
