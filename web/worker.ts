@@ -1,15 +1,19 @@
-import { asSource, type Scan } from '../core/capture.ts'
+import { asSource, RecordingError, type Scan } from '../core/capture.ts'
 import { cloud, surface } from '../core/geometry.ts'
+import { readObjects } from '../core/object.ts'
+import type { OpenedScan } from '../core/recording.ts'
 import { meshView, roomCloud, roomView } from '../core/view.ts'
 
 export type Job = { file: Blob; index: Omit<Scan, 'source'> } & (
   | { kind: 'room' }
   | { kind: 'mesh'; filter: string }
   | { kind: 'export'; confidence: number }
+  | { kind: 'objects'; opened: OpenedScan }
 )
 
 async function run(job: Job, progress: (n: number, total: number) => void) {
   const scan: Scan = { ...job.index, source: asSource(job.file) }
+  if (job.kind === 'objects') return { objects: await readObjects(job.opened, scan) }
   if (job.kind === 'mesh') return { mesh: await surface(scan, job.filter) }
   if (job.kind === 'export') return { cloud: await cloud(scan, { confidence: job.confidence, progress }) }
   const room = scan.frames.length ? await roomCloud(scan, { progress }) : null
@@ -22,6 +26,7 @@ export type Done = Partial<{
   mesh: Awaited<ReturnType<typeof surface>> | null
   view: ReturnType<typeof roomView> | null
   cloud: Awaited<ReturnType<typeof cloud>>
+  objects: Awaited<ReturnType<typeof readObjects>>
 }>
 
 self.onmessage = async (event: MessageEvent<Job>) => {
@@ -34,6 +39,9 @@ self.onmessage = async (event: MessageEvent<Job>) => {
     )
     self.postMessage({ done }, { transfer: [...new Set(buffers)] })
   } catch (e) {
-    self.postMessage({ error: e instanceof Error ? e.message : 'Could not read the recording.' })
+    self.postMessage({
+      error: e instanceof Error ? e.message : 'Could not read the recording.',
+      issue: e instanceof RecordingError ? e.issue : undefined,
+    })
   }
 }

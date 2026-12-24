@@ -1,6 +1,7 @@
 import { readSizeReference, reopenSize, requireRecording, type SizeReference } from '../core/answer.ts'
 import { classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
 import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
+import type { ObjectPick } from '../core/object.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
 import { type PlaceRecord, readPlaceRecord, recordingMark } from '../core/places.ts'
 import {
@@ -19,6 +20,7 @@ import { type RoomCloud, type RoomPage, type RoomPoints, type RoomView, roomPict
 import { Answers, imperialText, lengthText } from './answers.ts'
 import { cutCloud, cutMesh, pointSelection } from './cut.ts'
 import { type Load, newLoad, sourceWithin, within } from './load.ts'
+import { Objects } from './objects.ts'
 import { owner } from './owner.ts'
 import { hasRoom, hasSample, pagePicture, pagePlaces, pagePoints, readPage, unzipped } from './page.ts'
 import { drawPicture, loadPicture } from './picture.ts'
@@ -132,6 +134,82 @@ const answers = new Answers(
   },
 )
 
+const objects = new Objects(
+  { card: byId('object'), tags: byId('tags') },
+  {
+    scene: () => scene,
+    read: async () => {
+      const blob = file
+      const o = opened
+      if (!blob || o?.format !== 'KUMO') throw new Refusal('no_recording', 'Open a scan first.', 'request')
+      const done = await runJob('objects', { kind: 'objects', file: blob, index: o.index, opened: o })
+      return done.objects as NonNullable<typeof done.objects>
+    },
+    changed: () => layout(),
+  },
+)
+
+const noObjects = () => {
+  if (page) return needsScan()
+  if (changing) return notReady()
+  if (!opened) return nothingOpen()
+  if (opened.format !== 'KUMO' || !scan)
+    return fault(
+      'missing_mesh',
+      'A video clip has no surfaces, so no object can be picked. Open a Kumo scan.',
+      'unavailable',
+    )
+  return null
+}
+function objectPick(given: unknown): ObjectPick | null {
+  if (typeof given === 'string') return { id: given }
+  if (typeof given !== 'object' || !given) return null
+  const { id, box, pixel, point, kind, reference } = given as Record<string, unknown>
+  if (kind === 'object') return { reference: given }
+  if (reference !== undefined) return { reference }
+  if (typeof id === 'string') return { id }
+  if (Array.isArray(box)) return { box }
+  if (triple(point)) return { point: point as XYZ }
+  if (triple(pixel)) return { pixel: { frame: pixel[0], x: pixel[1], y: pixel[2] } }
+  return null
+}
+async function onThisScan<T>(work: (scan: Scan) => Promise<T>) {
+  const s = scan
+  if (!s) return nothingOpen()
+  try {
+    const done = await work(s)
+    return s === scan ? done : replacedAnswer()
+  } catch (e) {
+    if (s !== scan) return replacedAnswer()
+    throw e
+  }
+}
+const chooseObject = (pick: ObjectPick) =>
+  onThisScan(async (s) => ((await objects.choose(s, pick)) ? state() : replacedAnswer()))
+async function clickObject(point: XYZ | null) {
+  if (noObjects()) return
+  if (!point) {
+    objects.drop()
+    return
+  }
+  const waiting = 'Finding objects…'
+  const slow = window.setTimeout(() => hint(waiting), 150)
+  const before = scan
+  let refused = ''
+  try {
+    await chooseObject({ point })
+  } catch (e) {
+    if (before !== scan) return
+    const issue = issueOf(e, 'object_failed', 'Could not pick an object.')
+    if (issue.code === 'no_object_there') objects.drop()
+    else refused = issue.message
+  } finally {
+    window.clearTimeout(slow)
+  }
+  if (refused) hint(refused)
+  else if (byId('notice').textContent === waiting) hint('')
+}
+
 function pictureOf(frame: number) {
   return scan?.frames[frame] ? roomPicture(scan, frame) : page?.pictures.find((p) => p.frame === frame)
 }
@@ -185,6 +263,7 @@ function state() {
         }
       : null,
     ...answers.snapshot(),
+    object: objects.selected,
     places: placed(),
     measurement,
     picked: scene?.measurement ?? [],
@@ -286,6 +365,23 @@ const api = {
         claim,
       })
       return done && claim() ? state() : replacedAnswer()
+    }),
+  objects: () => guarded(async () => noObjects() ?? onThisScan(() => objects.list())),
+  selectObject: (given: unknown) =>
+    guarded(async () => {
+      const refused = noObjects()
+      if (refused) return refused
+      if (given === null) {
+        objects.drop()
+        return state()
+      }
+      const pick = objectPick(given)
+      if (!pick)
+        return fault(
+          'invalid_argument',
+          'Give an object ID, {box: [x0, y0, z0, x1, y1, z1]}, {pixel: [frame, x, y]}, {point: [x, y, z]}, an object reference or null.',
+        )
+      return chooseObject(pick)
     }),
   setCamera: (next: unknown) =>
     guarded(async () => {
@@ -740,6 +836,7 @@ function runJob(kind: string, job: Job, onProgress: (fraction: number) => void =
       }
       settle()
       if (data.done) resolve(data.done)
+      else if (data.issue) reject(new RecordingError(data.issue.code, data.issue.message, data.issue.kind))
       else reject(new Error(data.error))
     }
     worker.onerror = () => {
@@ -873,6 +970,7 @@ function take(load: Load<Result>) {
 function forget() {
   stop()
   for (const each of [building, photos, selecting, measuring, exporting]) each.drop()
+  objects.clear()
   endJobs()
   window.clearTimeout(selectionTask)
   delete button('save').dataset.working
@@ -962,7 +1060,10 @@ async function answerIn(value: unknown) {
 }
 async function openJson(blob: Blob) {
   const target = pending ?? showing
-  const value = await blob.text().then(JSON.parse).catch(() => undefined)
+  const value = await blob
+    .text()
+    .then(JSON.parse)
+    .catch(() => undefined)
   return value?.kind === 'kumo-place' ? openPlace(value) : openAnswer(answerIn(value), target)
 }
 let placeNotice = ''
@@ -1388,6 +1489,7 @@ function report() {
         : { points: shown.count, bounds: shown.bounds, sampling: cloud?.stats },
     pickedMetres: scene?.measurement ?? [],
     answers: answers.snapshot().answers,
+    object: objects.selected,
     places: placed(),
   }
 }
@@ -1404,7 +1506,14 @@ function overlay(stage: Scene) {
   const w = box.clientWidth,
     h = box.clientHeight
   const small = w < 560
-  answers.update(stage, [small ? 48 : 84, 64, w - 12, h - (currentKind() === 'scan' ? 76 : 14)])
+  const room: [number, number, number, number] = [
+    small ? 48 : 84,
+    64,
+    w - 12,
+    h - (currentKind() === 'scan' ? 76 : 14),
+  ]
+  answers.update(stage, room)
+  objects.update(stage, room)
   drawRuler(stage)
   setPressed('top', stage.state.elevation > 89)
 }
@@ -1417,6 +1526,7 @@ function startScene() {
       renderMeasured(ends, missed)
     }
     stage.onFrame = () => overlay(stage)
+    stage.onChoose = (point) => void clickObject(point)
     stage.onLost = (lost) => {
       sceneError = lost
         ? {
@@ -1512,6 +1622,8 @@ function start() {
   button('save').onclick = () => void download()
   button('save-frame').onclick = saveFrame
   button('copy').onclick = () => void copy('copy', JSON.stringify(report(), null, 2))
+  button('object-close').onclick = () => objects.drop()
+  button('object-copy').onclick = () => void copy('object-copy', JSON.stringify(objects.selected?.reference))
   document.addEventListener('keydown', (e) => {
     if (
       e.altKey ||
@@ -1542,6 +1654,7 @@ function start() {
         break
       case 'escape':
         if (pressed('measure')) measure()
+        else if (objects.selected) objects.drop()
         else if (answers.selected !== null) void answers.select(null)
         break
       case '?':
