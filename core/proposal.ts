@@ -10,6 +10,7 @@ export const dimensionSources = ['measured', 'product', 'stated', 'assumed'] as 
 export const proposalLimits = {
   observedToleranceMetres: 0.03,
   turnToleranceDegrees: 0.01,
+  movedTurnToleranceDegrees: 1,
   flatTriangleMetres: 1e-5,
   reachMetres: 1000,
   sideMetres: 100,
@@ -48,7 +49,8 @@ export type Equipment = {
   rotation?: Quaternion
   moves?: Moves
 }
-export type Moves = { object: string; at: XYZ; yawDegrees?: number }
+export type Freed = { at: XYZ; yawDegrees: number; width: number; height: number; depth: number }
+export type Moves = { object: string; at: XYZ; yawDegrees?: number; checked?: Freed }
 export type Point = { id: string; label: string } & Anchor
 export type Vertex = Anchor | { point: string } | { equipment: string; anchor: string }
 export type Path = { id: string; name: string; kind: string; vertices: Vertex[] }
@@ -260,14 +262,14 @@ function readEquipment(value: unknown, at: number): Equipment {
 }
 
 function readMoves(value: unknown, where: string): Moves {
-  const m = record(value, `${where} moves`, ['object', 'at', 'yawDegrees'])
-  const yaw = m.yawDegrees ?? 0
-  if (typeof yaw !== 'number' || !Number.isFinite(yaw))
+  const m = record(value, `${where} moves`, ['object', 'at', 'yawDegrees', 'checked'])
+  const yaw = m.yawDegrees
+  if (yaw !== undefined && (typeof yaw !== 'number' || !Number.isFinite(yaw)))
     throw invalid(`${where}: give moves.yawDegrees as a finite number.`)
   return {
     object: identifier(m.object, `${where} moves`),
     at: coordinates(m.at, `${where} moves`),
-    yawDegrees: tidy(yaw),
+    ...(yaw === undefined ? {} : { yawDegrees: tidy(yaw) }),
   }
 }
 
@@ -431,6 +433,23 @@ async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Sca
         `Equipment "${id}" says "${moves.object}" stood at ${JSON.stringify(moves.at)}, ${metres(off)} m from where it was scanned, ${JSON.stringify(found.box.base)}. Use that place.`,
         { claimed: moves.at, supported: found.box.base, offMetres: metres(off), toleranceMetres: most },
       )
+    const { base: at, yawDegrees, width, height, depth } = found.box
+    const turn = ((((moves.yawDegrees ?? yawDegrees) - yawDegrees) % 180) + 180) % 180
+    const offDegrees = Math.min(turn, 180 - turn)
+    const mostDegrees = proposalLimits.movedTurnToleranceDegrees
+    if (!(offDegrees <= mostDegrees))
+      throw refuse(
+        'unsupported_observation',
+        `Equipment "${id}" says "${moves.object}" was turned ${moves.yawDegrees} degrees, ${tidy(offDegrees)} from how it was scanned, ${yawDegrees}. Use that turn, or leave moves.yawDegrees out.`,
+        {
+          claimed: moves.yawDegrees,
+          supported: yawDegrees,
+          offDegrees: tidy(offDegrees),
+          toleranceDegrees: mostDegrees,
+        },
+      )
+    moves.yawDegrees ??= yawDegrees
+    moves.checked = { at, yawDegrees, width, height, depth }
   }
 }
 
@@ -526,8 +545,9 @@ const cornersOf = (size: XYZ, place: (local: XYZ) => XYZ) =>
     place([0, 1, 2].map((k) => (i & (1 << k) ? 0.5 : -0.5) * size[k]) as XYZ),
   )
 
-function freedBy({ rotation: _, ...e }: Equipment, { at, yawDegrees }: Moves) {
-  const { size, place } = boxOf({ ...e, anchor: 'bottom', yawDegrees, position: { at, status: 'observed' } })
+function freedBy({ rotation: _, ...e }: Equipment, { at, ...observed }: Freed) {
+  const position = { at, status: 'observed' as const }
+  const { size, place } = boxOf({ ...e, ...observed, anchor: 'bottom', position })
   return cornersOf(size, place)
 }
 
@@ -552,7 +572,7 @@ export function geometryOf(document: Document) {
       yawDegrees: upright ? tidy(((((yaw + 180) % 360) + 360) % 360) - 180) : null,
       pose,
       corners: cornersOf(size, place),
-      ...(e.moves ? { moves: { ...e.moves, corners: freedBy(e, e.moves) } } : {}),
+      ...(e.moves?.checked ? { moves: { ...e.moves, corners: freedBy(e, e.moves.checked) } } : {}),
     }
   })
   const points = document.points.map((point) => {
@@ -797,7 +817,14 @@ function storedDocument(value: Revision) {
   if (![value.equipment, value.points, value.paths].every(Array.isArray))
     throw damage(`Revision ${value.revision} lacks equipment, points or paths.`)
   readDocument(value)
-  for (const e of value.equipment) storedAnchor(e.position, `Equipment "${e.id}"`)
+  for (const e of value.equipment) {
+    storedAnchor(e.position, `Equipment "${e.id}"`)
+    if (!e.moves) continue
+    const freed = e.moves.checked
+    const numbers = freed && [...freed.at, freed.yawDegrees, freed.width, freed.height, freed.depth]
+    if (!numbers?.every(Number.isFinite))
+      throw damage(`Equipment "${e.id}" moves an object but lacks what was checked.`)
+  }
   for (const p of value.points) storedAnchor(p, `Point "${p.id}"`)
   for (const path of value.paths)
     for (const v of path.vertices)
