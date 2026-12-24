@@ -52,6 +52,7 @@ const usage = [
   '  ./kumo rooms                             Scans in the watched folders as rooms, newest first',
   '  ./kumo rooms rename ROOM NEW_NAME        ROOM is a name, part of a name or an ID',
   '  ./kumo rooms folder add|remove PATH      Watched folders, ~/Downloads to start. See docs/rooms.md.',
+  '  ./kumo rooms folder add PATH --videos    Also offer the ordinary videos in that folder',
   '          Wherever a command reads a scan, give its path or its room name or ID.',
   '  ./kumo places [create NAME | show PLACE [RECORDING] | link|unlink PLACE RECORDING',
   '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
