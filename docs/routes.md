@@ -54,6 +54,8 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 
 This holds only where the path really rests: right in front of scanned surface, at most 0.005 m past its edge, and no deeper than that. A pipe that dips further in, or is sunk into the edge of a board, is `blocked`. So is one that comes too near something once it has passed the edge, such as a post beside a table. A thick pipe, about 0.03 m in radius or more, that runs along the edge of a board and is sunk less than 0.03 m into its face can still read `touching`. Check such a run on site.
 
+Two more things can be missed when you ask for clearance: something below a cable where it crosses a gap of 0.03 to 0.04 m, because it still counts as resting there, and something the mesh has but no depth reading confirms.
+
 **Meeting and leaving a surface.** Where a path goes over an edge or comes down to a floor, that surface is nearer than the clearance for a moment. This is not an obstruction, but the space is not free either, so the stretch is `unknown` with the reason `leaving`. Going straight round an outside corner reads `touching`.
 
 **Too close to tell.** Scans are out by about a centimetre. When the path dips up to 0.01 m behind a surface and comes back out of the same side, or starts or stops there, the stretch is `unknown` with the reason `too_close`. A path drawn through points picked on a surface often does this. Move it out by 0.02 m.
