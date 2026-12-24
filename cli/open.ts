@@ -13,6 +13,7 @@ import { describeRecording, type OpenedScan, Refusal } from '../core/recording.t
 import { assemble, sighting } from '../core/rooms.ts'
 import { answerFrames, packPoints, roomCloud, type RoomPage, roomPicture, roomView } from '../core/view.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
+import { placesHolding } from './places.ts'
 import { listRooms } from './rooms.ts'
 
 const help = 'Use ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html].'
@@ -87,13 +88,22 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
   ]
   for (const { frame } of pictures)
     parts.push(data(`picture-${frame}`, await photo(scan, scan.frames[frame])))
+  let places: Awaited<ReturnType<typeof placesHolding>> = []
+  let placesError: Refusal['issue'] | undefined
+  try {
+    places = await placesHolding(opened.recordingId)
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e
+    placesError = e.issue
+  }
+  if (places.length) parts.push(`<script type="application/json" id="places">${inert(places)}</script>`)
   const template = await readFile(new URL('./index.html', import.meta.url), 'utf8').catch(() => {
     throw new Refusal('missing_viewer', 'The viewer page is missing. Run npm run build.', 'missing')
   })
   const slot = /<script type="application\/octet-stream" id="fixture">[^<]*<\/script>/
   if (!slot.test(template))
     throw new Refusal('missing_viewer', 'The viewer page is out of date. Run npm run build.', 'missing')
-  return { page, html: template.replace(slot, () => parts.join('\n')) }
+  return { page, places, placesError, html: template.replace(slot, () => parts.join('\n')) }
 }
 
 async function place(html: string, path: string, replace: boolean) {
@@ -154,7 +164,7 @@ export async function open(argv: string[]) {
   const saved: unknown[] = []
   for (const answer of values.answer ?? []) saved.push(await readReference(answer, 'a size answer'))
   return withScan(positionals[0], async (scanFile) => {
-    const { page, html } = await buildPage(scanFile, saved)
+    const { page, places, placesError, html } = await buildPage(scanFile, saved)
     const path = wanted === undefined ? await cachePath(scanFile.opened.recordingId) : resolve(wanted)
     await place(html, path, wanted === undefined)
     if (wanted === undefined) await show(path)
@@ -166,6 +176,8 @@ export async function open(argv: string[]) {
       name: page.name,
       source: page.source,
       status: page.status,
+      places: places.map(({ id, name }) => ({ id, name })),
+      ...(placesError ? { placesError } : {}),
       points: page.points.count,
       bytes: Buffer.byteLength(html),
       floorY: page.view.floor,

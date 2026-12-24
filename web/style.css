@@ -81,6 +81,32 @@ header {
   background: var(--border);
   margin: 0 4px;
 }
+.title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  min-width: 0;
+}
+#place {
+  display: flex;
+  margin: 0;
+  font-size: 12px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#place .where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#place .what {
+  flex-shrink: 0;
+}
+#place .what::before {
+  content: " · ";
+  white-space: pre;
+}
 #name {
   font:
     500 16px Space,

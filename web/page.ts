@@ -1,3 +1,4 @@
+import { readPlaceRecord } from '../core/places.ts'
 import { type RoomPage, unpackPoints } from '../core/view.ts'
 
 function decode(id: string) {
@@ -24,6 +25,11 @@ export function readPage(): RoomPage {
   if (page.kind !== 'kumo-room' || page.version !== 1)
     throw new Error('This page is from another version of Kumo.')
   return page
+}
+
+export function pagePlaces() {
+  const held = JSON.parse(document.getElementById('places')?.textContent || '[]') as unknown[]
+  return held.map(readPlaceRecord)
 }
 
 export async function pagePoints({ points }: RoomPage) {
