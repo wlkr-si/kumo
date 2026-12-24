@@ -73,7 +73,7 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 | `invalid_number` | A radius, clearance, slack or length sold is out of range or not a number. |
 | `empty_path` | Every vertex is the same place. |
 | `path_too_long` | More than 100 m. Split it. |
-| `too_much_work` | This path, radius and clearance meet more scanned surface or space than Kumo checks at once. Give a smaller clearance or radius, or split the path. |
+| `too_much_work` | This path, radius and clearance meet more scanned surface or space than Kumo checks at once. Give a smaller clearance or radius, split the path, or check two routes one at a time. |
 
 A missing proposal, alternative or revision is refused as in [proposals](proposals.md).
 

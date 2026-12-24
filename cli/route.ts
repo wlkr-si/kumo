@@ -28,10 +28,11 @@ export async function renderRoute(
   }
   return withScan(input, async ({ opened, scan }) => {
     const geometry = await routeGeometry(scan)
+    const spent = { pairs: 0, readings: 0 }
     const routes = []
     for (const { document, path } of sides) {
       const { id, name, revision, latestRevision, reference } = document
-      const route = await checkRoute(opened, scan, geometry, { document, path }, options, sides.length)
+      const route = await checkRoute(opened, scan, geometry, { document, path }, options, spent)
       routes.push({
         recordingId: opened.recordingId,
         proposal,

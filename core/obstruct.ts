@@ -33,10 +33,10 @@ const depthReach = { near: 0.12, far: 5 }
 const sides = 12
 const work = {
   samples: 1.2e7,
-  pairs: 2.5e7,
+  pairs: 2.2e7,
   cells: 1.2e6,
   carving: 8e6,
-  readings: 6e7,
+  readings: 5e7,
   crowded: 64,
   thinning: 16,
   carvingFrames: [30, 150],
@@ -115,7 +115,8 @@ export const unit = (a: XYZ): XYZ => {
 const shallow = Math.sin((routeLimits.runDegrees * Math.PI) / 180)
 
 const tooMuch = (message: string) => new Refusal('too_much_work', message, 'request')
-const reduce = 'Give a smaller clearance or radius, or split the path and check each part.'
+const reduce =
+  'Give a smaller clearance or radius, split the path and check each part, or check two routes one at a time.'
 
 export async function routeGeometry(scan: Scan) {
   const stored = scan.meshes.length ? await surface(scan) : null
@@ -388,7 +389,7 @@ function windowOf(f: Frame, places: XYZ[], reach: number) {
   return box.x0 <= box.x1 && box.y0 <= box.y1 ? box : null
 }
 
-async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: number, most: number) {
+async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: number, spent: Spent) {
   const low = [0, 1, 2].map((k) => nodes.reduce((n, p) => Math.min(n, p[k]), Infinity) - reach - cell),
     high = [0, 1, 2].map((k) => nodes.reduce((n, p) => Math.max(n, p[k]), -Infinity) + reach + cell)
   let block = 0.05
@@ -423,14 +424,13 @@ async function readingsNear(scan: Scan, nodes: XYZ[], reach: number, cell: numbe
     key: number
   }
   const cells: Cell[] = []
-  let usable = false,
-    read = 0
+  let usable = false
   const windows = scan.frames.map((f) => {
     const window = windowOf(f, places, reach + 0.04 + 2 * block)
-    if (window) read += (window.x1 - window.x0 + 1) * (window.y1 - window.y0 + 1)
+    if (window) spent.readings += (window.x1 - window.x0 + 1) * (window.y1 - window.y0 + 1)
     return window
   })
-  if (read > most)
+  if (spent.readings > work.readings)
     throw tooMuch(`This path has more depth readings around it than Kumo checks at once. ${reduce}`)
   for (const [n, f] of scan.frames.entries()) {
     const window = windows[n]
@@ -966,6 +966,8 @@ function around(u: XYZ, radius: number) {
   ]
 }
 
+export type Spent = { pairs: number; readings: number }
+
 export async function inspect(
   scan: Scan,
   { ready }: RouteGeometry,
@@ -973,7 +975,7 @@ export async function inspect(
   arc: Float64Array,
   pieces: Piece[],
   { radius, clearance }: { radius: number; clearance: number },
-  routes: number,
+  spent: Spent,
 ) {
   const { surfaceMetres, bumpMetres, errorMetres, solidMetres, endMetres, endShare, sampleMetres } =
     routeLimits
@@ -982,10 +984,9 @@ export async function inspect(
   const total = arc[last]
   const sided = !ready || ready.winding.facing === 'kept' || ready.winding.facing === 'reversed'
   const directions = pieces.map((p) => unit(minus(nodes[p.b], nodes[p.a])))
-  let pairs = 0
   const spend = (n: number) => {
-    pairs += n
-    if (pairs > work.pairs / routes)
+    spent.pairs += n
+    if (spent.pairs > work.pairs)
       throw tooMuch(`This path meets too much scanned surface to check at once. ${reduce}`)
   }
 
@@ -1020,13 +1021,7 @@ export async function inspect(
     )
 
   const fine = radius + 2 * surfaceMetres
-  const read = await readingsNear(
-    scan,
-    nodes,
-    Math.max(fine, wide),
-    wide <= 0.05 ? 0.01 : 0.02,
-    work.readings / routes,
-  )
+  const read = await readingsNear(scan, nodes, Math.max(fine, wide), wide <= 0.05 ? 0.01 : 0.02, spent)
   if (!ready && !read.usable) throw nothingScanned()
   const cells = await look(scan, spans, read.cells, read.facing)
 
