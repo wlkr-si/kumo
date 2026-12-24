@@ -39,6 +39,7 @@ import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, sav
 import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
+import { home } from './home.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
@@ -79,6 +80,9 @@ const usage = [
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
+  '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--json]  Several recordings on one',
+  '          plan with rooms, openings, gaps and a route along the floor. SPOT is a room, a thing ID or X,Z.',
+  '          Exit 1 no_route or rooms_not_joined. See docs/home.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
@@ -777,6 +781,7 @@ async function mcp(argv: string[]) {
 }
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
+  home,
   picture,
   plan,
   places: (argv) => (argv[0] === 'align' ? align(argv.slice(1)) : places(argv)),

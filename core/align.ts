@@ -1,5 +1,5 @@
 import { observations, type Frame, type Scan } from './capture.ts'
-import { added, type mapSpace, reach, rigid } from './places.ts'
+import { added, type mapSpace, reach, restsOn, rigid } from './places.ts'
 import { Refusal } from './recording.ts'
 
 const mostFrames = 96
@@ -1636,24 +1636,12 @@ export function requirePlaced(target: Mapped): asserts target is Extract<Mapped,
     )
 }
 
-type Trail = { recordingId: string; space: { current: boolean; evidence: string }[] }
-
-export function requireUncircular(from: string, to: string, recordings: Trail[]) {
-  const met = new Set<string>()
-  const waiting = [to]
-  for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
-    if (id === from)
-      throw refuse(
-        'circular_alignment',
-        'The recording to align to was itself placed by aligning it to this one, so saving this would rest each on the other. Nothing was changed. Correct the other recording instead, or align this one to a recording that was placed without it.',
-      )
-    if (met.has(id)) continue
-    met.add(id)
-    for (const { current, evidence } of recordings.find((r) => r.recordingId === id)?.space ?? []) {
-      const parent = /^kumo-align\/\d+ against ([\w-]+),/.exec(evidence)?.[1]
-      if (current && parent) waiting.push(parent)
-    }
-  }
+export function requireUncircular(from: string, to: string, recordings: Parameters<typeof restsOn>[0]) {
+  if (restsOn(recordings, to).has(from))
+    throw refuse(
+      'circular_alignment',
+      'The recording to align to was itself placed by aligning it to this one, so saving this would rest each on the other. Nothing was changed. Correct the other recording instead, or align this one to a recording that was placed without it.',
+    )
 }
 
 export function inPlace(found: Alignment, target: Mapped) {

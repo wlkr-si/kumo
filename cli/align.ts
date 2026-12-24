@@ -7,7 +7,7 @@ import {
   requirePlaced,
   requireUncircular,
 } from '../core/align.ts'
-import type { mapSpace } from '../core/places.ts'
+import type { mapSpace, Stale } from '../core/places.ts'
 import { Refusal } from '../core/recording.ts'
 import { withScan } from './files.ts'
 import { places } from './places.ts'
@@ -21,7 +21,7 @@ type Linked = {
   recordingId: string
   file: { path: string; present: boolean; reason?: string }
   recorded: { poses: boolean }
-  space: ReturnType<typeof mapSpace>
+  space: ReturnType<typeof mapSpace> & { stale?: Stale }
 }
 
 function parse(argv: string[]) {
@@ -84,6 +84,7 @@ function save(
     `--pivot=${placed.pivot.join()}`,
     ...within('metres', placed.uncertaintyMetres),
     ...within('degrees', placed.uncertaintyDegrees),
+    ...(target.known ? [`--against=${target.mapping}`] : []),
     '--by=inferred',
     `--evidence=${placed.evidence}`,
     ...(values.mapping ? [`--mapping=${values.mapping}`] : []),
@@ -101,6 +102,13 @@ export async function align(argv: string[]) {
   const to = await linked(place, values.to)
   if (values.save) {
     requirePlaced(to.space)
+    if (to.space.stale)
+      throw new Refusal(
+        'stale_alignment',
+        `The recording to align to rests on ${to.space.stale.against}, which was corrected. Align that recording again first, then this one.`,
+        'unavailable',
+        { ...to.space.stale },
+      )
     const { recordings } = (await places(['history', place])) as unknown as History
     requireUncircular(from.recordingId, to.recordingId, recordings)
   }

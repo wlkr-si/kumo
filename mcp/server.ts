@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { renderMoment } from '../cli/moment.ts'
 import { renderPicture } from '../cli/picture.ts'
@@ -29,6 +30,7 @@ const instructions = [
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
+  '- How rooms connect, a route or distance across them, and where a better view is needed: draw_home with every room, or a place.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
@@ -391,6 +393,25 @@ function createServer() {
       attempt(async () => {
         const { jpeg, brief } = await renderBrief(await scanOf(room))
         return show('plan', 'drawn', jpeg, brief)
+      }),
+  )
+  server.registerTool(
+    'draw_home',
+    {
+      description:
+        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo works out how recordings fit together; nothing is saved. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. Say sizes and errors as say words them. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
+      annotations,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        rooms: z.array(room).min(1).max(12).optional(),
+        from: z.string().optional(),
+        to: z.string().optional(),
+      }),
+    },
+    (request) =>
+      attempt(async () => {
+        const { jpeg, path: _, ...home } = await renderHome(request)
+        return show('home', 'drawn', jpeg, home)
       }),
   )
   server.registerTool(
