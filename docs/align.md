@@ -99,23 +99,24 @@ A scan of any length costs about the same. Two scans of 700 frames, 310 MB each,
 
 ## How far to trust it
 
-The limits were tuned on made-up homes and then scored once on 388 new pairs. The homes have noisy depth with smeared edges, dropped thin things, glossy screens, curtains and clutter, and the recordings have pose drift, tilted gravity and changed light.
+The limits were tuned on made-up homes and then scored once on 628 new pairs. The homes have noisy depth with smeared edges, range error that grows with distance, dropped thin and dark things, glossy screens, curtains and clutter. The recordings drift, in height too, and gravity and light differ.
 
 | Scored blind | Result |
 | --- | --- |
-| Pairs that must not join | 1 of 138 joined |
-| Of those, copies of a room with one or two walls moved 5 to 60 cm or with other contents | 1 of 80 joined |
-| Pairs of one home that share a quarter or more, on two walks | 45 of 57 joined |
-| The same with clutter, curtains and glossy things, any overlap | 44 of 60 joined |
-| The same room with furniture moved or pushed 3 to 30 cm, any overlap | 35 of 60 joined |
-| Two halves of one walk, any overlap | 7 of 40 joined, most of the rest share only two walls |
-| Joins of the right room whose error is beyond the stated metres or degrees | 0 of 131 |
-| Error at the pivot | Median 4 mm, 95 in 100 within 18 mm, worst 31 mm |
+| Pairs that must not join | 0 of 236 joined |
+| Of those, rooms built alike with other furniture | 0 of 40 joined |
+| Of those, copies of a room with a wall moved 5 to 60 cm, or with other contents | 0 of 140 joined |
+| One room on two walks | 64 of 100 joined |
+| One room with things pushed, moved or taken away | 67 of 120 joined |
+| Two parts of one walk that share frames | 14 of 20 joined |
+| Two parts of one walk that share no frames | 6 of 60 joined, most of the rest share too few walls |
+| Joins of the right room whose error is beyond the stated metres | 0 of 190. Three were beyond the stated degrees, by less than 0.1 |
+| Error at the pivot | Median 5 mm, 95 in 100 within 16 mm, worst 28 mm |
 
-Kumo refuses many joins that are right. That is the price of rarely accepting a wrong one.
+Kumo refuses many joins that are right, about four in ten here. The usual reasons are walls that drift put 3.5 cm or more apart, and too few shared walls. That is the price of not accepting wrong ones.
 
 - The table is from generated scans. Real depth is harder, so compare one distance with a tape before relying on a join.
-- **A room that differs only where one recording did not look can still be joined wrongly.** The wrong join in the table is a copy of the same room, 10 cm longer, where no frame shows the difference clearly. Film all four sides when two rooms are built alike.
+- **A room that differs only where one recording did not look can still be joined wrongly.** Tuning runs joined two such copies, 10 and 13 cm longer. Film all four sides when two rooms are built alike.
 - If the recordings drift as the phone moves, no single rigid placement is exact. The uncertainty is for the shared part. It cannot see drift that both recordings have in common, or drift further along one of them.
 - Kumo takes a wall painted a slightly different colour for a change of light, so fresh paint is not reported.
 - If a home has two identical corners and one recording saw only the wrong one, nothing in the data can show the mistake. Kumo only knows about places it was shown.
