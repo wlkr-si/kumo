@@ -46,7 +46,6 @@ export type RoomObject = {
   bounds: Box
   box: OrientedBox
   doubt: Doubts
-  leftOut: number[]
   plan: Planned | null
 }
 export type ObjectSet = {
@@ -72,6 +71,7 @@ const settings = {
   flatOnFloor: 0.02,
   ownClassShare: 0.5,
   beyondClass: 0.01,
+  touch: 0.02,
   outside: 0.03,
   reach: 0.04,
   apart: 0.02,
@@ -91,8 +91,8 @@ const doubts = {
 }
 const structure = [1, 2, 3, 6, 7]
 const furnitureClass: Record<string, number> = { table: 4, seat: 5, door: 7 }
-const leftBeside =
-  'The phone did not label these like the rest, and they lie above or beside it, so they stay with the room. Some may belong to this object.'
+const stays =
+  'These stay with the rest of the room although they touch this object or lie inside its box. "of" counts them by class or object ID.'
 const corner = [
   [1 / 3, 1 / 3, 1 / 3],
   [2 / 3, 1 / 6, 1 / 6],
@@ -315,11 +315,11 @@ function recover(set: ObjectSet, things: Thing[], doubt: Doubts[]) {
 function release(set: ObjectSet, things: Thing[]) {
   const owned = things.map((): number[] => [])
   for (let t = 0; t < set.total; t++) if (set.owner[t] >= 0) owned[set.owner[t]].push(t)
-  return things.map((thing, n) => {
+  for (const [n, thing] of things.entries()) {
     const own = furnitureClass[thing.kind]
-    if (own === undefined) return []
+    if (own === undefined) continue
     const named = owned[n].filter((t) => set.label[t] === own)
-    if (!named.length || areaSum(set, named) < settings.ownClassShare * areaSum(set, owned[n])) return []
+    if (!named.length || areaSum(set, named) < settings.ownClassShare * areaSum(set, owned[n])) continue
     const { box, bounds } = boxesOf(set, named, thing.corners)
     const [u, v] = turned(box.yawDegrees)
     const out = owned[n].filter((t) => {
@@ -334,33 +334,98 @@ function release(set: ObjectSet, things: Thing[]) {
       )
     })
     for (const t of out) set.owner[t] = -1
-    return out
-  })
+  }
 }
 
-function doubtful(set: ObjectSet, things: Thing[], doubt: Doubts[]) {
-  const key = (p: XYZ) => p.map((v) => Math.round(v * 1000)).join()
+const pointKey = (p: XYZ) => p.map((v) => Math.round(v * 1000)).join()
+const along = (p: XYZ, base: XYZ, axis: Flat) => (p[0] - base[0]) * axis[0] + (p[2] - base[2]) * axis[1]
+
+function ownLabel(set: ObjectSet, kind: string, ids: number[]) {
+  const furniture = furnitureClass[kind]
+  if (furniture !== undefined) return furniture
+  const areas = new Map<number, number>()
+  for (const t of ids) areas.set(set.label[t], (areas.get(set.label[t]) ?? 0) + areaOf(set, t))
+  const commonest = [...areas].sort((a, b) => b[1] - a[1])[0]?.[0]
+  return commonest === undefined || structure.includes(commonest) ? null : commonest
+}
+
+function claim(set: ObjectSet, things: Thing[]) {
+  const claimed: number[] = []
+  const owned = things.map((): number[] => [])
+  const held = new Map<string, number>()
+  for (let t = 0; t < set.total; t++) {
+    const n = set.owner[t]
+    if (n < 0) continue
+    owned[n].push(t)
+    for (const p of points(set, t)) held.set(pointKey(p), n)
+  }
+  const boxes = things.flatMap((thing, n) => {
+    const own = owned[n].length ? ownLabel(set, thing.kind, owned[n]) : null
+    if (own === null) return []
+    const { box, bounds } = boxesOf(set, owned[n], thing.corners)
+    const axes = turned(box.yawDegrees)
+    const [wide, deep] = axes.map((axis, k) => {
+      const half = (k ? box.depth : box.width) / 2
+      const plan = thing.corners.map(([x, z]) => along([x, 0, z], box.base, axis))
+      return [Math.min(-half, ...plan) - settings.touch, Math.max(half, ...plan) + settings.touch]
+    })
+    const foot = thing.standing && thing.floor !== null ? thing.floor : thing.bottom
+    const high = [Math.min(foot, bounds[1]) - settings.touch, Math.max(thing.top, bounds[4]) + settings.touch]
+    return [{ n, own, floor: thing.floor, base: box.base, axes, wide, deep, high }]
+  })
+  const within = (v: number, [low, up]: number[]) => v >= low && v <= up
+  for (let t = 0; t < set.total; t++) {
+    if (set.owner[t] >= 0 || Number.isNaN(set.corners[9 * t])) continue
+    const p = points(set, t)
+    const fits = boxes.filter(
+      ({ own, floor, base, axes, wide, deep, high }) =>
+        set.label[t] === own &&
+        p.every(
+          (c) =>
+            within(c[1], high) &&
+            within(along(c, base, axes[0]), wide) &&
+            within(along(c, base, axes[1]), deep),
+        ) &&
+        !(
+          own === 0 &&
+          floor !== null &&
+          cross(set, t)[1] > 0 &&
+          p.every((c) => c[1] <= floor + settings.flatOnFloor)
+        ),
+    )
+    if (!fits.length) continue
+    const centre = centroid(set, t)
+    const away = ({ base, n }: (typeof fits)[number]) =>
+      (p.some((c) => held.get(pointKey(c)) === n) ? 0 : 1e6) +
+      Math.hypot(centre[0] - base[0], centre[2] - base[2])
+    set.owner[t] = fits.reduce((best, next) => (away(next) < away(best) ? next : best)).n
+    claimed.push(t)
+  }
+  return claimed
+}
+
+function doubtful(set: ObjectSet, things: Thing[], doubt: Doubts[], claimed: number[]) {
   const at = new Map<string, number>()
   for (let t = 0; t < set.total; t++) {
     const n = set.owner[t]
     if (n < 0) continue
     for (const p of points(set, t)) {
-      const held = at.get(key(p))
-      at.set(key(p), held === undefined || held === n ? n : -1)
+      const held = at.get(pointKey(p))
+      at.set(pointKey(p), held === undefined || held === n ? n : -1)
     }
   }
   const inside = things.map((thing) => frameOf(thing.corners))
-  const recovered = new Set(doubt.flatMap((d) => d.recovered_low))
+  const expected = new Set([...claimed, ...doubt.flatMap((d) => d.recovered_low)])
   for (let t = 0; t < set.total; t++) {
     const n = set.owner[t]
     if (n < 0) continue
     const thing = things[n]
     if (structure.includes(set.label[t]) && !(thing.kind === 'door' && set.label[t] === 7))
       doubt[n].structure_class.push(t)
-    if (points(set, t).some((p) => at.get(key(p)) === -1)) doubt[n].touches_another.push(t)
+    if (points(set, t).some((p) => at.get(pointKey(p)) === -1)) doubt[n].touches_another.push(t)
     const [x, y, z] = centroid(set, t)
     if (
-      !recovered.has(t) &&
+      !expected.has(t) &&
       (!inside[n](x, z, settings.outside) ||
         y > thing.top + settings.outside ||
         y < thing.bottom - settings.recoverBelow)
@@ -400,9 +465,10 @@ export async function readObjects(opened: OpenedScan, scan: Scan): Promise<Objec
     (): Doubts => ({ recovered_low: [], structure_class: [], touches_another: [], outside_footprint: [] }),
   )
   recover(set, things, doubt)
-  const leftOut = release(set, things)
+  release(set, things)
+  const claimed = claim(set, things)
   for (const [n, d] of doubt.entries()) d.recovered_low = d.recovered_low.filter((t) => set.owner[t] === n)
-  doubtful(set, things, doubt)
+  doubtful(set, things, doubt, claimed)
   const owned = things.map((): number[] => [])
   for (let t = 0; t < set.total; t++) if (set.owner[t] >= 0) owned[set.owner[t]].push(t)
   const described = [...plan.furniture, ...plan.items]
@@ -426,7 +492,6 @@ export async function readObjects(opened: OpenedScan, scan: Scan): Promise<Objec
       triangles: owned[n],
       ...boxesOf(set, owned[n], thing.corners),
       doubt: doubt[n],
-      leftOut: leftOut[n],
       plan: found
         ? {
             sizes: plan.measurements.filter((m) => m.of === thing.id),
@@ -522,7 +587,6 @@ function fromReference(set: ObjectSet, value: unknown): RoomObject {
     triangles: ids,
     ...boxesOf(set, ids, held?.footprint ?? null),
     doubt: { recovered_low: [], structure_class: [], touches_another: [], outside_footprint: [] },
-    leftOut: [],
     plan: null,
   }
 }
@@ -712,7 +776,14 @@ export function briefList(set: ObjectSet) {
 
 export function briefObject(set: ObjectSet, object: RoomObject) {
   const { id, kind, on, carries, bounds, selection, doubt, leftOut, sources } = describeObject(set, object)
-  const unsure = [...doubt.reasons.map((reason) => reason.message), ...(leftOut ? [leftOut.message] : [])]
+  const unsure = [
+    ...doubt.reasons.map((reason) => reason.message),
+    ...(leftOut?.mayBelong
+      ? [
+          `${leftOut.mayBelong} surfaces inside or against it are not counted as part of it and may belong to it.`,
+        ]
+      : []),
+  ]
   return {
     recordingId: set.recordingId,
     id,
@@ -727,6 +798,7 @@ export function briefObject(set: ObjectSet, object: RoomObject) {
     ...bounds,
     ...(selection.inferred.triangles ? { inferredSquareMetres: selection.inferred.squareMetres } : {}),
     ...(unsure.length ? { unsure } : {}),
+    ...(leftOut ? { staysWithRoom: leftOut.of } : {}),
     frames: sources.frames?.best.map((frame) => frame.index) ?? [],
   }
 }
@@ -755,6 +827,41 @@ function split(set: ObjectSet, object: RoomObject) {
     otherObjects: [...(others.get(section) ?? [])],
     unassigned: rest.get(section) ?? 0,
   }))
+}
+
+function staying(set: ObjectSet, object: RoomObject) {
+  const own = new Set(object.triangles)
+  const { base, width, height, depth, yawDegrees } = object.box
+  const [u, v] = turned(yawDegrees)
+  const spans = [
+    [-width / 2, width / 2, (p: XYZ) => along(p, base, u)],
+    [0, height, (p: XYZ) => p[1] - base[1]],
+    [-depth / 2, depth / 2, (p: XYZ) => along(p, base, v)],
+  ] as const
+  const ids: number[] = []
+  for (let t = 0; t < set.total; t++) {
+    if (own.has(t) || Number.isNaN(set.corners[9 * t])) continue
+    const p = points(set, t)
+    const touching = spans.every(([low, high, measure]) => {
+      const at = p.map(measure)
+      return Math.max(...at) >= low - settings.touch && Math.min(...at) <= high + settings.touch
+    })
+    if (touching) ids.push(t)
+  }
+  if (!ids.length) return null
+  const of: Record<string, number> = {}
+  for (const t of ids) {
+    const name = set.objects[set.owner[t]]?.id ?? classes[set.label[t]] ?? 'unknown'
+    of[name] = (of[name] ?? 0) + 1
+  }
+  return {
+    triangles: ids.length,
+    squareMetres: round(areaSum(set, ids), 3),
+    of,
+    mayBelong: ids.filter((t) => set.owner[t] < 0 && !structure.includes(set.label[t])).length,
+    message: stays,
+    which: runs(ids),
+  }
 }
 
 export function describeObject(set: ObjectSet, object: RoomObject) {
@@ -803,14 +910,7 @@ export function describeObject(set: ObjectSet, object: RoomObject) {
           which: runs(object.doubt[code]),
         })),
     },
-    leftOut: object.leftOut.length
-      ? {
-          triangles: object.leftOut.length,
-          squareMetres: round(areaSum(set, object.leftOut), 3),
-          message: leftBeside,
-          which: runs(object.leftOut),
-        }
-      : null,
+    leftOut: staying(set, object),
     sources: {
       recordingId: set.recordingId,
       class: object.plan?.class ?? commonest,
@@ -1129,6 +1229,7 @@ export async function exportObject(
           'objects ending in inferred or closed_sides were not confirmed by a camera',
         ])
   const all = nodes.flatMap((node) => node.parts)
+  const left = staying(set, object)
   return {
     bytes,
     manifest: {
@@ -1158,7 +1259,13 @@ export async function exportObject(
       }),
       sides,
       doubtfulTriangles: new Set(Object.values(object.doubt).flat()).size,
-      leftOutTriangles: object.leftOut.length,
+      leftOut: left && {
+        triangles: left.triangles,
+        squareMetres: left.squareMetres,
+        of: left.of,
+        mayBelong: left.mayBelong,
+        message: left.message,
+      },
       reference: referenceOf(set, object),
     },
   }
@@ -1256,7 +1363,7 @@ function readGlb(bytes: Uint8Array) {
   }
 }
 
-function samePoints(expected: number[][], found: number[][]) {
+function compared(expected: number[][], found: number[][]) {
   const size = settings.layoutMatch
   const cell = (p: number[]) => p.map((v) => Math.floor(v / size))
   const index = new Map<string, number[]>()
@@ -1265,6 +1372,7 @@ function samePoints(expected: number[][], found: number[][]) {
     index.set(key, [...(index.get(key) ?? []), i])
   }
   const matched = new Uint8Array(expected.length)
+  let stray = false
   for (const p of found) {
     const [x, y, z] = cell(p)
     let hit = false
@@ -1276,10 +1384,15 @@ function samePoints(expected: number[][], found: number[][]) {
               matched[i] = 1
               hit = true
             }
-    if (!hit) return false
+    if (!hit) stray = true
   }
-  return matched.every(Boolean)
+  return { within: !stray, complete: matched.every(Boolean) }
 }
+
+const isShift = (m: unknown): m is Matrix =>
+  Array.isArray(m) &&
+  m.length === 16 &&
+  m.every((v, i) => Number.isFinite(v) && (i >= 12 && i < 15 ? true : v === identity[i]))
 
 function quaternionOf(m: Matrix) {
   const [a, b, c, d, e, f, g, h, i] = [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]]
@@ -1304,13 +1417,18 @@ export function readLayout(set: ObjectSet, object: RoomObject, bytes: Uint8Array
       { nodes: [...world.keys()].map((n) => nodes[n].name ?? null) },
     )
   const [root] = named
-  const recording = nodes[root].extras?.kumoRecording
+  const { kumoRecording: recording, kumoToRoom: toRoom } = nodes[root].extras ?? {}
   if (typeof recording === 'string' && recording !== set.recordingId)
     throw refuse('wrong_recording', 'This layout was exported from another recording.', {
       expected: recording,
       actual: set.recordingId,
     })
-  const matrix = world.get(root) as Matrix
+  if (typeof recording !== 'string' || !isShift(toRoom))
+    throw refuse(
+      'layout_without_origin',
+      `"${object.id}" has lost the custom properties Kumo wrote, so the layout does not say where its coordinates sit in the room. Save it again with custom properties turned on.`,
+    )
+  const matrix = times(toRoom, world.get(root) as Matrix)
   const scale = [0, 4, 8].map((k) => Math.hypot(matrix[k], matrix[k + 1], matrix[k + 2]))
   const mirrored =
     matrix[0] * (matrix[5] * matrix[10] - matrix[6] * matrix[9]) -
@@ -1323,21 +1441,35 @@ export function readLayout(set: ObjectSet, object: RoomObject, bytes: Uint8Array
       `"${object.id}" was scaled or mirrored, so it is no longer the observed object. Move and turn it only.`,
       { scale: scale.map((s) => round(s)) },
     )
-  const found: number[][] = []
-  const gather = (at: number, toRoot: Matrix) => {
+  const gather = (at: number, to: Matrix, found: number[][] = []) => {
     const { mesh, children, extras, name } = nodes[at]
-    if (extras?.kumoClosure || name?.startsWith(`${object.id} closed sides`)) return
-    if (mesh !== undefined) for (const p of vertices(mesh)) found.push(applied(toRoot, p))
-    for (const child of children ?? []) gather(child, times(toRoot, localMatrix(nodes[child])))
+    if (extras?.kumoClosure || name?.startsWith(`${object.id} closed sides`)) return found
+    if (mesh !== undefined) for (const p of vertices(mesh)) found.push(applied(to, p))
+    for (const child of children ?? []) gather(child, times(to, localMatrix(nodes[child])), found)
+    return found
   }
-  gather(root, identity)
   const { base } = object.box
   const expected = object.triangles.flatMap((t) => points(set, t).map((p) => p.map((v, k) => v - base[k])))
-  if (!samePoints(expected, found))
+  const shape = compared(expected, gather(root, identity))
+  if (!shape.within || !shape.complete)
     throw refuse(
       'layout_geometry_changed',
       `The shape under "${object.id}" is not the one Kumo exported. Move the node itself without applying its transform to the mesh, and do not edit or add geometry under it.`,
     )
+  const rest = [...world.keys()].find(
+    (n) => nodes[n].extras?.kumoWithout === object.id || nodes[n].name === 'rest of room',
+  )
+  if (rest !== undefined) {
+    const own = new Set(object.triangles)
+    const others: number[][] = []
+    for (let t = 0; t < set.total; t++)
+      if (!own.has(t) && !Number.isNaN(set.corners[9 * t])) others.push(...points(set, t))
+    if (!compared(others, gather(rest, world.get(rest) as Matrix)).within)
+      throw refuse(
+        'room_moved',
+        `The rest of the room is not where the scan has it, so this layout does not show "${object.id}" moving within the room. Move only "${object.id}" and leave "rest of room" as it was exported.`,
+      )
+  }
   const place = [matrix[12], matrix[13], matrix[14]].map((v) => round(v, 4)) as XYZ
   const rotation = quaternionOf(
     matrix.map((v, i) => (i < 11 && i % 4 < 3 ? v / scale[Math.floor(i / 4)] : v)),
@@ -1349,9 +1481,6 @@ export function readLayout(set: ObjectSet, object: RoomObject, bytes: Uint8Array
       'object_not_moved',
       `"${object.id}" is still where it was scanned. Move it in the other tool and save the layout again.`,
     )
-  const rest = [...world.keys()].find((n) => nodes[n].name === 'rest of room')
-  const restMoved =
-    rest !== undefined && (world.get(rest) as Matrix).some((v, i) => Math.abs(v - identity[i]) > 1e-4)
   const upright = Math.abs(rotation[0]) < 1e-4 && Math.abs(rotation[2]) < 1e-4
   const yaw = (2 * Math.atan2(rotation[1], rotation[3])) / radians
   const total = ((((object.box.yawDegrees + yaw + 180) % 360) + 360) % 360) - 180
@@ -1370,9 +1499,7 @@ export function readLayout(set: ObjectSet, object: RoomObject, bytes: Uint8Array
     },
     movedMetres: round(metres),
     turnedDegrees: round(degrees, 2),
-    recording: typeof recording === 'string' ? ('matched' as const) : ('unverified' as const),
-    restOfRoom:
-      rest === undefined ? ('not_in_layout' as const) : restMoved ? ('moved' as const) : ('unmoved' as const),
+    restOfRoom: rest === undefined ? ('not_in_layout' as const) : ('unmoved' as const),
   }
 }
 

@@ -130,7 +130,7 @@ export class Objects {
     const { carries, doubt, leftOut } = chosen
     const notes = [
       doubt.triangles ? `${area(doubt.squareMetres)} of it may belong to something else.` : '',
-      leftOut ? 'Some surfaces above or beside it were not counted as part of it.' : '',
+      leftOut?.mayBelong ? 'Some surfaces inside or against it are not counted as part of it.' : '',
       carries.length
         ? `${carries.join(' and ')} ${carries.length === 1 ? 'stands' : 'stand'} on it and ${carries.length === 1 ? 'is' : 'are'} not included.`
         : '',

@@ -25,9 +25,10 @@ IDs are the plan's own, so they stay the same each time the same scan is read by
 ## What comes back
 
 - `bounds` and `size` are measured on the selected triangles. `sizes` are the plan's measurements with their likely ranges, which it gives only for things that stand on the floor. `box` is the tightest box turned to match the object.
-- `selection` counts the triangles and how much of them a camera saw (`observed`) or did not (`inferred`).
+- `selection` counts the triangles and how much of them a camera saw (`observed`) or did not (`inferred`). Surfaces inside its box that the phone labelled like the rest of it belong to it whether a camera saw them or not, so it moves as a whole.
 - `sources` lists the mesh sections, the phone's label and the frames that saw the object. A section that holds two objects is split between them, and `otherObjects` names them.
-- `doubt` says what was assigned with doubt and why. `leftOut` lists surfaces above or beside a table or seat that the phone did not label like the rest, such as a keyboard or a cable. They stay with the room.
+- `doubt` says what was assigned with doubt and why.
+- `leftOut` counts everything that stays with the rest of the room although it touches the object or lies inside its box, such as the floor under it, a keyboard or a cable. `of` splits the count by the phone's label or by the object that owns it, and `mayBelong` counts what is neither building nor another object. A table or seat keeps only what the phone did not label otherwise above or beside it.
 - `on` is what it stands on. `carries` lists things on it. They are separate objects and do not move with it.
 - `reference` reproduces the selection triangle for triangle. It works only on the same recording with the same mesh.
 
@@ -43,7 +44,7 @@ Metres, `+Y` up, with the recording's own `X` and `Z`. Nothing is turned or scal
 
 - `--at room`, the default, leaves the object where it was. In a GLB its node sits at the middle of its own base, so an outside tool turns it about itself.
 - `--at base` centres it on its own base at 0,0,0. `toRoom` puts it back.
-- The node `table-1` holds surfaces a camera saw. Others are in `table-1 inferred`.
+- The node `table-1` holds surfaces a camera saw. `table-1 inferred` holds the rest of the phone's mesh of it, which no camera confirmed.
 - A side no camera saw stays open. `--close` adds one flat face to each side of the object's box where no surface faces that way, in a separate node `table-1 closed sides` marked `inferred`. It does not fill smaller holes, so the shape need not be watertight. `sides` says which were `observed`, `open` or `closed`.
 - `--whole-room` puts the object in its own node and everything else in `rest of room`, so a tool can move one thing.
 
@@ -51,7 +52,7 @@ In OBJ the names use underscores, the metadata is in the opening comment lines a
 
 ## Move it and read it back
 
-Open the GLB in Blender or another tool. Move or turn the node with the object's ID and save the layout as a GLB under a new name. Keep the node's name and do not apply its transform to the mesh. In Blender, turn on custom properties when you export so the recording ID travels with the file.
+Open the GLB in Blender or another tool. Move or turn the node with the object's ID and save the layout as a GLB under a new name. Keep the node's name, do not apply its transform to the mesh and move only that node. **Keep the custom properties**, which in Blender means turning them on in the export. They carry the recording ID and `toRoom`, so a layout from either `--at room` or `--at base` reads back to the right place.
 
 ```
 ./kumo object layout ROOM ID MOVED.glb PROPOSAL ALTERNATIVE [--dry-run]
@@ -63,7 +64,7 @@ The move becomes a named alternative in a [proposal](proposals.md): one piece of
 "moves": { "object": "table-1", "at": [-0.5, 0, -1.4], "yawDegrees": 0 }
 ```
 
-`moves` is an optional field of equipment. It says which observed object this is and where it stood, so the old place is free in that alternative. `geometry` gives the corners of the freed box. A claim about an object the scan does not hold, or a place more than 0.03 m from where it was scanned, is refused. The drawn plan and views still show the object where it was scanned. An older Kumo lists a proposal that uses `moves` as damaged.
+`moves` is an optional field of equipment. It says which observed object this is and where it stood, so the old place is free in that alternative. Kumo checks it against the scan and keeps the object's own place, turn and size in `moves.checked`. `geometry` gives the corners of the freed box from those, so the size you give the equipment never changes what is freed. A claim about an object the scan does not hold, a place more than 0.03 m or a turn more than 1 degree from what was scanned is refused. A turn of 180 degrees is the same box, and `yawDegrees` may be left out. The drawn plan and views still show the object where it was scanned. An older Kumo lists a proposal that uses `moves` as damaged.
 
 ## Refusals
 
@@ -75,6 +76,8 @@ The move becomes a named alternative in a [proposal](proposals.md): one piece of
 | `missing_mesh` | The scan has no surface mesh. |
 | `wrong_recording`, `changed_recording` | A reference or layout from another recording or another mesh. |
 | `object_not_in_layout`, `object_not_moved` | The layout lacks the node, or it did not move. |
+| `room_moved` | Something in `rest of room` is not where the scan has it. Move only the object. |
+| `layout_without_origin` | The custom properties were dropped, so the file does not say where its coordinates sit. |
 | `layout_geometry_changed`, `layout_scaled` | The shape was edited, or its transform applied or scaled. |
 | `unsupported_layout` | The layout is not a binary glTF. |
 
