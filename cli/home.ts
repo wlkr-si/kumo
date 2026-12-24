@@ -332,8 +332,8 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
       `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}. ${join.say ?? join.refused?.message ?? join.evidence ?? ''}${join.warning ? ` ${join.warning}` : ''}`.trim(),
     )
   for (const { group, storeys } of home.groups)
-    for (const { rooms, openings, disagreements } of storeys) {
-      lines.push('', `Group ${group}`)
+    for (const [n, { rooms, openings, disagreements }] of storeys.entries()) {
+      lines.push('', `Group ${group}${storeys.length > 1 ? `, storey ${n + 1}` : ''}`)
       for (const room of rooms)
         lines.push(`  ${room.name}  ${room.id}  ${room.say}  seen in ${room.seenIn.join(', ')}`)
       const named = (id: string | null) => rooms.find((r) => r.id === id)?.name ?? 'not recorded'
