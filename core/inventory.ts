@@ -499,7 +499,7 @@ function ontoWall(cloud: Cloud, plan: Plan, part: Part, mounted: Part[]) {
 function assembled(cloud: Cloud, plan: Plan, planned: RoomThing[], parts: Part[], mounted: Part[]) {
   const { positions: p } = cloud
   const objects = planned.filter((t) => t.kind === 'object')
-  const insides = objects.map((t) => inBox(t.corners, settings.beside))
+  const insides = objects.map((t) => inBox(t.corners, 0.04))
   const loose = parts
     .filter((part) => part.from === 'cluster')
     .flatMap((part) => {
