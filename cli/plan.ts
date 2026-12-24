@@ -84,8 +84,10 @@ function summary({ measurements, walls, issues, path }: PlanAnswer & { path?: st
   return [
     ...(path ? [path, ''] : []),
     ...measurements.map(({ id, metres, low, high, atLeast, atMost }) => {
-      const range = high === null ? `from ${low.toFixed(2)}` : `${low.toFixed(2)} to ${high.toFixed(2)}`
-      return `${id.padEnd(wide)}  ${atLeast ? 'at least ' : atMost ? 'up to    ' : '         '}${metres.toFixed(2)} m  (${range})`
+      const least = Math.floor(low * 100 + 1e-6) / 100
+      const range =
+        atLeast || high === null ? `seen ${metres.toFixed(2)}` : `${low.toFixed(2)} to ${high.toFixed(2)}`
+      return `${id.padEnd(wide)}  ${atLeast ? 'at least ' : atMost ? 'up to    ' : '         '}${(atLeast ? least : metres).toFixed(2)} m  (${range})`
     }),
     '',
     ...walls.map(({ id, from, to }) => {

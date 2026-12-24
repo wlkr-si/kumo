@@ -13,7 +13,7 @@
 | Mark | Meaning |
 | --- | --- |
 | Black wall | A camera saw it and the depth agrees |
-| Orange outline or edge | Worked out, not seen: a wall hidden behind a wardrobe, or the side of something that may go further |
+| Orange outline or edge | Worked out, not seen: a wall hidden behind a wardrobe, the side of something that may go further, or a wall without a label that could be the front of a cupboard |
 | Hatching | No camera saw the floor or anything on it here |
 | Arrow on a dimension, and "at least" | The scan stops there, or more was seen past a crossing wall. The real thing may be longer |
 | "Up to" | The back of something was never seen, so it is drawn as far as the wall behind it |
@@ -31,16 +31,22 @@ Black, orange and hatching are `observed`, `inferred` and `unseen` in the JSON.
 
 Every entry in `measurements` has an `id` such as `wall-1.length` or `table-1.width`, `metres`, a likely range from `low` to `high`, `how` it was measured, its ends in the world and in the picture, and its `source`: the mesh sections, label, triangles and the frames that saw it. The IDs stay the same each time the same scan is drawn by the same version of Kumo. Look at a source frame with `./kumo picture ROOM NEW.png --frame N`.
 
-- `atLeast` is true when an end was not seen. Then `high` is null. Say "at least".
+- `atLeast` is true when an end was not seen. Then `high` is null, `metres` is the part that was seen and `low` is the least it can be after the likely error. The picture says "at least" with `low`, so do the same.
 - `atMost` is true when the back was hidden against a wall. `metres` then reaches the wall and `low` starts at the part that was seen. Say "up to".
 - A wall end is a `corner`, an `edge` the camera saw past, `open` where the scan stops, or a `crossing`, explained below.
 - `floors` lists each floor level with its height and seen area. Every thing names the `floor` it stands on, and its height is measured from there.
-- Width is the longer side of a thing and depth the shorter one. `sides` says whether each edge was seen, starting between the first two `corners`. An edge within 6 cm of a wall is drawn against the wall, marked `inferred` and listed in `wallSides`.
+- Width is the longer side of a thing and depth the shorter one. `sides` says whether each edge was seen, starting between the first two `corners`. A side is `observed` only when the scan shows its edge: a face there, or free space the camera saw past it. A side that is covered, unlabelled or lost is `inferred`. An edge within 6 cm of a wall is drawn against the wall, marked `inferred` and listed in `wallSides`.
 - The range is an estimate from the spread of the surface at each end and a 1% allowance for scale. Check with a tape before a tight fit. [`size`](ask.md) measures between two points you pick in the pictures and is the better tool for one exact question.
 - `floor` is how far the floor was seen. It is not the size of the room.
 - `issues` names what is missing, such as `open_walls`, `no_floor` or `missing_mesh`. `unlabelled` lists sizes that did not fit in the picture.
 
-Names come from the labels the iPhone gave each surface. A shelf has no label, so it is an `object`. Things of the same kind that touch may be drawn as one.
+Names come from the labels the iPhone gave each surface. A shelf has no label, so it is an `object`. Unlabelled things that touch may be drawn as one.
+
+A table top is the whole joined level surface at its height, whatever its labels, once about a fifth of it is labelled table. Holes up to 0.6 m across are bridged where something stands on them, and up to 0.15 m where nothing was read. A hole the camera saw through is not. Seats and unlabelled tops follow the same rule. Surfaces join when a step between them is under about 2.5 cm, after averaging over 15 cm. Two tables that touch within 6 cm of the same height have a wider range at the shared edge, and with less than about 4 cm between them noise can still move that edge or draw them as one.
+
+A floor step under 13 cm is not listed as a level. Heights are measured from the floor beside each thing, and when that floor varies the range includes it.
+
+When a scan has no wall labels, walls come from shape alone. The picture says so and `walls_by_shape` is raised. A wall that does not reach a corner at both ends is then `inferred`, because a wide cupboard looks the same.
 
 ## Mirrors, glass and further rooms
 

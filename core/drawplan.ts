@@ -216,7 +216,11 @@ function hatch(grid: Grid, camera: PlanCamera, gap: number): Mark[] {
 
 const limitText = (m?: Pick<PlanMeasurement, 'atLeast' | 'atMost'>) =>
   m?.atLeast ? 'at least ' : m?.atMost ? 'up to ' : ''
-const metresText = (m: PlanMeasurement) => `${limitText(m)}${m.metres.toFixed(2)} m`
+const stated = (m: PlanMeasurement) => {
+  const value = m.atLeast ? Math.floor(m.low * 100 + 1e-6) / 100 : m.metres
+  return value.toFixed(2)
+}
+const metresText = (m: PlanMeasurement) => `${limitText(m)}${stated(m)} m`
 
 type Try = { marks: Mark[]; slabs: Slab[]; guides?: Slab[]; cost?: number }
 
@@ -543,7 +547,7 @@ export function drawPlan(plan: ObservedPlan, camera: PlanCamera): Drawing & { un
       if (!settleSides()) unlabelled.push(thing.id)
       continue
     }
-    const across = pair.map((m) => m?.metres.toFixed(2))
+    const across = pair.map((m) => (m ? stated(m) : '?'))
     const both = pair.every((m) => m?.atLeast)
       ? `at least ${across.join(' × ')} m`
       : `${pair.map((m, n) => limitText(m) + across[n]).join(' × ')} m`
@@ -675,7 +679,16 @@ function furnitureOfPage(plan: ObservedPlan, camera: PlanCamera, s: number, miss
   const open = plan.walls.some((w) => [w.from, w.to].some((e) => e.is === 'open' || e.is === 'crossing'))
   if (open) parts.push('arrows mark where it may go on')
   if (missing) parts.push(`${missing} label${missing === 1 ? '' : 's'} left out`)
-  write(parts.join('  ·  '), [left, 78 * s])
+  const guessed = plan.walls.filter((w) => w.knownBy === 'shape')
+  write(parts.join('  ·  '), [left, (guessed.length ? 71 : 78) * s])
+  if (guessed.length)
+    write(
+      guessed.some((w) => w.parts.every((part) => part.status !== 'observed'))
+        ? 'Walls come from shape alone. An orange one may be the front of a cupboard.'
+        : 'Some walls come from shape alone, without a label.',
+      [left, 95 * s],
+      { color: ink.inferred },
+    )
 
   const y = camera.height - 48 * s
   let x = left

@@ -22,7 +22,10 @@ type Patches = {
   views: Uint8Array
   stride: number
   step: number
+  part?: Int32Array
+  tops?: Top[]
 }
+type Top = { kind: number; level: number; area: number; ids: number[]; cells: Set<number>; filled: Flat[] }
 type Rays = { count: number; eye: Float32Array; end: Float32Array }
 type Profile = { low: number; raw: Float64Array; density: Float64Array }
 type Edge = { at: number; sigma: number }
@@ -77,6 +80,16 @@ const settings = {
   objectArea: 0.12,
   objectSide: 0.24,
   levelArea: 0.05,
+  sameLevel: 0.025,
+  ledge: 0.02,
+  highestTable: 1.2,
+  closeTops: 0.06,
+  topArea: 0.05,
+  ownTop: 0.12,
+  bridge: 0.6,
+  blankBridge: 0.15,
+  named: 0.2,
+  shownSide: 0.4,
   besideWall: 0.05,
   hiddenDepth: 1,
   plainFill: 0.75,
@@ -445,7 +458,7 @@ function crossing({ low, density }: Profile, from: number, direction: 1 | -1, th
   while (k >= 0 && k < density.length && density[k] < threshold) k += direction
   const before = density[k - direction] ?? 0,
     after = density[k] ?? 0
-  const part = after > before ? (threshold - before) / (after - before) : 0
+  const part = after > before ? Math.min(1, Math.max(0, (threshold - before) / (after - before))) : 0
   return low + (k + 0.5 - direction * (1 - part)) * settings.step
 }
 
@@ -486,7 +499,17 @@ function extentOf(p: Patches, ids: number[], u: Flat, share = 0.4): Span {
     }
     return { at, sigma: Math.min(0.08, Math.max(least, Math.abs(inner - outer) / 2)) }
   }
-  return { low: edge(0, 1), high: edge(density.length - 1, -1) }
+  const span = { low: edge(0, 1), high: edge(density.length - 1, -1) }
+  let first = Infinity,
+    most = -Infinity
+  for (const i of ids) {
+    const [a, b] = reachOf(p, i, u)
+    first = Math.min(first, a)
+    most = Math.max(most, b)
+  }
+  span.low.at = Math.max(span.low.at, first)
+  span.high.at = Math.min(span.high.at, most)
+  return span
 }
 
 function runsOf({ low, raw }: Profile, threshold: number, close: number): Flat[] {
@@ -511,6 +534,8 @@ type Opening = {
   ids: number[]
   span: Span
   walked?: boolean
+  cut?: boolean
+  clear?: number
 }
 type Wall = Line & {
   id: string
@@ -1142,10 +1167,40 @@ function settleWalls(p: Patches, seen: number[], rays: Rays, bottom: number, eye
   }
 }
 
+const maybeFront = (wall: Wall) => !wall.labelled && [wall.low, wall.high].some((e) => e.is !== 'corner')
+
+function trimWall(wall: Wall, side: 'low' | 'high', at: number) {
+  wall.parts = wall.parts.flatMap((part) => {
+    const from = side === 'low' ? Math.max(part.from, at) : part.from,
+      to = side === 'high' ? Math.min(part.to, at) : part.to
+    return to - from > 0.01 ? [{ ...part, from, to }] : []
+  })
+}
+
+function stopAtHull(wall: Wall, side: 'low' | 'high', hulls: Set<Hull>) {
+  const [x, z] = pointOn(wall, wall[side].at)
+  const far = pointOn(wall, wall[side === 'low' ? 'high' : 'low'].at)
+  for (const hull of hulls) {
+    const d = across(hull, x, z)
+    if (Math.abs(alike(hull, wall)) > 0.9 || d > -0.02 || d < -0.6 || across(hull, ...far) < 0.3) continue
+    const slope = wall.along[0] * hull.normal[0] + wall.along[1] * hull.normal[1]
+    const at = wall[side].at - d / slope
+    const [hx, hz] = pointOn(wall, at)
+    const t = hx * hull.along[0] + hz * hull.along[1]
+    if (t < hull.low - settings.corner || t > hull.high + settings.corner) continue
+    trimWall(wall, side, at)
+    wall[side] = { at, sigma: Math.max(wall[side].sigma, 0.03), is: 'crossing', with: hull.walls[0] }
+    return true
+  }
+  return false
+}
+
 function markCrossings(p: Patches, walls: Wall[], outside: Map<number, Hull>) {
+  const hulls = new Set(outside.values())
   for (const wall of walls)
     for (const side of ['low', 'high'] as const) {
       const sign = side === 'low' ? -1 : 1
+      if (stopAtHull(wall, side, hulls)) continue
       let area = 0
       for (const i of outside.keys()) {
         const x = p.at[3 * i],
@@ -1188,6 +1243,7 @@ type Thing = {
   rect: Rect
   on?: Thing
   wall?: Wall
+  touching?: number[]
 }
 
 function rectCorners({ u, v, along, across }: Rect): Flat[] {
@@ -1265,6 +1321,307 @@ function fitRect(p: Patches, ids: number[], yaws: number[]): Rect {
   }
 }
 
+class Plot {
+  x = Infinity
+  z = Infinity
+  columns = 0
+  rows = 0
+  constructor(p: Patches, ids: number[]) {
+    let x1 = -Infinity,
+      z1 = -Infinity
+    for (const i of ids) {
+      this.x = Math.min(this.x, p.at[3 * i])
+      this.z = Math.min(this.z, p.at[3 * i + 2])
+      x1 = Math.max(x1, p.at[3 * i])
+      z1 = Math.max(z1, p.at[3 * i + 2])
+    }
+    this.x -= 0.2
+    this.z -= 0.2
+    this.columns = Math.ceil((x1 - this.x + 0.2) / settings.cell)
+    this.rows = Math.ceil((z1 - this.z + 0.2) / settings.cell)
+  }
+  cell(x: number, z: number) {
+    const i = Math.floor((x - this.x) / settings.cell),
+      j = Math.floor((z - this.z) / settings.cell)
+    return i < 0 || j < 0 || i >= this.columns || j >= this.rows ? -1 : j * this.columns + i
+  }
+  centre(k: number): Flat {
+    return [
+      this.x + ((k % this.columns) + 0.5) * settings.cell,
+      this.z + (Math.floor(k / this.columns) + 0.5) * settings.cell,
+    ]
+  }
+}
+
+function crossingLevel(rays: Rays, level: number, use: (x: number, z: number) => void) {
+  for (let i = 0; i < 3 * rays.count; i += 3) {
+    const from = rays.eye[i + 1] - level,
+      to = rays.end[i + 1] - level
+    if (from < 0.05 || to > -0.04) continue
+    const s = from / (from - to)
+    use(
+      rays.eye[i] + s * (rays.end[i] - rays.eye[i]),
+      rays.eye[i + 2] + s * (rays.end[i + 2] - rays.eye[i + 2]),
+    )
+  }
+}
+
+function touched(p: Patches, i: number, plot: Plot) {
+  const x = p.at[3 * i],
+    z = p.at[3 * i + 2]
+  const cells = [plot.cell(x, z)]
+  if (p.corners)
+    for (let c = 9 * i; c < 9 * i + 9; c += 3)
+      cells.push(plot.cell((2 * p.corners[c] + x) / 3, (2 * p.corners[c + 2] + z) / 3))
+  return cells.filter((k) => k >= 0)
+}
+
+function smoothHeights(p: Patches, ids: number[], plot: Plot) {
+  const columns = new Map<number, number[]>()
+  for (const i of ids) {
+    const k = plot.cell(p.at[3 * i], p.at[3 * i + 2])
+    const list = columns.get(k)
+    if (list) list.push(i)
+    else columns.set(k, [i])
+  }
+  const heights = new Map<number, number>()
+  for (const i of ids) {
+    const k = plot.cell(p.at[3 * i], p.at[3 * i + 2])
+    let sum = 0,
+      area = 0
+    for (const dz of [-plot.columns, 0, plot.columns])
+      for (const dx of [-1, 0, 1])
+        for (const other of columns.get(k + dz + dx) ?? []) {
+          if (Math.abs(p.at[3 * other + 1] - p.at[3 * i + 1]) > settings.ledge) continue
+          sum += p.at[3 * other + 1] * p.area[other]
+          area += p.area[other]
+        }
+    heights.set(i, sum / area)
+  }
+  return heights
+}
+
+function joinLevel(p: Patches, chosen: number[], all: number[], level: number, rays: Rays, plot: Plot) {
+  const { columns } = plot
+  const size = columns * plot.rows
+  const covered = new Uint8Array(size),
+    through = new Uint8Array(size)
+  for (const i of all) {
+    const y = p.at[3 * i + 1] - level
+    if (y > 0.02 && y < 1) for (const k of touched(p, i, plot)) covered[k] = 1
+  }
+  crossingLevel(rays, level, (x, z) => {
+    const k = plot.cell(x, z)
+    if (k >= 0 && through[k] < 255) through[k]++
+  })
+  const sums = new Map<number, Flat>()
+  for (const i of chosen)
+    for (const k of touched(p, i, plot)) {
+      const sum = sums.get(k) ?? [0, 0]
+      sum[0] += p.at[3 * i + 1] * p.area[i]
+      sum[1] += p.area[i]
+      sums.set(k, sum)
+    }
+  const height = new Map([...sums].map(([k, [sum, area]]) => [k, sum / area]))
+  const around = (k: number) =>
+    [-columns - 1, -columns, 1 - columns, -1, 1, columns - 1, columns, columns + 1].map((d) => k + d)
+  const parent = new Map<number, number>()
+  for (const [k, y] of height) {
+    let low = y,
+      high = y
+    for (const other of around(k)) {
+      const there = height.get(other) ?? y
+      low = Math.min(low, there)
+      high = Math.max(high, there)
+    }
+    if (high - low <= settings.ledge) parent.set(k, k)
+  }
+  const root = (k: number): number => {
+    let at = k
+    while (parent.get(at) !== at) at = parent.get(at) as number
+    parent.set(k, at)
+    return at
+  }
+  for (const k of parent.keys())
+    for (const other of around(k)) if (parent.has(other)) parent.set(root(other), root(k))
+  const members = new Map<number, Flat[]>()
+  for (const k of parent.keys()) {
+    const list = members.get(root(k)) ?? []
+    list.push([height.get(k) as number, 1])
+    members.set(root(k), list)
+  }
+  const middles = new Map([...members].map(([k, list]) => [k, quantiles(list, [0.5])[0]]))
+  const levels = new Map([...parent.keys()].map((k) => [k, middles.get(root(k)) as number]))
+  const fills: Flat[] = []
+  const longest = Math.round(settings.bridge / settings.cell),
+    blanks = Math.round(settings.blankBridge / settings.cell)
+  for (const k of parent.keys()) {
+    const own = levels.get(k) as number
+    for (const step of [1, columns, columns + 1, columns - 1]) {
+      const between: number[] = []
+      let blank = 0
+      for (let at = k + step; at < size && between.length <= longest; at += step) {
+        if (Math.abs((at % columns) - ((at - step) % columns)) > 1) break
+        const y = levels.get(at) ?? height.get(at)
+        if (y !== undefined && parent.has(at) && Math.abs(y - own) <= settings.sameLevel) {
+          parent.set(root(at), root(k))
+          for (const gap of between) fills.push([gap, k])
+          break
+        }
+        if (y === undefined ? through[at] > 1 : y < own - settings.ledge) break
+        if (y === undefined && !covered[at] && ++blank > blanks) break
+        between.push(at)
+      }
+    }
+  }
+  const groups = new Map<number, { ids: number[]; cells: Set<number>; filled: number[] }>()
+  for (const k of parent.keys()) {
+    const group = groups.get(root(k)) ?? { ids: [], cells: new Set<number>(), filled: [] }
+    group.cells.add(k)
+    groups.set(root(k), group)
+  }
+  const added: Flat[] = []
+  for (const i of chosen) {
+    const k = plot.cell(p.at[3 * i], p.at[3 * i + 2])
+    let nearest = parent.has(k) ? k : -1
+    const y = p.at[3 * i + 1]
+    for (const cells of [around(k), around(k).flatMap(around)]) {
+      if (nearest >= 0) break
+      let least = settings.sameLevel
+      for (const other of cells) {
+        const gap = Math.abs((levels.get(other) ?? Infinity) - y)
+        if (gap >= least) continue
+        least = gap
+        nearest = other
+      }
+    }
+    if (nearest < 0) continue
+    groups.get(root(nearest))?.ids.push(i)
+    added.push([k, nearest])
+  }
+  for (const [k, own] of added) groups.get(root(own))?.cells.add(k)
+  for (const [k, own] of fills) {
+    const group = groups.get(root(own))
+    if (!group || group.cells.has(k)) continue
+    group.cells.add(k)
+    group.filled.push(k)
+  }
+  return [...groups.values()]
+}
+
+function findTops(p: Patches, all: number[], rays: Rays, floor: number) {
+  const tops: Top[] = []
+  const part = new Int32Array(p.count).fill(-1)
+  const level = all.filter((i) => p.normal[3 * i + 1] > 0.8)
+  if (!level.length) return { tops, part, plot: null }
+  const plot = new Plot(p, all)
+  const heights = smoothHeights(p, level, plot)
+  const left = new Set(level)
+  const areaOf = (ids: number[]) => ids.reduce((n, i) => n + p.area[i], 0)
+  const near = (y: number) =>
+    [...left].filter((i) => Math.abs((heights.get(i) as number) - y) <= 2 * settings.sameLevel)
+  const middle = (ids: number[]) =>
+    quantiles(
+      ids.map((i): Flat => [heights.get(i) as number, p.area[i]]),
+      [0.5],
+    )[0]
+  for (let round = 0; round < 40 && left.size; round++) {
+    const bins = new Map<number, number>()
+    for (const i of left) {
+      const k = Math.floor((heights.get(i) as number) / 0.01)
+      for (const at of [k - 1, k, k + 1]) bins.set(at, (bins.get(at) ?? 0) + p.area[i])
+    }
+    const [peak, most] = [...bins].reduce((a, b) => (b[1] > a[1] ? b : a))
+    if (most < settings.topArea) break
+    const y = (peak + 0.5) * 0.01
+    const groups = joinLevel(p, near(y), all, y, rays, plot)
+    for (const first of groups.sort((a, b) => areaOf(b.ids) - areaOf(a.ids))) {
+      let group = first
+      const own = first.ids.filter((i) => left.has(i))
+      if (areaOf(own) >= settings.topArea) {
+        const mid = middle(own)
+        if (Math.abs(mid - y) > 0.004) {
+          const mine = new Set(own)
+          const shared = (ids: number[]) => ids.reduce((n, i) => n + (mine.has(i) ? p.area[i] : 0), 0)
+          group = joinLevel(p, near(mid), all, mid, rays, plot).reduce((a, b) =>
+            shared(b.ids) > shared(a.ids) ? b : a,
+          )
+        }
+        const ids = group.ids.filter((i) => left.has(i))
+        const share = (name: number) => areaOf(ids.filter((i) => p.label[i] === name))
+        const area = areaOf(ids),
+          table = share(label.table),
+          seat = share(label.seat)
+        const named = Math.max(table, seat) >= Math.max(0.03, settings.named * area)
+        for (const i of ids) {
+          part[i] = tops.length
+          left.delete(i)
+        }
+        tops.push({
+          kind: named ? (table >= seat ? 1 : 2) : 0,
+          level: middle(ids),
+          area,
+          ids,
+          cells: group.cells,
+          filled: group.filled.map((k) => plot.centre(k)),
+        })
+      }
+      for (const i of own) left.delete(i)
+    }
+  }
+  for (const top of tops) {
+    if (!top.kind) continue
+    const own = top.kind === 1 ? label.table : label.seat
+    const share = areaOf(top.ids.filter((i) => p.label[i] === own)) / top.area
+    if (share > 0.5) continue
+    const above = new Set(
+      tops.filter((other) => other.level > top.level + 0.1).flatMap((other) => [...other.cells]),
+    )
+    const covered = [...top.cells].filter((k) => above.has(k)).length / top.cells.size
+    if (covered > 0.5 || top.level > floor + settings.highestTable) top.kind = 0
+  }
+  return { tops, part, plot }
+}
+
+function mainTop(p: Patches, ids: number[], kind: number): Top | null {
+  const areas = new Map<number, number>()
+  for (const i of ids) {
+    const n = p.part?.[i] ?? -1
+    if (n >= 0 && p.tops?.[n].kind === kind) areas.set(n, (areas.get(n) ?? 0) + p.area[i])
+  }
+  if (!areas.size) return null
+  const [best] = [...areas].reduce((a, b) => (b[1] > a[1] ? b : a))
+  return p.tops?.[best] ?? null
+}
+
+function withFilled(p: Patches, ids: number[], tops: Top[]): [Patches, number[]] {
+  const spots = tops.flatMap((top) => top.filled.map(([x, z]) => [x, top.level, z]))
+  if (!spots.length) return [p, ids]
+  const real = ids.length,
+    count = real + 2 * spots.length
+  const at = new Float32Array(3 * count),
+    normal = new Float32Array(3 * count),
+    area = new Float32Array(count)
+  const corners = p.corners ? new Float32Array(9 * count) : null
+  for (const [n, i] of ids.entries()) {
+    at.set(p.at.subarray(3 * i, 3 * i + 3), 3 * n)
+    normal.set(p.normal.subarray(3 * i, 3 * i + 3), 3 * n)
+    area[n] = p.area[i]
+    if (corners && p.corners) corners.set(p.corners.subarray(9 * i, 9 * i + 9), 9 * n)
+  }
+  const half = settings.cell / 2
+  for (const [n, [x, y, z]] of spots.entries())
+    for (const side of [0, 1]) {
+      const k = real + 2 * n + side
+      at.set([x, y, z], 3 * k)
+      normal.set([0, 1, 0], 3 * k)
+      area[k] = settings.cell ** 2 / 2
+      const far = side ? half : -half
+      corners?.set([x - half, y, z - half, x + half, y, z + half, x + far, y, z - far], 9 * k)
+    }
+  return [{ ...p, count, at, normal, area, corners }, Array.from({ length: count }, (_, n) => n)]
+}
+
 type Clump = {
   kind: number
   ids: number[]
@@ -1299,14 +1656,15 @@ function levelOf(p: Patches, ids: number[]) {
 function clearTables(p: Patches, clumps: Clump[], yaw: number): Clump[] {
   let rest = clumps
   for (const table of clumps.filter((c) => c.kind === 1 && c.area > 0.3)) {
-    const level = levelOf(p, table.ids)
+    const level = mainTop(p, table.ids, 1)?.level ?? levelOf(p, table.ids)
     if (level === null) continue
     const near = rest.filter((c) => c === table || (c.kind === 0 && overlap(c.box, table.box) >= 0.5))
     const all = near.flatMap((c) => c.ids)
-    const lower = all.filter((i) => p.at[3 * i + 1] <= level + 0.04),
-      upper = all.filter((i) => p.at[3 * i + 1] > level + 0.04)
+    const own = new Set(mainTop(p, table.ids, 1)?.ids)
+    const lower = all.filter((i) => own.has(i) || p.at[3 * i + 1] <= level + 0.04),
+      upper = all.filter((i) => !own.has(i) && p.at[3 * i + 1] > level + 0.04)
     rest = rest.filter((c) => !near.includes(c))
-    rest.push(clumpOf(p, 1, lower, yaw), ...clumpsOf(p, upper, yaw, true))
+    rest.push(clumpOf(p, 1, lower, yaw), ...clumpsOf(p, upper, yaw, null, true))
   }
   return rest.sort((a, b) => b.area - a.area)
 }
@@ -1333,10 +1691,46 @@ function clumpOf(p: Patches, kind: number, ids: number[], yaw: number): Clump {
   }
 }
 
-function clumpsOf(p: Patches, ids: number[], yaw: number, unlabelled = false): Clump[] {
+function byTop(p: Patches, ids: number[], plot: Plot | null): number[][] {
+  const numbers = new Set(ids.map((i) => p.part?.[i] ?? -1))
+  const tops = [...numbers].flatMap((n) => {
+    const top = p.tops?.[n]
+    return top && top.kind === 1 && top.area >= settings.ownTop ? [top] : []
+  })
+  if (!plot || tops.length < 2) return [ids]
+  const lists = tops.map((): number[] => [])
+  const spots = tops.map((top) => [...top.cells].map((k) => plot.centre(k)))
+  for (const i of ids) {
+    const own = tops.indexOf(p.tops?.[p.part?.[i] ?? -1] as Top)
+    if (own >= 0) {
+      lists[own].push(i)
+      continue
+    }
+    const x = p.at[3 * i],
+      y = p.at[3 * i + 1],
+      z = p.at[3 * i + 2]
+    let best = 0,
+      least = Infinity
+    for (const [n, top] of tops.entries()) {
+      const inside = top.cells.has(plot.cell(x, z))
+      const above = y > top.level + 0.04
+      const away = inside ? 0 : Math.min(...spots[n].map((spot) => Math.hypot(spot[0] - x, spot[1] - z)))
+      const cost = away + (above ? 1 + y - top.level : 0.01 * (top.level - y))
+      if (cost < least) {
+        best = n
+        least = cost
+      }
+    }
+    lists[best].push(i)
+  }
+  return lists
+}
+
+function clumpsOf(p: Patches, ids: number[], yaw: number, plot: Plot | null, unlabelled = false): Clump[] {
   const { voxel } = settings
   type Cell = {
     key: [number, number, number]
+    top: number
     ids: number[]
     areas: Float64Array
     kind: number
@@ -1346,31 +1740,43 @@ function clumpsOf(p: Patches, ids: number[], yaw: number, unlabelled = false): C
   const cells: Cell[] = []
   const index = new Map<number, number>()
   const keyOf = (x: number, y: number, z: number) => ((x + 4096) * 8192 + y + 4096) * 8192 + z + 4096
+  const topCells = new Map<number, number>()
+  const places = new Map<number, { areas: Float64Array; cells: number[] }>()
   for (const i of ids) {
     const key = [0, 1, 2].map((k) => Math.floor(p.at[3 * i + k] / voxel)) as Cell['key']
-    const at = index.get(keyOf(...key)) ?? cells.length
-    if (at === cells.length) {
-      index.set(keyOf(...key), at)
-      cells.push({ key, ids: [], areas: new Float64Array(4), kind: 0, parent: at })
+    const top = unlabelled ? -1 : (p.part?.[i] ?? -1)
+    const named = top < 0 ? (kinds[p.label[i]] ?? 0) : (p.tops?.[top].kind ?? 0)
+    const kind = unlabelled ? 0 : named
+    const place = places.get(keyOf(...key)) ?? { areas: new Float64Array(4), cells: [] }
+    places.set(keyOf(...key), place)
+    let at = top < 0 ? index.get(keyOf(...key)) : topCells.get(top)
+    if (at === undefined) {
+      at = cells.length
+      if (top < 0) index.set(keyOf(...key), at)
+      else topCells.set(top, at)
+      cells.push({ key, top, ids: [], areas: new Float64Array(4), kind, parent: at })
     }
+    if (!place.cells.includes(at)) place.cells.push(at)
     cells[at].ids.push(i)
-    cells[at].areas[unlabelled ? 0 : (kinds[p.label[i]] ?? 0)] += p.area[i]
+    cells[at].areas[kind] += p.area[i]
+    place.areas[kind] += p.area[i]
   }
-  const around = (cell: Cell) => {
-    const list: number[] = []
+  const around = ([kx, ky, kz]: Cell['key']) => {
+    const list: { areas: Float64Array; cells: number[] }[] = []
     for (let x = -1; x <= 1; x++)
       for (let y = -1; y <= 1; y++)
         for (let z = -1; z <= 1; z++) {
-          const at = index.get(keyOf(cell.key[0] + x, cell.key[1] + y, cell.key[2] + z))
-          if (at !== undefined) list.push(at)
+          const place = places.get(keyOf(kx + x, ky + y, kz + z))
+          if (place) list.push(place)
         }
     return list
   }
   const most = (areas: Float64Array) => areas.indexOf(Math.max(...areas))
-  const neighbours = cells.map(around)
+  const neighbours = cells.map((cell) => (cell.top < 0 ? around(cell.key) : []))
   for (const [n, cell] of cells.entries()) {
+    if (cell.top >= 0) continue
     const areas = new Float64Array(4)
-    for (const other of neighbours[n]) for (let k = 0; k < 4; k++) areas[k] += cells[other].areas[k]
+    for (const place of neighbours[n]) for (let k = 0; k < 4; k++) areas[k] += place.areas[k]
     const own = most(cell.areas)
     cell.kind = areas[own] < 0.3 * areas.reduce((a, b) => a + b, 0) ? most(areas) : own
   }
@@ -1382,8 +1788,20 @@ function clumpsOf(p: Patches, ids: number[], yaw: number, unlabelled = false): C
     return n
   }
   for (const [n, cell] of cells.entries())
-    for (const other of neighbours[n])
-      if (cells[other].kind === cell.kind) cells[root(other)].parent = root(n)
+    for (const place of neighbours[n])
+      for (const other of place.cells)
+        if (cells[other].kind === cell.kind) cells[root(other)].parent = root(n)
+  const topList = [...topCells.values()]
+  for (const n of topList)
+    for (const i of cells[n].ids) {
+      const key = [0, 1, 2].map((k) => Math.floor(p.at[3 * i + k] / voxel)) as Cell['key']
+      for (const place of around(key))
+        for (const other of place.cells) {
+          if (cells[other].kind !== cells[n].kind || root(other) === root(n)) continue
+          if (cells[other].top >= 0 && cells[n].kind === 1) continue
+          cells[root(other)].parent = root(n)
+        }
+    }
   const groups = new Map<number, number[]>()
   for (const [n, cell] of cells.entries()) {
     const list = groups.get(root(n)) ?? []
@@ -1391,12 +1809,48 @@ function clumpsOf(p: Patches, ids: number[], yaw: number, unlabelled = false): C
     groups.set(root(n), list)
   }
   const found = [...groups]
-    .map(([n, own]) => clumpOf(p, cells[n].kind, own, yaw))
+    .flatMap(([n, own]) =>
+      (cells[n].kind === 1 ? byTop(p, own, plot) : [own]).map((list) => clumpOf(p, cells[n].kind, list, yaw)),
+    )
     .sort((a, b) => b.area - a.area)
   if (unlabelled) return found
   const rest = found.splice(settings.mostClumps)
-  const joined = joinClumps(p, clearTables(p, found, yaw).slice(0, settings.mostClumps), yaw)
+  const joined = joinBacks(
+    p,
+    joinClumps(p, clearTables(p, found, yaw).slice(0, settings.mostClumps), yaw),
+    yaw,
+  )
   return [...joined, ...rest]
+}
+
+function joinBacks(p: Patches, clumps: Clump[], yaw: number) {
+  for (const [n, seat] of clumps.entries()) {
+    if (seat.kind !== 2) continue
+    const level = mainTop(p, seat.ids, 2)?.level
+    if (level === undefined) continue
+    const [x0, z0, x1, z1] = seat.box
+    const back = clumps.findIndex((c) => {
+      if (c.kind !== 0 || c.bottom < level - 0.15 || c.bottom > level + 0.2) return false
+      if (c.top < level + 0.2 || c.top > level + 0.8) return false
+      const [a0, b0, a1, b1] = c.box
+      const wide = a1 - a0,
+        deep = b1 - b0
+      const slack = 0.08
+      if (a0 < x0 - slack || a1 > x1 + slack || b0 < z0 - slack || b1 > z1 + slack) return false
+      const thin = Math.min(wide, deep) < 0.2
+      const along = wide > deep ? wide > 0.7 * (x1 - x0) : deep > 0.7 * (z1 - z0)
+      const rim =
+        wide > deep
+          ? Math.min(Math.abs(b0 - z0), Math.abs(b1 - z1)) < slack
+          : Math.min(Math.abs(a0 - x0), Math.abs(a1 - x1)) < slack
+      return thin && along && rim
+    })
+    if (back < 0) continue
+    clumps[n] = clumpOf(p, 2, seat.ids.concat(clumps[back].ids), yaw)
+    clumps.splice(back, 1)
+    return joinBacks(p, clumps, yaw)
+  }
+  return clumps
 }
 
 function joinClumps(p: Patches, clumps: Clump[], yaw: number) {
@@ -1406,12 +1860,21 @@ function joinClumps(p: Patches, clumps: Clump[], yaw: number) {
       for (let large = 0; large < small && !changed; large++) {
         const a = clumps[large],
           b = clumps[small]
+        if (a.kind === 1 && b.kind === 1) {
+          const one = mainTop(p, a.ids, 1),
+            two = mainTop(p, b.ids, 1)
+          const large = one && two && Math.min(one.area, two.area) >= settings.ownTop
+          if (large && Math.abs(one.level - two.level) > settings.sameLevel) continue
+        }
         const inside = overlap(b.box, a.box)
         const within = b.top <= a.top + 0.03 && b.bottom >= a.bottom - 0.4
+        const lid =
+          inside >= 0.7 && overlap(a.box, b.box) >= 0.7 && b.bottom > a.top - 0.1 && b.top < a.top + 0.08
         const joins =
-          a.kind === b.kind && a.kind !== 0
+          lid ||
+          (a.kind === b.kind && a.kind !== 0
             ? Math.max(inside, overlap(a.box, b.box)) >= 0.5
-            : inside >= 0.7 && within && (a.kind === 0 || b.kind === 0 || b.area < 0.25 * a.area)
+            : inside >= 0.7 && within && (a.kind === 0 || b.kind === 0 || b.area < 0.25 * a.area))
         if (!joins) continue
         const kind = a.kind || (b.area > 0.3 * a.area ? b.kind : 0)
         clumps.splice(small, 1)
@@ -1429,7 +1892,7 @@ function overlap(a: Clump['box'], b: Clump['box']) {
 }
 
 function topOf(p: Patches, { ids, top, box, kind }: Clump) {
-  const table = kind === 1 ? levelOf(p, ids) : null
+  const table = kind === 1 ? (mainTop(p, ids, 1)?.level ?? levelOf(p, ids)) : null
   if (table !== null) return { top: table, topSeen: true }
   const up = ids.filter((i) => p.normal[3 * i + 1] > 0.8)
   const bins = new Map<number, number>()
@@ -1459,11 +1922,18 @@ function topOf(p: Patches, { ids, top, box, kind }: Clump) {
   return { top: level, topSeen: true }
 }
 
-function boardOf(p: Patches, ids: number[], top: number) {
-  const level = ids.filter((i) => p.at[3 * i + 1] > top - 0.08)
-  const named = level.filter((i) => p.label[i] === label.table)
-  const area = (list: number[]) => list.reduce((n, i) => n + p.area[i], 0)
-  return area(named) > area(level) / 2 ? named : level
+function footprintOf(p: Patches, { ids, kind }: Clump, top: number): [Patches, number[]] {
+  const main = kind === 1 ? mainTop(p, ids, 1) : null
+  if (main) {
+    const edges = ids.filter((i) => {
+      const y = p.at[3 * i + 1] - main.level
+      return y > -0.08 && y < 0 && Math.abs(p.normal[3 * i + 1]) < 0.35
+    })
+    return withFilled(p, main.ids.concat(edges), [main])
+  }
+  if (kind === 1) return [p, ids.filter((i) => p.at[3 * i + 1] > top - 0.08)]
+  const own = new Set(ids.map((i) => p.part?.[i] ?? -1))
+  return withFilled(p, ids, p.tops?.filter((_, n) => own.has(n)) ?? [])
 }
 
 type Ground = {
@@ -1571,14 +2041,17 @@ function meetWalls(rect: Rect, walls: Wall[]) {
       const at = middle[0] * axis[0] + middle[1] * axis[1] - across(wall, ...middle) * Math.sign(turn)
       const gap = Math.abs(side.at - at)
       if (gap > settings.besideWall + 0.01) continue
-      side.sigma = Math.max(side.sigma, gap / 2)
+      side.sigma = Math.hypot(side.sigma, gap / 2)
       side.at = at
       rect.walled.push([rect.across.low, rect.along.high, rect.across.high, rect.along.low].indexOf(side))
     }
 }
 
-function findThings(p: Patches, ids: number[], walls: Wall[], ground: Ground, yaw: number) {
-  const clumps = clumpsOf(p, ids, yaw)
+function findThings(p: Patches, ids: number[], walls: Wall[], ground: Ground, yaw: number, rays: Rays) {
+  const { tops, part, plot } = findTops(p, ids, rays, ground.base)
+  p.tops = tops
+  p.part = part
+  const clumps = clumpsOf(p, ids, yaw, plot)
   const names = ['object', 'table', 'seat', 'door'] as const
   const yaws = [yaw, ...walls.map((wall) => Math.atan2(wall.normal[1], wall.normal[0]))]
   const pairs: [Thing, Clump][] = []
@@ -1590,8 +2063,7 @@ function findThings(p: Patches, ids: number[], walls: Wall[], ground: Ground, ya
       continue
     }
     const top = topOf(p, clump)
-    const board = clump.kind === 1 ? boardOf(p, clump.ids, top.top) : []
-    const rect = fitRect(p, board.length ? board : clump.ids, yaws)
+    const rect = fitRect(...footprintOf(p, clump, top.top), yaws)
     meetWalls(rect, walls)
     const long = rect.along.high.at - rect.along.low.at
     if (clump.area < settings.objectArea / 2 || long < settings.objectSide) {
@@ -1644,6 +2116,7 @@ function findThings(p: Patches, ids: number[], walls: Wall[], ground: Ground, ya
     if (stands && !thing.on) furniture.push(thing)
     else items.push(thing)
   }
+  markNeighbours(furniture)
   return { furniture, items, small, fragments }
 }
 
@@ -1692,6 +2165,106 @@ const centreOf = (g: Grid, k: number): Flat => [
   g.x + ((k % g.columns) + 0.5) * settings.cell,
   g.z + (Math.floor(k / g.columns) + 0.5) * settings.cell,
 ]
+
+function sidesSeen(p: Patches, thing: Thing, rays: Rays, g: Grid): Rect['sides'] {
+  const { u, v, along, across: depth } = thing.rect
+  const { cell } = settings
+  const flatTop = thing.kind === 'table' && thing.topSeen
+  return (
+    [
+      [v, depth.low.at, -1, u, along, depth],
+      [u, along.high.at, 1, v, depth, along],
+      [v, depth.high.at, 1, u, along, depth],
+      [u, along.low.at, -1, v, depth, along],
+    ] as const
+  ).map(([out, edge, sign, side, span, thick], index): Side => {
+    if (thing.rect.walled.includes(index)) return 'inferred'
+    const slots = Math.max(1, Math.round((span.high.at - span.low.at) / cell))
+    const good = new Set<number>()
+    const slotOf = (x: number, z: number) => {
+      const slot = Math.floor((x * side[0] + z * side[1] - span.low.at) / cell)
+      return slot >= 0 && slot < slots ? slot : -1
+    }
+    const past = (x: number, z: number) => (x * out[0] + z * out[1] - edge) * sign
+    let rim: [number, number][] = []
+    for (const i of thing.ids) {
+      const x = p.at[3 * i],
+        y = p.at[3 * i + 1],
+        z = p.at[3 * i + 2]
+      const d = past(x, z)
+      if (d > -0.15 && p.normal[3 * i + 1] > 0.8) rim.push([y, p.area[i]])
+      const faces = (p.normal[3 * i] * out[0] + p.normal[3 * i + 2] * out[1]) * sign
+      if (faces < 0.7 || Math.abs(d) > 0.05 || (flatTop && y > thing.top + 0.02)) continue
+      const slot = slotOf(x, z)
+      if (slot >= 0) good.add(slot)
+    }
+    if (thick.high.at - thick.low.at >= settings.thin) {
+      const free = new Uint16Array(slots)
+      const pass = (x: number, z: number) => {
+        const d = past(x, z)
+        const slot = d > 0.02 && d < 0.12 ? slotOf(x, z) : -1
+        if (slot >= 0) free[slot]++
+      }
+      if (rim.reduce((sum, [, area]) => sum + area, 0) < 0.02) rim = []
+      const level = flatTop ? thing.top : rim.length && thing.topSeen ? quantiles(rim, [0.5])[0] : null
+      if (level !== null) crossingLevel(rays, level, pass)
+      else
+        for (let i = 0; i < 3 * rays.count; i += 3) {
+          const from = past(rays.eye[i], rays.eye[i + 2]) - 0.07,
+            to = past(rays.end[i], rays.end[i + 2]) - 0.07
+          if (from * to >= 0) continue
+          const s = from / (from - to)
+          const [x, y, z] = [0, 1, 2].map((k) => rays.eye[i + k] + s * (rays.end[i + k] - rays.eye[i + k]))
+          if (y > (thing.bottom + thing.top) / 2 && y < thing.top) pass(x, z)
+        }
+      for (const [slot, count] of free.entries()) if (count > 1) good.add(slot)
+      if (!rays.count)
+        for (let slot = 0; slot < slots; slot++) {
+          const s = span.low.at + (slot + 0.5) * cell,
+            d = edge + sign * 0.075
+          const k = cellAt(g, out[0] * d + side[0] * s, out[1] * d + side[1] * s)
+          if (k >= 0 && g.state[k] === cellState.floor) good.add(slot)
+        }
+    }
+    return good.size >= settings.shownSide * slots ? 'observed' : 'inferred'
+  }) as Rect['sides']
+}
+
+function markNeighbours(things: Thing[]) {
+  const tables = things.filter((thing) => thing.kind === 'table')
+  for (const thing of tables)
+    for (const other of tables) {
+      if (thing === other || Math.abs(thing.top - other.top) > settings.closeTops) continue
+      const { u, v, along, across: depth } = thing.rect
+      const inside = ([x, z]: Flat) => {
+        const { rect } = other
+        const a = x * rect.u[0] + z * rect.u[1],
+          b = x * rect.v[0] + z * rect.v[1]
+        return (
+          a > rect.along.low.at - 0.05 &&
+          a < rect.along.high.at + 0.05 &&
+          b > rect.across.low.at - 0.05 &&
+          b < rect.across.high.at + 0.05
+        )
+      }
+      const sides = [
+        { out: v, edge: depth.low, sign: -1, side: u, span: along },
+        { out: u, edge: along.high, sign: 1, side: v, span: depth },
+        { out: v, edge: depth.high, sign: 1, side: u, span: along },
+        { out: u, edge: along.low, sign: -1, side: v, span: depth },
+      ]
+      for (const [index, { out, edge, sign, side, span }] of sides.entries()) {
+        const near = [0.2, 0.5, 0.8].filter((part) => {
+          const s = span.low.at + part * (span.high.at - span.low.at),
+            d = edge.at + sign * 0.08
+          return inside([out[0] * d + side[0] * s, out[1] * d + side[1] * s])
+        })
+        if (near.length < 2) continue
+        edge.sigma = Math.max(edge.sigma, 0.08)
+        thing.touching = [...(thing.touching ?? []), index]
+      }
+    }
+}
 
 function reachWall(thing: Thing, n: number, walls: Wall[], g: Grid) {
   const { rect } = thing
@@ -1949,7 +2522,7 @@ export type PlanReference = { kind: 'plan'; recordingId: string; camera: PlanCam
 const meanings = {
   observed: 'A camera saw this surface and the depth agrees with it.',
   inferred:
-    'Kumo worked this out from what was seen on both sides or up to a corner. No camera saw it, or an edge that may go further.',
+    'Kumo worked this out from what was seen on both sides or up to a corner. No camera saw it, or an edge that may go further. A wall without a label that could be the front of a cupboard is also inferred.',
   unseen: 'No camera saw the floor or anything on it here. Its shape is unknown.',
 }
 
@@ -1962,6 +2535,7 @@ function measured(
   [from, to]: [XYZ, XYZ],
   source: PlanSource,
   seen: number | null = null,
+  spare: Flat = [0, 0],
 ): PlanMeasurement {
   const metres = Math.abs(b.at - a.at)
   const plusMinus = settings.coverageFactor * Math.hypot(settings.scaleSigma * metres, a.sigma, b.sigma)
@@ -1970,8 +2544,8 @@ function measured(
     of: id,
     what,
     metres: round(metres),
-    low: round(Math.max(0, (seen ?? metres) - plusMinus)),
-    high: atLeast ? null : round(metres + plusMinus),
+    low: round(Math.max(0, (seen ?? metres) - plusMinus - spare[0])),
+    high: atLeast ? null : round(metres + plusMinus + spare[1]),
     atLeast,
     ...(seen === null ? {} : { atMost: true }),
     how,
@@ -2039,20 +2613,54 @@ function yawOf(p: Patches, walls: Wall[], seen: number[]) {
   return Math.atan2(s, c) / 4
 }
 
-function openingsOf(p: Patches, wall: Wall) {
+function openingsOf(p: Patches, wall: Wall, seen: number[]) {
+  const along = (i: number) => p.at[3 * i] * wall.along[0] + p.at[3 * i + 2] * wall.along[1]
   return (['window', 'door'] as const).flatMap((kind) => {
     const ids = wall.ids.concat(wall.leaves).filter((i) => p.label[i] === label[kind])
     if (ids.reduce((n, i) => n + p.area[i], 0) < 0.1) return []
+    const beside = seen.filter(
+      (i) =>
+        p.label[i] !== label[kind] &&
+        Math.abs(across(wall, p.at[3 * i], p.at[3 * i + 2])) < settings.sameWall &&
+        p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1] > 0.7,
+    )
     return runsOf(profileOf(p, ids, wall.along), 0.2, 0.15)
       .filter(([a, b]) => b - a >= 0.25)
       .map(([from, to]) => {
-        const own = ids.filter((i) => {
-          const t = p.at[3 * i] * wall.along[0] + p.at[3 * i + 2] * wall.along[1]
-          return t > from - 0.05 && t < to + 0.05
-        })
-        return { kind, ids: own, span: extentOf(p, own, wall.along) }
+        const own = ids.filter((i) => along(i) > from - 0.05 && along(i) < to + 0.05)
+        const span = extentOf(p, own, wall.along)
+        const [bottom, top] = quantiles(
+          own.map((i): Flat => [p.at[3 * i + 1], p.area[i]]),
+          [0.15, 0.85],
+        )
+        const shown = (at: number, sign: 1 | -1) => {
+          const end = sign > 0 ? wall.high : wall.low
+          if (end.is === 'corner' && Math.abs(end.at - at) < 0.08) return true
+          const area = beside.reduce((n, i) => {
+            const past = (along(i) - at) * sign,
+              y = p.at[3 * i + 1]
+            return past > 0 && past < 0.12 && y > bottom && y < top ? n + p.area[i] : n
+          }, 0)
+          return area > 0.3 * 0.12 * (top - bottom)
+        }
+        return { kind, ids: own, span, cut: !shown(span.low.at, -1) || !shown(span.high.at, 1) }
       })
   })
+}
+
+function gapsOf(wall: Wall, crossings: Flat[], bottom: number) {
+  return wall.parts
+    .filter((part) => part.status === 'opening')
+    .map(({ from, to }) => {
+      const inside = crossings.filter(([t, y]) => t > from && t < to && y > bottom + 0.1 && y < bottom + 2.1)
+      const [first, last] = quantiles(
+        inside.map(([t]): Flat => [t, 1]),
+        [0.01, 0.99],
+      )
+      const hidden = first - from > 0.12 || to - last > 0.12
+      const { sigma } = wall.low
+      return { from, to, sigma, clear: hidden ? last - first : undefined }
+    })
 }
 
 async function readRoom(scan: Scan) {
@@ -2210,7 +2818,7 @@ async function readRoom(scan: Scan) {
       ![label.floor, label.ceiling].includes(p.label[i]) &&
       !beside(i),
   )
-  const { furniture, items, small, fragments } = findThings(p, loose, walls, ground, yaw)
+  const { furniture, items, small, fragments } = findThings(p, loose, walls, ground, yaw, rays)
   if (fragments)
     issues.push({
       code: 'wall_fragments_left_out',
@@ -2229,15 +2837,16 @@ async function readRoom(scan: Scan) {
   }
   for (const wall of walls) {
     wall.id = name('wall')
-    const gaps = wall.parts.filter((part) => part.status === 'opening')
+    const gaps = gapsOf(wall, passes(rays, wall), base)
     const walked = hullsOf(walls).some((hull) => hull.walls.includes(wall) && wentPast(hull, eyes))
     wall.openings = [
-      ...openingsOf(p, wall),
-      ...gaps.map(({ from, to }) => ({
+      ...openingsOf(p, wall, seen),
+      ...gaps.map(({ from, to, sigma, clear }) => ({
         kind: 'opening' as const,
         walked,
         ids: wall.ids,
-        span: { low: { at: from, sigma: wall.low.sigma }, high: { at: to, sigma: wall.low.sigma } },
+        clear,
+        span: { low: { at: from, sigma }, high: { at: to, sigma } },
       })),
     ].map((opening) => ({ id: name(opening.kind), ...opening }))
   }
@@ -2262,7 +2871,22 @@ async function readRoom(scan: Scan) {
     })
   }
   const floors = ground.levels.map((y, n) => ({ id: `floor-${n + 1}`, y }))
-  return { p, floor, floors, ground, base, ceiling, walls, yaw, onFloor, furniture, items, outside, issues }
+  return {
+    p,
+    rays,
+    floor,
+    floors,
+    ground,
+    base,
+    ceiling,
+    walls,
+    yaw,
+    onFloor,
+    furniture,
+    items,
+    outside,
+    issues,
+  }
 }
 
 export type RoomThing = {
@@ -2304,8 +2928,22 @@ export async function roomThings(scan: Scan): Promise<RoomThing[]> {
 }
 
 export async function observePlan(opened: OpenedScan, scan: Scan) {
-  const { p, floor, floors, ground, base, ceiling, walls, yaw, onFloor, furniture, items, outside, issues } =
-    await readRoom(scan)
+  const {
+    p,
+    rays,
+    floor,
+    floors,
+    ground,
+    base,
+    ceiling,
+    walls,
+    yaw,
+    onFloor,
+    furniture,
+    items,
+    outside,
+    issues,
+  } = await readRoom(scan)
   const grid = gridOver([
     ...onFloor.map((i): Flat => [p.at[3 * i], p.at[3 * i + 2]]),
     ...[...furniture, ...items].flatMap((t) => rectCorners(t.rect)),
@@ -2352,46 +2990,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     }
   }
   for (const [n, thing] of furniture.entries()) {
-    const { u, v, along, across: depth } = thing.rect
-    const mid = (s: Span) => (s.low.at + s.high.at) / 2
-    thing.rect.sides = (
-      [
-        [v, depth.low.at, -1, u, along],
-        [u, along.high.at, 1, v, depth],
-        [v, depth.high.at, 1, u, along],
-        [u, along.low.at, -1, v, depth],
-      ] as const
-    ).map(([out, edge, sign, side, span], index): Side => {
-      if (thing.rect.walled.includes(index)) return 'inferred'
-      const slots = Math.max(1, Math.round((span.high.at - span.low.at) / settings.cell))
-      const good = new Set<number>()
-      for (const i of thing.ids) {
-        const d = p.at[3 * i] * out[0] + p.at[3 * i + 2] * out[1]
-        const faces = (p.normal[3 * i] * out[0] + p.normal[3 * i + 2] * out[1]) * sign
-        if (faces < 0.7 || Math.abs(d - edge) > 0.05) continue
-        const t = p.at[3 * i] * side[0] + p.at[3 * i + 2] * side[1]
-        good.add(Math.floor((t - span.low.at) / settings.cell))
-      }
-      const thick = index % 2 ? along : depth
-      const thin = thick.high.at - thick.low.at < settings.thin
-      for (let slot = 0; slot < slots && !thin; slot++) {
-        const t = mid(span) + ((slot + 0.5) / slots - 0.5) * (span.high.at - span.low.at)
-        for (const beyond of [0.05, 0.1]) {
-          const d = edge + sign * beyond
-          const x = out[0] * d + side[0] * t,
-            z = out[1] * d + side[1] * t
-          const k = cellAt(grid, x, z)
-          const other = k >= 0 && grid.owner[k] >= 0 && grid.owner[k] !== n && grid.low[k] < thing.top + 0.03
-          if (
-            (k >= 0 && grid.state[k] === cellState.floor) ||
-            other ||
-            walls.some((w) => Math.abs(across(w, x, z)) < 0.04)
-          )
-            good.add(slot)
-        }
-      }
-      return good.size >= 0.4 * slots ? 'observed' : 'inferred'
-    }) as Rect['sides']
+    thing.rect.sides = sidesSeen(p, thing, rays, grid)
     reachWall(thing, n, walls, grid)
   }
   for (const i of outside.keys()) {
@@ -2431,12 +3030,12 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
         'length',
         [wall.low, wall.high],
         atLeast,
-        `Straight line fitted to ${method}, between ${stop(wall.low)} and ${stop(wall.high)}.`,
+        `Straight line fitted to ${method}, between ${stop(wall.low)} and ${stop(wall.high)}.${maybeFront(wall) ? ' It carries no wall label and could be the front of a cupboard.' : ''}`,
         [lift(from), lift(to)],
         source,
       ),
     )
-    for (const { id: name, kind, ids, span, walked } of wall.openings) {
+    for (const { id: name, kind, ids, span, walked, cut, clear } of wall.openings) {
       const gap = kind === 'opening'
       const [bottom, top] = gap
         ? [base, null]
@@ -2460,14 +3059,15 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           name,
           'width',
           [span.low, span.high],
-          false,
+          cut === true,
           gap
             ? walked
               ? `Gap in ${id} that the camera went past.`
               : `Gap in ${id} that the camera saw through. It may be a doorway, glass or a mirror.`
-            : `Extent of the part of ${id} the phone labelled as a ${kind}.`,
+            : `Extent of the part of ${id} the phone labelled as a ${kind}.${cut ? ' The wall beside it was not seen, so it may be wider.' : ''}`,
           [lift(ends[0], bottom), lift(ends[1], bottom)],
           sourceOf(p, scan, ids),
+          clear ?? null,
         ),
       )
     }
@@ -2482,7 +3082,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       to: end(wall.high, to),
       facing: flat(wall.normal),
       parts: wall.parts.map((part) => ({
-        status: part.status,
+        status: part.status === 'observed' && maybeFront(wall) ? ('inferred' as const) : part.status,
         from: flat(pointOn(wall, part.from)),
         to: flat(pointOn(wall, part.to)),
         metres: round(part.to - part.from),
@@ -2512,8 +3112,30 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       .filter((ring) => ringArea(ring) > 0.02)
       .map((ring) => ring.map(flat))
   }
+  const floorNear = (corners: Flat[], level: number): [number, number, number] | null => {
+    const hull = [0, 1].map((k) => [
+      Math.min(...corners.map((c) => c[k])) - 0.4,
+      Math.max(...corners.map((c) => c[k])) + 0.4,
+    ])
+    const heights: Flat[] = []
+    let area = 0
+    for (const i of onFloor) {
+      const x = p.at[3 * i],
+        z = p.at[3 * i + 2],
+        y = p.at[3 * i + 1]
+      if (x < hull[0][0] || x > hull[0][1] || z < hull[1][0] || z > hull[1][1]) continue
+      if (Math.abs(y - level) > settings.floorStep) continue
+      heights.push([y, p.area[i]])
+      area += p.area[i]
+    }
+    if (area < 0.1) return null
+    const [low, middle, high] = quantiles(heights, [0.08, 0.5, 0.92])
+    return high - low > 0.04 || Math.abs(middle - level) > 0.03 ? [low, middle, high] : null
+  }
   const describeThing = (thing: Thing, measure: boolean) => {
-    const own = floors[thing.level]?.y ?? floor
+    const level = floors[thing.level]?.y ?? floor
+    const bumpy = level === null ? null : floorNear(rectCorners(thing.rect), level)
+    const own = bumpy ? bumpy[1] : level
     const { id } = thing
     const source = sourceOf(p, scan, thing.ids)
     const { rect } = thing
@@ -2541,6 +3163,9 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
               ? 'One side was not seen, so it may go further.'
               : '',
           walled(a, b) ? 'One side was taken to meet the wall.' : '',
+          thing.touching?.some((n) => n === a || n === b)
+            ? 'Another table of nearly the same height touches it, so where one ends is uncertain.'
+            : '',
         ]
           .filter(Boolean)
           .join(' ') || 'Both sides were seen.'
@@ -2566,6 +3191,8 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           reach(0, 2, rect.across),
         ),
       )
+      const partSeen =
+        thing.kind === 'seat' && rect.sides.some((side, n) => side === 'inferred' && !rect.walled.includes(n))
       const middle: Flat = [(corners[0][0] + corners[2][0]) / 2, (corners[0][1] + corners[2][1]) / 2]
       if (own !== null)
         measurements.push(
@@ -2576,12 +3203,18 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
               { at: own, sigma: settings.edgeSigma },
               { at: thing.top, sigma: thing.topSeen ? settings.edgeSigma : 0.02 },
             ],
-            !thing.topSeen,
-            thing.topSeen
+            !thing.topSeen || partSeen,
+            (thing.topSeen
               ? 'From the floor to its highest level surface.'
-              : 'From the floor to the highest part seen. Its top was not seen from above.',
+              : 'From the floor to the highest part seen. Its top was not seen from above.') +
+              (partSeen ? ' Part of it was not seen and may be higher.' : '') +
+              (bumpy
+                ? ` The floor beside it varies by ${(bumpy[2] - bumpy[0]).toFixed(2)} m, which the range includes.`
+                : ''),
             [lift(middle, own), lift(middle, thing.top)],
             source,
+            null,
+            bumpy ? [bumpy[2] - own, own - bumpy[0]] : [0, 0],
           ),
         )
     }
@@ -2624,11 +3257,18 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       [u, extentOf(p, onFloor, u, settings.floorShare)],
       [v, extentOf(p, onFloor, v, settings.floorShare)],
     ]
+    const centre: Flat = [0, 0]
+    for (const [axis, { low, high }] of spans)
+      for (const k of [0, 1]) centre[k] += (axis[k] * (low.at + high.at)) / 2
+    const lineOf = (wall: Wall, axis: Flat) =>
+      centre[0] * axis[0] +
+      centre[1] * axis[1] -
+      across(wall, ...centre) * (wall.normal[0] * axis[0] + wall.normal[1] * axis[1])
     const stop = (axis: Flat, at: number, direction: number) =>
       walls.findIndex(
         (wall) =>
           (wall.normal[0] * axis[0] + wall.normal[1] * axis[1]) * direction < -0.95 &&
-          Math.abs(wall.offset * (wall.normal[0] * axis[0] + wall.normal[1] * axis[1]) - at) < 0.2,
+          Math.abs(lineOf(wall, axis) - at) < 0.2,
       )
     const long = spans[0][1].high.at - spans[0][1].low.at >= spans[1][1].high.at - spans[1][1].low.at ? 0 : 1
     for (const [n, [axis, span]] of spans.entries()) {
@@ -2637,6 +3277,13 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       const at = (t: number): XYZ =>
         lift([axis[0] * t + other[0][0] * middle, axis[1] * t + other[0][1] * middle], floor)
       const stops = [stop(axis, span.low.at, -1), stop(axis, span.high.at, 1)]
+      for (const [side, edge] of [span.low, span.high].entries()) {
+        if (stops[side] < 0) continue
+        const line = lineOf(walls[stops[side]], axis)
+        const short = side ? line - edge.at : edge.at - line
+        if (short < 0) edge.at = line
+        else if (short > 0.06) stops[side] = -1
+      }
       const what = n === long ? 'length' : 'width'
       floorEnds = floorEnds.concat(
         stops.map((wall, side) => ({
@@ -2669,7 +3316,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
       code: 'open_walls',
       message: `The scan stops at ${openEnds} wall end${openEnds === 1 ? '' : 's'}. Those lengths are at least what is shown, and nothing is drawn past them.`,
     })
-  if (p.from === 'mesh' && walls.some((w) => !w.labelled))
+  if (walls.some((w) => !w.labelled))
     issues.push({
       code: 'walls_by_shape',
       message:
