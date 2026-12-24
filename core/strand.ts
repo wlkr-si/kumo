@@ -586,7 +586,7 @@ export function runAlong(
     const [mx, my] = [(x + tx) / 2, (y + ty) / 2]
     const { rgb: middle } = section(image, mx, my, angle, 0, 1)
     const same = unlike(middle, colour) < Math.min(0.6, clear)
-    const open = sides !== null && sides.some((s) => apart(s, middle) < 14)
+    const open = sides?.some((s) => apart(s, middle) < 14) ?? false
     if (open && !same && !weak) return done('ended')
     if (!same && !open) {
       const empty = emptyBetween(image, x, y, tx, ty, now)
