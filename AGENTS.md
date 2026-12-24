@@ -33,6 +33,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
 | Proposed equipment and paths | `core/proposal.ts`, `cli/proposal.ts`, [proposals guide](docs/proposals.md) |
 | Route length and obstructions | `core/route.ts`, `core/obstruct.ts`, `cli/route.ts`, [routes guide](docs/routes.md) |
+| Single objects | `core/object.ts`, `cli/object.ts`, `web/objects.ts`, [objects guide](docs/objects.md) |
 | Proposals on pictures | `core/overlay.ts`, `core/drawoverlay.ts`, `core/overlaylabels.ts`, `cli/overlay.ts`, [overlays guide](docs/overlays.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.

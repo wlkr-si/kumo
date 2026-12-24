@@ -42,6 +42,7 @@ import { picture } from './picture.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
+import { object } from './object.ts'
 import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { route } from './route.ts'
 import { sheet } from './sheet.ts'
@@ -108,6 +109,9 @@ const usage = [
   '  ./kumo route ROOM PROPOSAL ALT[@REVISION] PATH [--compare ALT[@REVISION][/PATH]]  Length, what to buy',
   '          and what is in the way  [--slack METRES|PERCENT%] [--sold 1,2,3,5] [--radius METRES] [--clearance METRES]',
   '          Stretches are clear, touching, blocked or unknown. See docs/routes.md.',
+  '  ./kumo object list|show|export|layout ROOM  Pick one object, export it and read back where it was moved.',
+  '          Pick by ID, --box, --pixel or --ref. export takes --at room|base, --close and --whole-room.',
+  '          layout ROOM ID MOVED.glb PROPOSAL ALTERNATIVE saves the move as a proposal. See docs/objects.md.',
   '  ./kumo overlay SCAN PROPOSAL ALTERNATIVE NEW_FOLDER [--revision N] [--only plan|view|photograph]...',
   '          Mark one revision on the plan, a 3D view and an original photograph. --frame N picks the',
   '          photograph and --view JSON_OR_FILE the 3D view. See docs/overlays.md.',
@@ -786,6 +790,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   plan,
   places,
   proposal,
+  object,
   rooms,
   route,
   sheet,

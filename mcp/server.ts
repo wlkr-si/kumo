@@ -4,6 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { keepPicture } from '../cli/keep.ts'
 import { renderMoment } from '../cli/moment.ts'
+import { briefObjects } from '../cli/object.ts'
 import { renderOverlay } from '../cli/overlay.ts'
 import { renderPicture } from '../cli/picture.ts'
 import { renderBrief } from '../cli/plan.ts'
@@ -32,6 +33,7 @@ const instructions = [
   'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
+  '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
@@ -358,6 +360,34 @@ function createServer() {
           skipped: skipped.length,
           note,
         })
+      }),
+  )
+  server.registerTool(
+    'read_objects',
+    {
+      description:
+        'List the separate things in a room, such as table-1 and table-2, or describe one by object ID, a box in metres or a photograph pixel. Say sizes as say words them. seen is only what the scan holds, so a hidden side may reach further. unsure says what may or may not belong to it. frames are photographs to check it in with look_closer.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        object: z.string().optional().describe('Object ID from this tool or from draw_plan.'),
+        box: z.array(z.number()).length(6).optional().describe('[x0, y0, z0, x1, y1, z1] in metres, Y up.'),
+        pixel: z
+          .strictObject({ frame: z.int(), x: z.int(), y: z.int() })
+          .optional()
+          .describe('Upright original pixels, as in look_closer.'),
+      }),
+    },
+    ({ room, object, box, pixel }) =>
+      attempt(async () => {
+        const picks = [
+          ...(object === undefined ? [] : [{ id: object }]),
+          ...(box === undefined ? [] : [{ box }]),
+          ...(pixel === undefined ? [] : [{ pixel }]),
+        ]
+        if (picks.length > 1)
+          throw new Refusal('invalid_argument', 'Pick with one of object, box or pixel.', 'request')
+        return reply(await briefObjects(await scanOf(room), picks[0]))
       }),
   )
   server.registerTool(
