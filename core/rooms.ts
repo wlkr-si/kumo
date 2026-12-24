@@ -173,12 +173,23 @@ export function withVideos(scans: Entry[], videos: Entry[]): Entry[] {
   ]
 }
 
-export function unscaledRoom({ id, name, seconds }: Room) {
+export function unscaledRoom({ id, name, seconds }: Room, entries: Entry[] = []) {
+  const alike = entries.filter(({ room }) => {
+    const [a, b] = [fold(room.name), fold(name)]
+    return room.source !== 'video' && room.status !== 'missing' && (a.includes(b) || b.includes(a))
+  })
+  const similar = alike.length
+    ? ` A scan with a similar name: ${alike.map(({ room }) => `"${room.name}" (${room.id})`).join(', ')}. Use it only if that is the room meant.`
+    : ''
   return new Refusal(
     'missing_metric_reference',
-    `"${name}" is an ordinary video. It has no scale, depth or camera positions, so a plan, a 3D view, a size or a proposal would be made up. Show its pictures with look_closer, giving time in seconds below ${seconds}, and say what is missing. To get a plan, scan the same place with Kumo on iPhone.`,
+    `"${name}" is an ordinary video. It has no scale, depth or camera positions, so a plan, a 3D view, a size or a proposal would be made up. Show its pictures with look_closer or ./kumo frame, giving time in seconds below ${seconds}, and say what is missing. To get a plan, scan the same place with Kumo on iPhone.${similar}`,
     'unavailable',
-    { room: { id, name, seconds }, missing: ['scale', 'depth', 'camera positions'] },
+    {
+      room: { id, name, seconds },
+      missing: ['scale', 'depth', 'camera positions'],
+      ...(alike.length ? { similar: alike.map((e) => reference(e.room)) } : {}),
+    },
   )
 }
 

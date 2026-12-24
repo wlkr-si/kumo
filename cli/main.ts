@@ -37,11 +37,12 @@ import { quality } from '../core/quality.ts'
 import { decodeFrame, decodeImage } from './decode.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
+import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
-import { resolveInput, rooms } from './rooms.ts'
+import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { route } from './route.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
@@ -107,6 +108,9 @@ const usage = [
   '  ./kumo route ROOM PROPOSAL ALT[@REVISION] PATH [--compare ALT[@REVISION][/PATH]]  Length, what to buy',
   '          and what is in the way  [--slack METRES|PERCENT%] [--sold 1,2,3,5] [--radius METRES] [--clearance METRES]',
   '          Stretches are clear, touching, blocked or unknown. See docs/routes.md.',
+  '  ./kumo overlay SCAN PROPOSAL ALTERNATIVE NEW_FOLDER [--revision N] [--only plan|view|photograph]...',
+  '          Mark one revision on the plan, a 3D view and an original photograph. --frame N picks the',
+  '          photograph and --view JSON_OR_FILE the 3D view. See docs/overlays.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -359,7 +363,7 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
-  const input = await resolveInput(named)
+  const input = await (structured ? resolveInput : resolveScan)(named)
   const folder = structured ? await requireInput(input) : await isFolder(input)
   const handles: FileHandle[] = []
   let file: FileHandle | null = null
@@ -777,6 +781,7 @@ async function mcp(argv: string[]) {
 }
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
+  overlay,
   picture,
   plan,
   places,
