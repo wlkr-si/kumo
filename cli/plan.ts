@@ -1,6 +1,7 @@
 import { type FileHandle, open } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { briefPlan, spoken } from '../core/brief.ts'
 import { type Drawing, svg } from '../core/drawing.ts'
 import { answerPlan, type PlanAnswer } from '../core/drawplan.ts'
 import { unscaled } from '../core/plan.ts'
@@ -79,15 +80,20 @@ export async function renderPlan(input: string, saved?: unknown, out?: string | 
   }
 }
 
+export function renderBrief(input: string) {
+  return withScan(input, async ({ opened, scan }) => {
+    const { result, drawing } = await answerPlan(opened, scan)
+    return { jpeg: await write(drawing, undefined), brief: await briefPlan(result, scan) }
+  })
+}
+
 function summary({ measurements, walls, issues, path }: PlanAnswer & { path?: string }) {
   const wide = Math.max(0, ...measurements.map((m) => m.id.length))
   return [
     ...(path ? [path, ''] : []),
-    ...measurements.map(({ id, metres, low, high, atLeast, atMost }) => {
-      const least = Math.floor(low * 100 + 1e-6) / 100
-      const range =
-        atLeast || high === null ? `seen ${metres.toFixed(2)}` : `${low.toFixed(2)} to ${high.toFixed(2)}`
-      return `${id.padEnd(wide)}  ${atLeast ? 'at least ' : atMost ? 'up to    ' : '         '}${(atLeast ? least : metres).toFixed(2)} m  (${range})`
+    ...measurements.map((m) => {
+      const { words, size, range } = spoken(m)
+      return `${m.id.padEnd(wide)}  ${words.padEnd(8)} ${size} m  (${range ?? `seen ${m.metres.toFixed(2)}`})`
     }),
     '',
     ...walls.map(({ id, from, to }) => {

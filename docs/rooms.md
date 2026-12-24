@@ -21,11 +21,24 @@ Every command that reads a scan takes a path, a name, part of a name or an ID. A
 ## Where Kumo looks
 
 It looks each time you ask, in `~/Downloads` and the folders one level inside it. Nothing runs in the background.
-
 ```sh
 ./kumo rooms folder add ~/Documents/Scans
 ./kumo rooms folder remove ~/Downloads
 ```
+
+## Videos
+
+An ordinary video (`.mp4`, `.mov` or `.m4v`) is listed, and offered to an AI app, only when you choose its folder for videos:
+
+```sh
+./kumo rooms folder add ~/Movies/Rooms --videos
+```
+
+- Only that folder counts, not the folders inside it. A link to a video kept somewhere else is left out.
+- A folder you already added shows no videos until you run this. To stop, remove the folder and add it again without `--videos`.
+- `~/Downloads` and everything inside it is refused, by any name or link.
+- A video has `source: video` and no scale, so it has pictures but no plan, 3D view or sizes.
+- When a video and a scan share a name, the scan keeps it and the video's name gets its ID, such as `office (b0c5455e)`. Commands that need a scan always try the scans first.
 
 ## When something is off
 
@@ -35,6 +48,7 @@ It looks each time you ask, in `~/Downloads` and the folders one level inside it
 | An entry under `skipped` | A damaged, empty or unreadable file, or a continuous recording. The message says which. |
 | A folder marked `unreadable` | macOS has not let your terminal into it. Allow it under System Settings, Privacy and Security, Files and Folders. |
 | `room_file_missing` | You renamed this room and its file has since left the watched folders. The name stays with it, so a new file of that name is listed with its ID added. |
+| `videos_not_allowed` | You chose Downloads, or a folder inside it, for videos. Move the ones you want into another folder. |
 | `settings_busy` | Another Kumo command is still saving. Nothing changed. Try again. |
 | `name_taken` | Another room has that name, perhaps one whose file is gone. Rename that one first. |
 | `settings_invalid` | The settings file is damaged. Kumo leaves it alone. Paths still work. |
