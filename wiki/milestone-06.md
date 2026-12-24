@@ -6,7 +6,7 @@ As of 2026-12-23. Plan and decisions for [milestone 06](https://github.com/wlkr-
 | --- | --- | --- |
 | Proposed equipment and paths | #61 | merged 2026-12-23 in #76 |
 | Cable length and obstructions | #62 | built, being fixed after review |
-| One proposal on a plan, a 3D view and a photograph | #63 | built, being fixed after review |
+| One proposal on a plan, a 3D view and a photograph | #63 | merged 2026-12-23 in #81 |
 | A fresh agent plans a router | #64 | waits for #62 and #63 |
 
 ## Decisions

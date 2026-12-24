@@ -67,3 +67,7 @@
 - 2026-12-23 · Decided AI apps see videos only from a folder the owner adds with `--videos`, and never from Downloads (#60). Folders added earlier for scans show none.
 - 2026-12-23 · Decided pictures given to AI apps are kept for 30 days in Kumo's own cache folder, because a reply is text and can only link a file (#60). This adds a second thing the server writes, after proposals.
 - 2026-12-23 · Merged one prompt, a plan and two views (#60) as #78 (wlkr-si/kumo@a7cf9fe). Fresh Sonnet 5.6 and Opus 5.6 agents passed on main. Closed #60 and milestone 05. #65 (second half) and #67 can start.
+- 2026-12-23 · Merged reading a room once (#80, wlkr-si/kumo@a781255). A plan of a 679-frame scan went from 6.4 to 2.0 s with byte-identical output on 50 generated scans and two private ones.
+- 2026-12-23 · Merged one proposal on three pictures (#63) as #81 (wlkr-si/kumo@cc63019) and closed it.
+- 2026-12-23 · Finding: `./kumo view` thins its points above 36 million depth readings, about 730 frames, and then marks up to 1.65 percent of scanned floor and wall as not scanned. Being fixed in `core/view.ts`.
+- 2026-12-23 · Finding: the first alignment of two recordings (#65) joined different rooms that shared furniture, and followed a desk that had been pushed 12 cm. Its 559 blind pairs had no such case. Fixed surfaces now have to decide a join.

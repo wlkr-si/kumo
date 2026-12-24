@@ -93,3 +93,10 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** the first agent gave good numbers and no pictures, because pictures in a tool result do not reach the person. Points for finding a thing in each picture mixed heights above the floor with coordinates. That worked only where the floor is at zero, which is true of the office and of no phone scan.
 - **Fix:** Kumo keeps each picture as a file the reply can link. Checks of geometry now include a scene with its floor off zero, and the private scans.
 - **Keep:** read a fresh agent's whole transcript. Tool text was the fault more often than the agent.
+
+## #63 one proposal on three pictures (closed 2026-12-23, #81)
+
+- **Human step-in:** none.
+- **Slow:** three review rounds. Speeding it up introduced a false "Not scanned" area, so the last round was spent undoing part of the second.
+- **Wrong:** I looked at a private picture with that fault and took the hatching for real gaps.
+- **Fix:** the private check now draws the same camera with `./kumo view` and compares the two pictures by pixel. A change made for speed has to show identical output first, as #80 did.
