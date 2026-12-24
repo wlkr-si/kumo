@@ -12,13 +12,16 @@ export type Wall = {
   cells: Map<number, Vec>
   area: number
   members: Int32Array
+  thick: number
   ends: End[]
 }
+type Bare = Omit<Wall, 'ends' | 'thick'>
 export type End = { at: Vec; toward: [number, number]; kind: 'turn' | 'opening' }
 export type Shell = { floor: number | null; ceiling: number | null; walls: Wall[] }
 
 const cell = 0.1
 const flush = 0.06
+const ghost = 0.13
 const leastArea = 0.8
 const leastWidth = 1.2
 const leastTop = 1.4
@@ -113,7 +116,7 @@ function flattest(s: Patches, list: Int32Array, left: Uint8Array) {
 function endsOf(
   s: Patches,
   upright: Int32Array,
-  wall: Omit<Wall, 'ends'>,
+  wall: Bare,
   floor: number | null,
   look: (at: Vec) => number,
 ) {
@@ -183,7 +186,7 @@ export function findShell(s: Patches, look: (at: Vec) => number): Shell {
     (i) => Math.abs(s.normal[3 * i + 1]) < 0.3,
   )
   const left = new Uint8Array(s.count).fill(1)
-  const found: Omit<Wall, 'ends'>[] = []
+  const found: Bare[] = []
   for (let round = 0; round < 40; round++) {
     const next = flattest(s, upright, left)
     if (!next?.members.length) break
@@ -211,11 +214,34 @@ export function findShell(s: Patches, look: (at: Vec) => number): Shell {
   }
   const walls = found
     .filter((w) => !found.some((o) => hides(w, o)))
-    .map((w) => ({ ...w, ends: endsOf(s, upright, w, floor, look) }))
+    .map((w) => ({ ...w, thick: doubled(s, upright, w), ends: endsOf(s, upright, w, floor, look) }))
   return { floor, ceiling, walls }
 }
 
-function hides(front: Omit<Wall, 'ends'>, wall: Omit<Wall, 'ends'>) {
+function doubled(s: Patches, upright: Int32Array, { out, offset, cells }: Bare) {
+  const near = new Map<number, [number, number]>()
+  for (const i of upright) {
+    if (s.normal[3 * i] * out[0] + s.normal[3 * i + 2] * out[1] < 0.9) continue
+    const [x, y, z] = [s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2]]
+    const off = x * out[0] + z * out[1] - offset
+    if (Math.abs(off) > ghost) continue
+    const key = cellOf(out, x, y, z)
+    if (!cells.has(key)) continue
+    const own = near.get(key)
+    if (!own) near.set(key, [off, off])
+    else {
+      own[0] = Math.min(own[0], off)
+      own[1] = Math.max(own[1], off)
+    }
+  }
+  const apart = [...near.values()]
+    .map(([low, high]) => high - low)
+    .filter((v) => v > 0.025)
+    .sort((p, q) => p - q)
+  return apart.length >= 0.25 * cells.size ? apart[apart.length >> 1] : 0
+}
+
+function hides(front: Bare, wall: Bare) {
   if (front.out[0] * wall.out[0] + front.out[1] * wall.out[1] < 0.96 || wall.area < front.area) return false
   let gap = 0
   const columns = new Set([...wall.cells.keys()].map(acrossOf))
@@ -259,7 +285,9 @@ export function fixedIn(s: Patches, { floor, ceiling, walls }: Shell) {
 }
 
 export type Against = { at: Vec; area: number; reason: 'moved_wall' | 'seen_through'; metres: number | null }
+export type Gap = { metres: number; area: number; mine: number; theirs: number; spots: number }
 export type Verdict = {
+  gaps: Gap[]
   matched: number
   sides: number
   ends: { same: number; apart: number[]; openings: number }
@@ -268,7 +296,6 @@ export type Verdict = {
 }
 
 const farApart = 0.4
-const ghost = 0.13
 const leastScrap = 0.25
 
 function pieces(walls: Wall[]) {
@@ -321,6 +348,7 @@ export function compareShells(
   limit: number,
 ): Verdict {
   const against: Against[] = []
+  const gaps: Gap[] = []
   const shifts: { out: [number, number]; metres: number; at: Vec; area: number }[] = []
   let matched = 0
   const [ox, , oz] = place(0, 0, 0)
@@ -331,10 +359,12 @@ export function compareShells(
     const facing = theirs.walls.filter((w) => out[0] * w.out[0] + out[1] * w.out[1] > 0.97)
     const spots = group.flatMap((wall) => [...wall.cells.values()].map((p) => place(...p)))
     const met: { p: Vec; metres: number }[] = []
+    const partners = new Set<Wall>()
     const open: Vec[] = []
     const scraps: { p: Vec; metres: number }[] = []
     for (const p of spots) {
       let least = farApart
+      let partner: Wall | null = null
       for (const other of facing) {
         const metres = p[0] * other.out[0] + p[2] * other.out[1] - other.offset
         if (Math.abs(metres) >= Math.abs(least)) continue
@@ -342,8 +372,12 @@ export function compareShells(
         let near = false
         for (let a = -1; a <= 1 && !near; a++)
           for (let b = -1; b <= 1 && !near; b++) near = other.cells.has(key + a * 2 * base + b)
-        if (near) least = metres
+        if (near) {
+          least = metres
+          partner = other
+        }
       }
+      if (partner) partners.add(partner)
       if (least < farApart) met.push({ p, metres: least })
       else {
         const metres = beside(p, out)
@@ -353,6 +387,14 @@ export function compareShells(
     }
     const shared = met.length * cell * cell
     const metres = met.map((m) => m.metres).sort((p, q) => p - q)[met.length >> 1] ?? 0
+    const thick = (walls: Wall[]) => Math.max(0, ...walls.map((w) => w.thick))
+    gaps.push({
+      metres,
+      area: shared,
+      mine: thick(group),
+      theirs: thick([...partners]),
+      spots: spots.length * cell * cell,
+    })
     if (shared >= leastArea) {
       const at = average(met.map((m) => m.p))
       shifts.push({ out, metres, at, area: shared })
@@ -426,5 +468,28 @@ export function compareShells(
       if (list.every((o) => o[0] * out[0] + o[1] * out[1] < 0.7)) list.push(out)
       return list
     }, []).length
-  return { matched, sides, ends, spread, against }
+  return { matched, sides, ends, spread, against, gaps }
+}
+
+export function furnitureIn(s: Patches, { walls }: Shell, fixed: Uint8Array) {
+  const spans = walls.map(({ out, offset, cells }) => {
+    const across = [...cells.keys()].map(acrossOf)
+    return {
+      out,
+      offset,
+      low: across.reduce((a, b) => Math.min(a, b)) * cell - 1,
+      high: across.reduce((a, b) => Math.max(a, b)) * cell + 1,
+    }
+  })
+  const loose = new Uint8Array(s.count)
+  for (let i = 0; i < s.count; i++) {
+    if (fixed[i]) continue
+    const [x, z] = [s.at[3 * i], s.at[3 * i + 2]]
+    const flat = spans.some(({ out, offset, low, high }) => {
+      const across = -out[1] * x + out[0] * z
+      return Math.abs(x * out[0] + z * out[1] - offset) < 0.15 && across > low && across < high
+    })
+    loose[i] = flat ? 0 : 1
+  }
+  return loose
 }
