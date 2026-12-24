@@ -272,7 +272,12 @@ function proposalTools(server: McpServer) {
         ...at,
         compare: z.strictObject(at).optional(),
         radius: z.number().optional().describe('Half the thickness, in metres. 0.003 unless given.'),
-        clearance: z.number().optional().describe('Free space wanted around it, in metres.'),
+        clearance: z
+          .number()
+          .optional()
+          .describe(
+            'Free space wanted all round it, in metres. Leave it out for a cable or pipe that runs along a wall, floor or desk: with it, a run near a surface reads unknown or blocked.',
+          ),
         slack: z
           .union([z.strictObject({ metres: z.number() }), z.strictObject({ percent: z.number() })])
           .optional(),

@@ -473,6 +473,14 @@ export async function checkRoute(
       metres: round(metres),
       message: `${round(metres)} m is unknown: ${words[reason as Reason]}. Look at it on site.`,
     })),
+    ...(clearance > 0 && reasons.uncertain
+      ? [
+          {
+            code: 'clearance_near_surface',
+            message: `You asked for ${clearance} m of free space all round. A run within about 0.1 m of a surface can then read unknown. If it is meant to run along that surface, check it again without clearance.`,
+          },
+        ]
+      : []),
     ...ends.flatMap(({ end, status, weakEvidence, connectsTo }) => [
       ...(status === 'assumed'
         ? [{ code: 'assumed_end', message: `The ${end} is an assumed place, not one seen in the scan.` }]
