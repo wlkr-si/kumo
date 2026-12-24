@@ -3289,6 +3289,7 @@ export function describeHome(home: Home) {
           : {}),
         ...(found && (found.disagreeing.length || found.moved.length) ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
         ...(evidence ? { evidence } : {}),
+        ...unreadIn(home, recordingId),
         ...(groups.some((g) => g.storeys[0]?.parts[0]?.name === name) ? {} : doubtsOf(home, name)),
         ...(stale ? { stale: { ...stale, message: `Its saved join rests on ${stale.against}, which was corrected, so it was not used.` } } : {}),
         ...(apart ? { refused: { ...apart, ...(apart.look ? { look: lookedAt(home, apart) } : {}) } } : {}),
@@ -3301,6 +3302,12 @@ export function describeHome(home: Home) {
     })),
     betterViews: views.map(({ at, group, ...rest }) => ({ ...rest, group: group + 1, at: at.map(flat) })),
   }
+}
+
+function unreadIn({ groups }: Home, recordingId: string) {
+  const part = groups.flatMap((g) => g.storeys.flatMap((s) => s.parts)).find((p) => p.recordingId === recordingId)
+  const notes = (part?.source.plan.issues ?? []).filter(({ code }) => /^damaged_/.test(code))
+  return notes.length ? { notLoaded: notes.map(({ message }) => `${message} A wall or a thing may be missing there.`) } : {}
 }
 
 function lookedAt({ groups }: Home, { look, from }: Refused & { from: string }) {

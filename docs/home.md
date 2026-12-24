@@ -36,7 +36,7 @@ Everything is at one scale. A wall that several recordings saw is drawn once, al
 
 A recording is fitted against every recording already in the group. It joins only if at least one fit holds, none of them says it fits several places, and all of them agree on where it goes. `contradictions` lists places where one recording saw a surface and the other saw something else or looked straight through.
 
-**A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so, the wall is blue and the join carries a `warning`. The same goes for a corner that two recordings put apart by more than the join allows. Check one distance with a tape before relying on a join.
+**A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so, the wall is blue and the join carries a `warning`. The same goes for a corner that two recordings put apart by more than the join allows. When the walls disagree by more than the stated error of the join, in two places or over 1.2 m, a route or distance that would use the join is refused with `join_in_doubt`. Inside a single recording Kumo still answers, and `usedOnly` names what the route rests on. A smaller difference is added to the answer in words. Check one distance with a tape before relying on a join.
 
 A computed join is not saved. Kumo keeps the result in `~/Library/Caches/Kumo/alignments/`, or in `alignments` inside `KUMO_HOME`, so the next answer is quick. It holds recording IDs and numbers, no pictures. It is used only by the same build of Kumo, for the same files, and is removed after 90 days. A damaged one is worked out again. To keep a join, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
 
@@ -54,9 +54,14 @@ Each room gives the floor that was seen, its walls and things with the recording
 
 Each opening says which rooms it joins, its width, and whether a camera went through it. An opening nobody walked through may be glass.
 
-- A place a camera walked through is open, even when another recording saw a surface there. `disagreements` says so.
-- An opening that one recording saw through and another saw a surface in, up to 1.8 m high, is drawn closed when nobody walked through it (`drawnClosed`). A lintel above a door does not count as a surface.
-- A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it, such as the one between a cupboard and a wall, or a gap from one side of a hall to the other.
+**A door is not a wall.** It may stand somewhere else tomorrow, so an open or half open door is left out of the plan and never blocks a route.
+
+- An opening is open when a camera was carried through it, or when any recording saw clear floor through it. It stays open when another recording saw a closed door there, and `disagreements` says so.
+- `door` says in which recordings a door stood partly open, for example "A door stood partly open in home-2." A route through that opening repeats it.
+- Carried through means that the camera went at least 0.35 m past the wall on both sides, over floor that was seen, with no wall standing where it crossed. Reaching over a counter or a half wall does not count.
+- An opening is drawn closed (`drawnClosed`) only when one recording saw a surface across it and none saw clear floor through it.
+- Where the scan stops partway along a wall and nobody saw past that place, a route does not cross the line of the wall.
+- A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it, one beside a half wall or a cupboard, or a gap from one side of a hall to the other.
 
 A long wall can face several rooms. It is described in full in the first of them, and `inThisRoom` is the part each room has.
 
@@ -64,7 +69,7 @@ A long wall can face several rooms. It is described in full in the first of them
 
 The `id` of a thing, such as `r3/table-1`, names the recording it is drawn from. `alsoAs` has its IDs in other recordings.
 
-- `seenOnlyInPartIn` lists recordings that saw only part of it. Kumo compares sizes only along sides both recordings saw whole.
+- `seenOnlyInPartIn` lists recordings that saw only part of it. This includes a table half hidden behind a chair, when another recording saw it whole. Two recordings differ about a size only when the one that saw less saw clear space where the rest would be.
 - When the same thing stands a little apart in two recordings, or two of the same size overlap, `disagreements` says it may have been moved.
 - When one recording looked straight through a place where another saw a whole thing, `goneIn` names it.
 
@@ -85,6 +90,7 @@ A size inside one recording never carries the error of a join.
 | Code | What to do |
 | --- | --- |
 | `rooms_not_joined` | The two ends are in recordings that could not be joined. `nextView` says what to film |
+| `join_in_doubt` | The walls of two joined recordings disagree by more than the join allows, so one is in the wrong place. Correct the join, or give two things or places that one recording shows |
 | `no_route` | No floor that was seen joins them. Walk from one to the other in one recording, with the phone tipped down |
 | `no_floor_seen` | No floor was seen beside that end. Film it, or choose another place |
 | `unknown_spot` | Use a room, an ID from the answer or `X,Z` |
@@ -92,8 +98,8 @@ A size inside one recording never carries the error of a join.
 | `too_many_recordings` | Name up to 12 |
 | `home_too_large` | The recordings spread too far for one page. Name fewer |
 
-A recording that cannot be drawn, such as a video, is named in `leftOut` with the reason, and the rest is drawn.
+A recording that cannot be drawn, such as a video, is named in `leftOut` with the reason, and the rest is drawn. When part of a scan cannot be read, it is left out and `notLoaded` on its join says so.
 
 ## How far to trust it
 
-This was checked on generated homes, including copies that were turned, moved up and down, roughened and partly mislabelled. No real home has been measured. Rooms come from the walls, so a wall the scan missed can make two rooms look like one, and a curtain or a tall cupboard can look like a wall.
+This was checked on generated homes, including copies that were turned, moved up and down, roughened and partly mislabelled. No real home has been measured. The homes had doors open, half open and shut, differently in each recording, half walls, and furniture hidden behind other furniture. Rooms come from the walls, so a wall the scan missed can make two rooms look like one, and a curtain or a tall cupboard can look like a wall. In about 1 generated home in 100, two rooms joined by a doorway right at a corner are drawn as one room. Kumo does not notice this. A route through such a doorway is still right.
