@@ -72,6 +72,8 @@ const settings = {
   ownClassShare: 0.5,
   beyondClass: 0.01,
   touch: 0.02,
+  wallPlane: 0.02,
+  onWallLine: 0.005,
   outside: 0.03,
   reach: 0.04,
   apart: 0.02,
@@ -90,6 +92,7 @@ const doubts = {
   outside_footprint: 'These reach past the footprint or the height the plan found for this object.',
 }
 const structure = [1, 2, 3, 6, 7]
+const notWall = [4, 5, 6, 7]
 const furnitureClass: Record<string, number> = { table: 4, seat: 5, door: 7 }
 const stays =
   'These stay with the rest of the room although they touch this object or lie inside its box. "of" counts them by class or object ID.'
@@ -349,7 +352,39 @@ function ownLabel(set: ObjectSet, kind: string, ids: number[]) {
   return commonest === undefined || structure.includes(commonest) ? null : commonest
 }
 
-function claim(set: ObjectSet, things: Thing[]) {
+type Wall = Awaited<ReturnType<typeof observePlan>>['walls'][number]
+
+function wallFaces(set: ObjectSet, walls: Wall[]) {
+  const faces = new Uint8Array(set.total)
+  for (const { from, to, facing } of walls) {
+    const long = Math.hypot(to.at[0] - from.at[0], to.at[1] - from.at[1])
+    if (!long) continue
+    const run: Flat = [(to.at[0] - from.at[0]) / long, (to.at[1] - from.at[1]) / long]
+    const start: XYZ = [from.at[0], 0, from.at[1]]
+    for (let t = 0; t < set.total; t++) {
+      if (faces[t] || notWall.includes(set.label[t])) continue
+      const inPlane = points(set, t).every((p) => {
+        const at = along(p, start, run)
+        return (
+          Math.abs(along(p, start, facing)) <= settings.wallPlane &&
+          at >= -settings.wallPlane &&
+          at <= long + settings.wallPlane
+        )
+      })
+      if (!inPlane) continue
+      const [x, y, z] = cross(set, t)
+      if (x * facing[0] + z * facing[1] > settings.sideFacing * Math.hypot(x, y, z)) faces[t] = 1
+    }
+  }
+  return faces
+}
+
+function claim(set: ObjectSet, things: Thing[], walls: Wall[], wall: Uint8Array) {
+  const onWall = ([x, z]: Flat) =>
+    walls.some(
+      ({ from, facing }) =>
+        Math.abs(along([x, 0, z], [from.at[0], 0, from.at[1]], facing)) <= settings.onWallLine,
+    )
   const claimed: number[] = []
   const owned = things.map((): number[] => [])
   const held = new Map<string, number>()
@@ -366,7 +401,8 @@ function claim(set: ObjectSet, things: Thing[]) {
     const axes = turned(box.yawDegrees)
     const [wide, deep] = axes.map((axis, k) => {
       const half = (k ? box.depth : box.width) / 2
-      const plan = thing.corners.map(([x, z]) => along([x, 0, z], box.base, axis))
+      const reach = own ? thing.corners : thing.corners.filter((c) => !onWall(c))
+      const plan = reach.map(([x, z]) => along([x, 0, z], box.base, axis))
       return [Math.min(-half, ...plan) - settings.touch, Math.max(half, ...plan) + settings.touch]
     })
     const foot = thing.standing && thing.floor !== null ? thing.floor : thing.bottom
@@ -375,7 +411,7 @@ function claim(set: ObjectSet, things: Thing[]) {
   })
   const within = (v: number, [low, up]: number[]) => v >= low && v <= up
   for (let t = 0; t < set.total; t++) {
-    if (set.owner[t] >= 0 || Number.isNaN(set.corners[9 * t])) continue
+    if (set.owner[t] >= 0 || wall[t] || Number.isNaN(set.corners[9 * t])) continue
     const p = points(set, t)
     const fits = boxes.filter(
       ({ own, floor, base, axes, wide, deep, high }) =>
@@ -466,7 +502,9 @@ export async function readObjects(opened: OpenedScan, scan: Scan): Promise<Objec
   )
   recover(set, things, doubt)
   release(set, things)
-  const claimed = claim(set, things)
+  const wall = wallFaces(set, plan.walls)
+  for (let t = 0; t < set.total; t++) if (wall[t]) set.owner[t] = -1
+  const claimed = claim(set, things, plan.walls, wall)
   for (const [n, d] of doubt.entries()) d.recovered_low = d.recovered_low.filter((t) => set.owner[t] === n)
   doubtful(set, things, doubt, claimed)
   const owned = things.map((): number[] => [])

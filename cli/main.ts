@@ -37,6 +37,7 @@ import { quality } from '../core/quality.ts'
 import { decodeFrame, decodeImage } from './decode.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
+import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
@@ -108,6 +109,9 @@ const usage = [
   '  ./kumo object list|show|export|layout ROOM  Pick one object, export it and read back where it was moved.',
   '          Pick by ID, --box, --pixel or --ref. export takes --at room|base, --close and --whole-room.',
   '          layout ROOM ID MOVED.glb PROPOSAL ALTERNATIVE saves the move as a proposal. See docs/objects.md.',
+  '  ./kumo overlay SCAN PROPOSAL ALTERNATIVE NEW_FOLDER [--revision N] [--only plan|view|photograph]...',
+  '          Mark one revision on the plan, a 3D view and an original photograph. --frame N picks the',
+  '          photograph and --view JSON_OR_FILE the 3D view. See docs/overlays.md.',
   '  ./kumo inventory list|show|which|trace|match ROOM  Every separate thing with its size, place and photographs,',
   '          what it stands on, the distance between two, and where a cable goes with trace --pixel or --thing.',
   '          name, merge, split, reject, undo and edit correct it with --by person|agent. The scan and its',
@@ -785,6 +789,7 @@ async function mcp(argv: string[]) {
 }
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
+  overlay,
   picture,
   plan,
   places,

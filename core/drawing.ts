@@ -33,7 +33,12 @@ export type Mark =
       angle?: number
       halo?: string
     }
-export type Backdrop = { data: Uint8Array; type: 'image/jpeg' | 'image/png'; turn: Turn }
+export type Backdrop = {
+  data: Uint8Array
+  type: 'image/jpeg' | 'image/png'
+  turn: Turn
+  height?: number
+}
 export type Drawing = {
   width: number
   height: number
@@ -55,7 +60,7 @@ const widths = [
 
 export function textWidth(text: string, size: number, bold = false) {
   let total = 0
-  for (const char of text) total += widths[char.charCodeAt(0) - 32] ?? 600
+  for (const char of text) total += widths[char.charCodeAt(0) - 32] ?? (char > '\u2e7f' ? 1000 : 600)
   return (total * size * (bold ? 1.07 : 1)) / 1000
 }
 
@@ -264,7 +269,7 @@ export function svg({ width, height, background, backdrop, marks }: Drawing) {
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="-0.5 -0.5 ${width} ${height}" font-family="Helvetica, Arial, sans-serif">`,
     `<rect x="-0.5" y="-0.5" width="${width}" height="${height}" fill="${background}"/>`,
-    ...(backdrop ? [backdropSvg(backdrop, width, height)] : []),
+    ...(backdrop ? [backdropSvg(backdrop, width, backdrop.height ?? height)] : []),
     ...marks.map(markSvg),
     '</svg>',
     '',
@@ -276,6 +281,8 @@ export function drawingSpec({ backdrop, ...drawing }: Drawing) {
     ...drawing,
     capMiddle,
     haloWidth,
-    ...(backdrop ? { backdrop: { data: base64(backdrop.data), turn: backdrop.turn } } : {}),
+    ...(backdrop
+      ? { backdrop: { data: base64(backdrop.data), turn: backdrop.turn, height: backdrop.height } }
+      : {}),
   }
 }

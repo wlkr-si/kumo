@@ -189,7 +189,7 @@ const cameraOf = (f: Frame) => ({
 
 export type From = { frame?: number; eye?: XYZ; target?: XYZ }
 
-export function showThings(input: string, ids: string[], from: From = {}, draw = true) {
+export function showThings(input: string, ids: string[], from: From = {}, most: number | false = false) {
   if (!ids.length || ids.length > 2) throw invalid('Name one thing, or two to compare.')
   return withRoom(input, async (room) => {
     const inventory = await inventoryOf(room)
@@ -208,7 +208,7 @@ export function showThings(input: string, ids: string[], from: From = {}, draw =
       )
     if (looks && from.frame === undefined && !(from.eye && from.target))
       throw invalid('Give both an eye and a target.')
-    const pictures = draw ? await render(await picturesOf(opened, scan, inventory, which, [])) : []
+    const pictures = most ? await render(await picturesOf(opened, scan, inventory, which, []), most) : []
     const pair = which.length === 2 ? await between(inventory, scan, which[0], which[1]) : null
     const camera =
       from.frame !== undefined
@@ -235,11 +235,11 @@ export function thingAt(input: string, pick: Pick) {
 
 type Pictures = Awaited<ReturnType<typeof picturesOf>>
 
-const render = (all: Pictures) =>
+const render = (all: Pictures, most: number) =>
   all.reduce(
     async (done, { drawing, ...rest }) => [
       ...(await done),
-      { ...rest, drawing, jpeg: (await drawMarks(drawing)).jpeg },
+      { ...rest, drawing, jpeg: (await drawMarks(drawing, undefined, most)).jpeg },
     ],
     Promise.resolve([] as (Pictures[number] & { jpeg?: string })[]),
   )
@@ -290,7 +290,11 @@ function cable(inventory: Named, trace: Trace, n: number) {
   }
 }
 
-export function traceCable(input: string, from: { pixel?: Pick; thing?: string }, draw = true) {
+export function traceCable(
+  input: string,
+  from: { pixel?: Pick; thing?: string },
+  most: number | false = false,
+) {
   if ((from.pixel === undefined) === (from.thing === undefined))
     throw invalid('Start from one place: a pixel on the cable in one photograph, or a thing.')
   return withRoom(input, async (room) => {
@@ -316,7 +320,9 @@ export function traceCable(input: string, from: { pixel?: Pick; thing?: string }
     )
     if (start !== null) ids.add(start)
     const pictures =
-      draw && traces.length ? await render(await picturesOf(opened, scan, inventory, [...ids], traces)) : []
+      most && traces.length
+        ? await render(await picturesOf(opened, scan, inventory, [...ids], traces), most)
+        : []
     const cables = traces.map((t, n) => cable(inventory, t, n))
     return {
       pictures,
@@ -662,7 +668,7 @@ export async function inventory(argv: string[]) {
         eye: values.eye === undefined ? undefined : (numbers(values.eye, 3, 'eye') as XYZ),
         target: values.target === undefined ? undefined : (numbers(values.target, 3, 'target') as XYZ),
       },
-      values.pictures !== undefined,
+      values.pictures !== undefined && 650_000,
     )
     return { ...answer, pictures: await saveAll(values.pictures, pictures) }
   }
@@ -675,7 +681,7 @@ export async function inventory(argv: string[]) {
     const { pictures, ...answer } = await traceCable(
       room,
       { pixel, thing: values.thing },
-      values.pictures !== undefined,
+      values.pictures !== undefined && 650_000,
     )
     return { ...answer, pictures: await saveAll(values.pictures, pictures) }
   }

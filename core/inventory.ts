@@ -1005,7 +1005,7 @@ export async function measured(
     const away = Math.hypot(f.pose[12] - base[0], f.pose[13] - base[1], f.pose[14] - base[2])
     return (away * f.imageWidth) / f.width / f.intrinsics[0]
   }
-  const error = boxes.map((_, k) => 0.01 + pixel(k) + 2 * noise)
+  const error = boxes.map((_, k) => 0.01 + pixel(k) + 3 * noise)
   const tints = all.map(({ part }) => medianColour(cloud, part.points))
   const open = await openSides(scan, boxes, error, (n, q) => {
     const k = whose(q)
