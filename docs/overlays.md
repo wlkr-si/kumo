@@ -45,13 +45,13 @@ A plan is drawn from above through everything, so it never shows a thing as hidd
 
 ## How the photograph is chosen
 
-Kumo looks at the position of every frame. It keeps those whose camera points at part of the proposal and stands outside everything proposed, reads the depth of the most promising, and prefers the one that shows the most of it with the least in front, large, level and taken while the phone moved slowly. `chosen` gives the frame, how many were checked, the tilt and how fast the view was turning. Sharpness is judged from that movement, not from the picture itself.
+Kumo looks at the position of every frame. It keeps those whose camera points at part of the proposal and stands outside everything proposed, reads the depth of the most promising and compares the best of those closely, against the scan and their own depth. If something is in front in all of them, it compares more, spread over the walk. It takes the one that shows the most of the proposal with the least in front, large, level and taken while the phone moved slowly. That is the best of the frames it compared, not always of every frame. `chosen` gives the frame, how many look at the proposal, how many were compared closely (`framesComparedClosely`), the tilt and how fast the view was turning. Sharpness is judged from that movement, not from the picture itself.
 
 `original` holds the picture's true size and a reference for `./kumo picture`, which shows it without marks.
 
 ## How the 3D view is chosen
 
-Kumo tries 36 directions around the proposal and prefers one that shows the most of it, face on, from near where the phone stood. A very long scan is thinned to 12 million depth readings for this picture, so `./kumo view` with the same camera can show slightly more detail. It draws depth colours when the scan has them. For the labelled surfaces instead, make a view with `--look surface` and pass it:
+Kumo tries 36 directions around the proposal and prefers one that shows the most of it, face on, from near where the phone stood. The angles are tried on fewer points, but the picture is drawn from all of them, the same as `./kumo view` with that camera. It draws depth colours when the scan has them. For the labelled surfaces instead, make a view with `--look surface` and pass it:
 
 ```sh
 ./kumo view dist/office.kumo desk.png --look surface --eye 1.4,2.2,1.6 --target=-0.5,0.7,-1.0 > desk.json
@@ -74,7 +74,7 @@ Seeing a clear line to a place does not mean the equipment fits there.
 | Code | Meaning |
 | --- | --- |
 | `proposal_outside_frames` | No photograph looks at the proposal |
-| `proposal_hidden` | Something is in front of it in every photograph. Name a frame to see it drawn as hidden |
+| `proposal_hidden` | Something is in front of it in every photograph Kumo compared closely. Name a frame to see it drawn as hidden |
 | `proposal_outside_frame` | The frame you named does not show it. The message suggests one that does |
 | `camera_inside_proposal` | The camera of the frame or view you named is inside something proposed, so there is nothing to see it from |
 | `frame_out_of_range` | The scan has no such frame |

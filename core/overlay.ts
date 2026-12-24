@@ -53,7 +53,11 @@ const limits = {
   shortlist: 6,
   depthReads: 150,
   coarseFrames: 90,
-  trialWidth: 240,
+  closeFrames: 40,
+  closeLeaders: 3,
+  goodEnough: 0.9,
+  trialWidth: 1200,
+  trialPixels: 43_200,
   trialSamples: 40_000,
   spreadItems: 40,
   unknownWorth: 0.3,
@@ -67,7 +71,6 @@ const viewing = {
   least: 0.9,
   points: 120_000,
   finalists: 10,
-  samples: 12_000_000,
 }
 const states: State[] = ['visible', 'hidden', 'unknown', 'outside']
 const radians = Math.PI / 180
@@ -308,15 +311,26 @@ export function around(camera: PerspectiveCamera, items: Item[]) {
   })
 }
 
-function drawable(camera: AnyCamera, items: Item[], bounds = wholePicture(camera)) {
-  const planes = planesOf(camera, bounds)
-  return items.some((item) => {
-    if (item.type === 'equipment')
-      return facing(camera, item.box).some(({ corners }) => clipRing(corners, planes).length)
-    const line = outlineOf(item)
-    if (line.length === 1) return !!clipLine(line[0], line[0], planes)
-    return line.slice(1).some((b, i) => clipLine(line[i], b, planes))
-  })
+function extentOf(camera: AnyCamera, items: Item[]): Bounds | null {
+  const planes = planesOf(camera, wholePicture(camera))
+  const [x0, y0, x1, y1] = boundsOf(
+    items.flatMap((item) => {
+      if (item.type === 'equipment')
+        return facing(camera, item.box).flatMap(({ corners }) => pointsOn(camera, clipRing(corners, planes)))
+      const line = outlineOf(item)
+      const ends = line.length === 1 ? [line[0], line[0]] : line
+      return ends.slice(1).flatMap((b, i) => {
+        const inside = clipLine(ends[i], b, planes)
+        return inside
+          ? pointsOn(
+              camera,
+              inside.map((t) => between(ends[i], b, t)),
+            )
+          : []
+      })
+    }),
+  )
+  return x1 >= x0 && y1 >= y0 ? [x0, y0, x1, y1] : null
 }
 
 type Range = { width: number; low: Float32Array; high: Float32Array; at: (x: number, y: number) => number }
@@ -978,6 +992,7 @@ export type ChosenFrame = {
   framesShowingPart: number
   framesUnusable: number
   framesInside: number
+  framesComparedClosely: number
   tiltDegrees: number
   turnDegreesPerSecond: number | null
 }
@@ -1010,7 +1025,38 @@ export function requireOutside(camera: PerspectiveCamera, items: Item[], what: s
   if (item) throw insideRefusal(item, what)
 }
 
-type Candidate = { frame: number; camera: PerspectiveCamera; turn: Turn; score: number; quality: number }
+type Candidate = {
+  frame: number
+  camera: PerspectiveCamera
+  turn: Turn
+  score: number
+  quality: number
+}
+
+async function closeLook(scan: Scan, items: Item[], geometry: Geometry | null, candidate: Candidate) {
+  const { frame, turn, quality } = candidate
+  const full = sizedTo(candidate.camera, limits.trialWidth)
+  const extent = extentOf(full, items)
+  if (!extent) return 0
+  const area = (extent[2] - extent[0] + 2) * (extent[3] - extent[1] + 2)
+  const scale = Math.min(1, Math.sqrt(limits.trialPixels / area))
+  const camera = sizedTo(candidate.camera, Math.max(1, Math.round(limits.trialWidth * scale)))
+  const [x0, y0, x1, y1] = (extentOf(camera, items) ?? wholePicture(camera)).map(Math.round)
+  const [left, top] = [Math.max(0, x0 - 1), Math.max(0, y0 - 1)]
+  const [fx, fy, cx, cy] = camera.intrinsics
+  const part: PerspectiveCamera = {
+    ...camera,
+    width: Math.min(camera.width, x1 + 2) - left,
+    height: Math.min(camera.height, y1 + 2) - top,
+    intrinsics: [fx, fy, cx - left, cy - top],
+  }
+  const layers = geometry ? [{ geometry, map: depthMap(part, geometry, null, true) }] : []
+  const whole = await depthRange(scan, frame, turn, camera)
+  const range = { ...whole, at: (x: number, y: number) => whole.at(x + left, y + top) }
+  const traces = traceAll(part, items, sightFrom(part, layers, { range }), { samples: limits.trialSamples })
+  const seen = worth(traces)
+  return showsNothing(traces) ? 0 : (seen.visible + limits.unknownWorth * seen.unknown) * quality
+}
 
 export async function chooseFrame(
   scan: Scan,
@@ -1050,7 +1096,7 @@ export async function chooseFrame(
         const clear = at.x > edge && at.y > edge && at.x < camera.width - edge && at.y < camera.height - edge
         return clear ? 1 : limits.unknownWorth
       })
-      if (!inside && !drawable(camera, items)) continue
+      if (!inside && !extentOf(camera, items)) continue
       const { quality } = judge(scan, frame, camera, few)
       showing.push({ frame, camera, turn, quality, score: Math.max(0.02, inside) * quality })
     } catch (e) {
@@ -1063,6 +1109,7 @@ export async function chooseFrame(
     framesShowingPart: showing.length,
     framesUnusable: refusals.length,
     framesInside,
+    framesComparedClosely: 0,
   }
   showing.sort((a, b) => b.score - a.score || a.frame - b.frame)
   if (wanted) {
@@ -1134,28 +1181,42 @@ export async function chooseFrame(
       )
       .sort(byScore),
   )
-  let first: { frame: number; camera: PerspectiveCamera; score: number } | null = null
-  for (const { frame, camera, turn, quality } of best().slice(0, limits.shortlist)) {
-    const small = sizedTo(camera, limits.trialWidth)
-    const layers = geometry ? [{ geometry, map: depthMap(small, geometry, null, true) }] : []
-    const sight = sightFrom(small, layers, { range: await depthRange(scan, frame, turn, small) })
-    const traces = traceAll(small, items, sight, { samples: limits.trialSamples })
-    const seen = worth(traces)
-    const score = showsNothing(traces) ? 0 : (seen.visible + limits.unknownWorth * seen.unknown) * quality
-    if (!first || score > first.score) first = { frame, camera, score }
+  const close = new Map<number, number>()
+  const compare = async (candidates: Candidate[]) => {
+    for (const one of candidates)
+      if (!close.has(one.frame)) close.set(one.frame, await closeLook(scan, items, geometry, one))
   }
-  if (!first?.score)
+  const ranked = () =>
+    inOrder
+      .filter(({ frame }) => close.has(frame))
+      .sort((a, b) => (close.get(b.frame) ?? 0) - (close.get(a.frame) ?? 0) || a.frame - b.frame)
+  await compare(best().slice(0, limits.shortlist))
+  const reach = (close.get(ranked()[0].frame) ?? 0) / limits.goodEnough
+  const could = inOrder.filter((one) => one.score > reach)
+  if (could.length) {
+    const gap = Math.max(1, Math.ceil(could.length / limits.closeFrames))
+    await compare(could.filter((_, i) => i % gap === 0))
+    for (let step = gap >> 1; step; step >>= 1) {
+      const near = ranked()
+        .slice(0, limits.closeLeaders)
+        .map((one) => could.indexOf(one))
+      await compare(could.filter((_, i) => near.some((at) => at >= 0 && Math.abs(at - i) === step)))
+    }
+  }
+  const [first] = ranked()
+  const compared = { ...counts, framesComparedClosely: close.size }
+  if (!close.get(first.frame))
     throw new Refusal(
       'proposal_hidden',
-      `Something stands in front of the proposal in the photographs that look its way, so none would show it. ${showing.length} of ${scan.frames.length} frames look its way and the ${read.size} most promising were tried. Name a frame to see it drawn as hidden.`,
+      `Something stands in front of the proposal in every photograph Kumo compared closely. ${showing.length} of ${scan.frames.length} frames look its way and ${close.size} of those were compared. Name a frame to see it drawn as hidden.`,
       'unavailable',
-      counts,
+      compared,
     )
   return {
     ...describe(first.frame, first.camera),
     how: 'chosen',
-    why: `Of ${scan.frames.length} frames, ${showing.length} look at part of the proposal. This one shows the most of it with the least in front, weighed with how large, level and steady the picture is.`,
-    ...counts,
+    why: `Of ${scan.frames.length} frames, ${showing.length} look at part of the proposal. Kumo compared ${close.size} of them closely, and this is the best of those: it shows the most of the proposal with the least in front, weighed with how large, level and steady the picture is.`,
+    ...compared,
   }
 }
 
@@ -1246,7 +1307,7 @@ const loaded = new WeakMap<Scan, Partial<Record<Geometry['look'], Promise<Geomet
 export function geometryOfLook(scan: Scan, look: Geometry['look']) {
   const known = loaded.get(scan) ?? {}
   loaded.set(scan, known)
-  known[look] ??= load(scan, look, false, viewing.samples).then(
+  known[look] ??= load(scan, look, false).then(
     ({ geometry }) => geometry,
     (e) => {
       if (!(e instanceof Refusal)) throw e

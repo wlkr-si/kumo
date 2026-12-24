@@ -665,9 +665,8 @@ function unusable(look: Look | undefined, scan: Scan): never {
   )
 }
 
-export async function load(scan: Scan, look: Look | undefined, whole: boolean, samples?: number) {
-  const cloud =
-    (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan, { samples }) : null
+export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
+  const cloud = (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan) : null
   const points = cloud?.radii.length ? cloud : null
   const model = (whole || look !== 'colour') && scan.meshes.length ? await surface(scan) : null
   const surfaces = model?.indices.length ? readyMesh(scan, model) : null

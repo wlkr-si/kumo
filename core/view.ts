@@ -149,16 +149,15 @@ export async function roomCloud(
   scan: Scan,
   {
     minConfidence = 1,
-    samples = settings.samples,
     progress,
-  }: { minConfidence?: number; samples?: number; progress?: (n: number, total: number) => void } = {},
+  }: { minConfidence?: number; progress?: (n: number, total: number) => void } = {},
 ): Promise<RoomCloud> {
   const cells = new Cells(await cellSize(scan))
   let reached: number[] = []
   let valid = 0,
     high = 0
   const pixels = scan.frames.reduce((n, f) => n + f.width * f.height, 0)
-  const sampleStep = Math.max(1, Math.ceil(pixels / samples))
+  const sampleStep = Math.max(1, Math.ceil(pixels / settings.samples))
   for (const [index, f] of scan.frames.entries()) {
     const { depth, confidence, rgba } = await observations(scan, f)
     const w = f.width,
@@ -230,8 +229,7 @@ export async function roomCloud(
     }
     progress?.(index + 1, scan.frames.length)
   }
-  if (!cells.count && valid && minConfidence > 0)
-    return roomCloud(scan, { minConfidence: 0, samples, progress })
+  if (!cells.count && valid && minConfidence > 0) return roomCloud(scan, { minConfidence: 0, progress })
   const kept = surfaceOnly(cells, Math.min(4, 1 + Math.floor(scan.frames.length / 60)))
   return gather(cells, kept, reached, { valid, high, sampleStep, minConfidence, voxel: cells.voxel })
 }
