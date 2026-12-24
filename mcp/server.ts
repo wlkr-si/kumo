@@ -15,13 +15,12 @@ import {
   setProposalState,
   showProposal,
 } from '../cli/proposal.ts'
-import { findRoom, listRooms } from '../cli/rooms.ts'
+import { findRoom, findScan, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
-import { unscaledRoom } from '../core/rooms.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
@@ -78,9 +77,7 @@ async function show(
 }
 
 async function scanOf(key: string) {
-  const found = await findRoom(key, true)
-  if (found.source === 'video') throw unscaledRoom(found)
-  return found.path
+  return (await findScan(key)).path
 }
 
 async function attempt(operation: () => Promise<CallToolResult>): Promise<CallToolResult> {

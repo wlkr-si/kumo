@@ -9,6 +9,7 @@ type Wall = PlanAnswer['walls'][number]
 type Opening = PlanAnswer['openings'][number]
 
 const settings = {
+  largest: 12,
   above: 1,
   inFront: 0.5,
   beside: 0.3,
@@ -121,7 +122,7 @@ function onPlane(shape: Surface, wall: Wall, from: Flat, to: Flat, wanted: numbe
   for (let t = 0; t < categories.length; t++) {
     if (wanted !== null && categories[t] !== wanted) continue
     const first = 3 * indices[3 * t]
-    if (Math.abs((positions[first] - from[0]) * a + (positions[first + 2] - from[1]) * b) > off) continue
+    if (!(Math.abs((positions[first] - from[0]) * a + (positions[first + 2] - from[1]) * b) <= off)) continue
     const ends = [0, 1, 2].map((j) => 3 * indices[3 * t + j])
     if (ends.some((e) => Math.abs((positions[e] - from[0]) * a + (positions[e + 2] - from[1]) * b) > off))
       continue
@@ -247,8 +248,49 @@ async function fromDepth(scan: Scan, walls: Wall[], things: RoomThing[]) {
   return new Map([...best].map(([id, { at }]) => [id, at]))
 }
 
+async function readable(scan: Scan): Promise<Surface> {
+  const faces = scan.meshes.reduce((n, mesh) => n + mesh.faces, 0)
+  const vertices = scan.meshes.reduce((n, mesh) => n + mesh.vertices, 1)
+  const shape = {
+    positions: new Float32Array(3 * vertices),
+    indices: new Uint32Array(3 * faces),
+    categories: new Uint8Array(faces),
+  }
+  shape.positions.fill(Number.NaN, 0, 3)
+  let point = 1
+  let face = 0
+  for (const mesh of scan.meshes) {
+    const section = await surface({ ...scan, meshes: [mesh] }).catch((e: Error) => {
+      if (/^(Non-finite vertex|Mesh index outside)/.test(e.message)) return null
+      throw e
+    })
+    if (section) {
+      shape.positions.set(section.positions, 3 * point)
+      shape.categories.set(section.categories, face)
+      for (let i = 0; i < section.indices.length; i += 3) {
+        const ends = [0, 1, 2].map((j) => 3 * section.indices[i + j])
+        const longest = Math.max(
+          ...ends.map((a, j) => {
+            const b = ends[(j + 1) % 3]
+            return Math.hypot(...[0, 1, 2].map((k) => section.positions[a + k] - section.positions[b + k]))
+          }),
+        )
+        if (longest <= settings.largest)
+          shape.indices.set(
+            section.indices.subarray(i, i + 3).map((n) => n + point),
+            3 * face + i,
+          )
+      }
+      point += section.positions.length / 3
+    }
+    face += mesh.faces
+  }
+  return { ...shape, bounds: [0, 0, 0, 0, 0, 0] }
+}
+
 export async function landmarks(plan: PlanAnswer, scan: Scan): Promise<Map<string, XYZ | null>> {
   const things = await roomThings(scan)
-  if (scan.meshes.length) return fromMesh(await surface(scan), plan.walls, plan.openings, things)
+  if ([...plan.walls, ...plan.furniture, ...plan.items].some(({ source }) => source.from === 'mesh'))
+    return fromMesh(await readable(scan), plan.walls, plan.openings, things)
   return fromDepth(scan, plan.walls, things)
 }

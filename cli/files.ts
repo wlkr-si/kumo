@@ -3,7 +3,7 @@ import { access, type FileHandle, open, readFile, stat, writeFile } from 'node:f
 import { dirname, resolve } from 'node:path'
 import { requireValue, type Scan, type Source } from '../core/capture.ts'
 import { openRecording, type OpenedScan, Refusal } from '../core/recording.ts'
-import { resolveInput } from './rooms.ts'
+import { resolveScan } from './rooms.ts'
 
 export const save = (file: string, data: string | Uint8Array) =>
   writeFile(file, data, { flag: 'wx', mode: 0o600 })
@@ -92,7 +92,7 @@ export async function readReference(arg: string, what: string): Promise<unknown>
 export type ScanFile = { path: string; opened: OpenedScan; scan: Scan }
 
 export async function withScan<T>(input: string, use: (file: ScanFile) => Promise<T>): Promise<T> {
-  const path = await resolveInput(input)
+  const path = await resolveScan(input)
   if (await requireInput(path))
     throw new Refusal('unsupported_format', 'This command reads KUMO/1 scans, not folders.', 'unsupported')
   let file: FileHandle
