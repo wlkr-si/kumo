@@ -58,7 +58,7 @@ Recordings whose floors are more than 1.6 m apart in height are drawn as separat
 
 `--from` and `--to` each take a room such as `Room 1` or its ID, a thing or opening ID such as `home-1/table-1`, or a point as `X,Z` in the first group.
 
-- `route` runs over floor a camera saw and through openings it saw, about 0.3 m clear of walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
+- `route` runs over floor a camera saw and through openings it saw, kept 0.2 m or more from walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
 - `distance` is straight and level, between the middles of two things. If one recording shows both, it is read there and the join adds no error. Otherwise `joinErrorMetres` is what the join adds at those two places, [through its pivot](places.md#how-far-off-a-point-can-be). To read a thing in a certain recording, use the ID with that recording's name.
 
 A size inside one recording never carries the error of a join.

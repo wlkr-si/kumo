@@ -32,6 +32,7 @@ const settings = {
   bridge: 6,
   low: 0.3,
   clearance: 0.3,
+  closest: 0.2,
   sliver: 0.25,
 }
 
@@ -1146,24 +1147,29 @@ function levelsOf(parts: Part[], grid: Grid, floorBy: Uint32Array) {
 }
 
 function clearanceOf(space: Fences, open: (k: number) => boolean) {
-  const { grid } = space
-  const most = Math.round(1 / planCell)
-  const far = new Int16Array(grid.state.length).fill(most)
+  const { columns } = space.grid
+  const far = new Float32Array(space.grid.state.length).fill(1 / planCell)
+  const from = new Int32Array(far.length).fill(-1)
+  const apart = (a: number, b: number) =>
+    Math.hypot((a % columns) - (b % columns), Math.floor(a / columns) - Math.floor(b / columns)) + 1
   let edge: number[] = []
   for (let k = 0; k < far.length; k++)
     if (!open(k)) far[k] = 0
     else if (steps(space, k).some(({ to, mark }) => mark === wallMark || !open(to))) {
       far[k] = 1
+      from[k] = k
       edge.push(k)
     }
   while (edge.length) {
     const next: number[] = []
     for (const k of edge)
-      for (const { to } of steps(space, k))
-        if (open(to) && far[to] > far[k] + 1) {
-          far[to] = far[k] + 1
-          next.push(to)
-        }
+      for (const { to } of steps(space, k)) {
+        const metres = apart(to, from[k])
+        if (!open(to) || metres > far[to] - 0.01) continue
+        far[to] = metres
+        from[to] = from[k]
+        next.push(to)
+      }
     edge = next
   }
   return far
@@ -1601,7 +1607,7 @@ export function distanceBetween(home: Home, a: Spot, b: Spot) {
   return answer
 }
 
-type Walk = { space: Storey; open: Uint8Array; far: Int16Array }
+type Walk = { space: Storey; open: Uint8Array; far: Float32Array }
 
 function walkable(space: Storey): Walk {
   const { grid, floorBy, blocked } = space
@@ -1724,7 +1730,7 @@ function straighten({ space, open, far }: Walk, path: Flat[]) {
       nearest = Math.min(nearest, leg.nearest)
       unknown += leg.unknown
     }
-    if (direct.nearest < Math.min(nearest, settings.clearance / planCell) - 1) return false
+    if (direct.nearest < Math.min(nearest, settings.closest / planCell)) return false
     if (direct.unknown > unknown + 0.15) return false
     return !solid.some(([a, b]) => crosses(path[i], path[j], a, b))
   }
@@ -1857,7 +1863,7 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
     through: passes.map(({ door }) => ({ id: door.id, walked: door.walked.length > 0 })),
     unknown: unknown.map((u) => ({ ...u, metres: round(u.metres) })).filter((u) => u.metres >= 0.02),
     joinErrorMetres: missing ? null : round(joinError),
-    basis: 'Along floor a camera saw, about 0.3 m clear of walls and furniture where there is room. It is not a promise that the way is clear at every height.',
+    basis: 'Along floor a camera saw, kept 0.2 m or more from walls and furniture where there is room. It is not a promise that the way is clear at every height.',
   }
 }
 
