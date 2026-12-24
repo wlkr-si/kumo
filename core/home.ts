@@ -1421,6 +1421,7 @@ export function layOut(parts: Part[]): Space {
       const passable =
         overhead ||
         loose.has(own.owner[j]) ||
+        (covering && leaves.some(({ ends }) => gap(centreOf(grid, k), nearestOn(ends, centreOf(grid, k))) < 0.12)) ||
         (covering && inDoorway(openings, centreOf(grid, k), part))
       const state = own.state[j] === cellState.covered && passable ? cellState.unseen : own.state[j]
       if (strength[state] > strength[grid.state[k]]) grid.state[k] = state
