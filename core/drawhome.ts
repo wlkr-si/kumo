@@ -86,6 +86,8 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number) {
   const apart = home.joins.find((j) => j.apart && storey.parts.some((p) => p.recordingId === j.recordingId))
   const why: Record<string, string> = {
     ambiguous_alignment: 'fits more than one place',
+    walls_disagree: 'a wall does not fit',
+    contents_disagree: 'too much of it differs',
     no_overlap: 'nothing shared was found',
     weak_overlap: 'too little is shared',
     conflicting_alignment: 'two joins disagree',

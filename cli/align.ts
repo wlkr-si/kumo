@@ -3,9 +3,12 @@ import {
   type Alignment,
   alignRecordings,
   inPlace,
+  mappingNeeded,
   readForAlignment,
+  replacing,
   requirePlaced,
   requireUncircular,
+  sameRecording,
 } from '../core/align.ts'
 import type { mapSpace, Stale } from '../core/places.ts'
 import { Refusal } from '../core/recording.ts'
@@ -17,6 +20,7 @@ const help =
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 
 type History = { recordings: Parameters<typeof requireUncircular>[2] }
+type Placed = Extract<ReturnType<typeof mapSpace>, { known: true }>
 type Linked = {
   recordingId: string
   file: { path: string; present: boolean; reason?: string }
@@ -71,8 +75,9 @@ function save(
   place: string,
   path: string,
   found: Alignment,
-  target: Linked['space'],
-  values: ReturnType<typeof parse>['values'],
+  target: Placed,
+  mapping: string | undefined,
+  dryRun: boolean,
 ) {
   const placed = inPlace(found, target)
   const within = (name: string, value: number | null) => (value === null ? [] : [`--within-${name}=${value}`])
@@ -84,12 +89,12 @@ function save(
     `--pivot=${placed.pivot.join()}`,
     ...within('metres', placed.uncertaintyMetres),
     ...within('degrees', placed.uncertaintyDegrees),
-    ...(target.known ? [`--against=${target.mapping}`] : []),
+    `--against=${target.mapping}`,
     '--by=inferred',
     `--evidence=${placed.evidence}`,
-    ...(values.mapping ? [`--mapping=${values.mapping}`] : []),
-    ...(values['dry-run'] ? ['--dry-run'] : []),
-  ])
+    ...(mapping ? [`--mapping=${mapping}`] : []),
+    ...(dryRun ? ['--dry-run'] : []),
+  ]) as unknown as Promise<{ changed: boolean; mapping: { replaces: string | null } }>
 }
 
 export async function align(argv: string[]) {
@@ -100,8 +105,13 @@ export async function align(argv: string[]) {
     throw invalid('Give --dry-run and --mapping with --save. Without --save nothing is written.')
   const from = await linked(place, recording)
   const to = await linked(place, values.to)
-  if (values.save) {
-    requirePlaced(to.space)
+  if (from.recordingId === to.recordingId) throw sameRecording()
+  const { save: saving, mapping } = values
+  const dryRun = !!values['dry-run']
+  let others: string[] = []
+  if (saving) {
+    const { recordings } = (await places(['history', place])) as unknown as History
+    requirePlaced(to.space, from.recordingId, to.recordingId, recordings)
     if (to.space.stale)
       throw new Refusal(
         'stale_alignment',
@@ -109,8 +119,8 @@ export async function align(argv: string[]) {
         'unavailable',
         { ...to.space.stale },
       )
-    const { recordings } = (await places(['history', place])) as unknown as History
     requireUncircular(from.recordingId, to.recordingId, recordings)
+    if (!mapping) others = replacing(from.recordingId, recordings)
   }
   const started = performance.now()
   const found = alignRecordings(await read(from.file.path), await read(to.file.path))
@@ -118,6 +128,11 @@ export async function align(argv: string[]) {
     seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
     peakMemoryMB: Math.round(process.resourceUsage().maxRSS / 1024),
   }
-  const saved = values.save ? await save(place, from.file.path, found, to.space, values) : null
-  return { ...found, cost, saved }
+  if (!saving || !to.space.known) return { ...found, cost, saved: null }
+  const keep = (dry: boolean) => save(place, from.file.path, found, to.space as Placed, mapping, dry)
+  if (others.length) {
+    const trial = await keep(true)
+    if (trial.changed && trial.mapping.replaces) throw mappingNeeded(trial.mapping.replaces, others)
+  }
+  return { ...found, cost, saved: await keep(dryRun) }
 }

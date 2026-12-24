@@ -198,7 +198,13 @@ export async function joinRecordings(
         fits.push({ placement, to, found })
       }
     }
-    const order = ['ambiguous_alignment', 'weak_overlap', 'no_overlap']
+    const order = [
+      'ambiguous_alignment',
+      'walls_disagree',
+      'contents_disagree',
+      'weak_overlap',
+      'no_overlap',
+    ]
     const rank = ({ code }: Refused) => (order.indexOf(code) + order.length) % order.length
     failures.sort((a, b) => rank(a) - rank(b))
     if (failures[0]?.code === 'ambiguous_alignment' || !fits.length) {
@@ -259,6 +265,11 @@ function turnedRound(found: Alignment): Alignment {
     sampled: { from: sampled.to, to: sampled.from },
     disagreeing: found.disagreeing.map(({ at, seenIn }) => ({
       at: move(into, at),
+      seenIn: seenIn === 'from' ? ('to' as const) : ('from' as const),
+    })),
+    moved: found.moved.map(({ at, metres, seenIn }) => ({
+      at: move(into, at),
+      metres,
       seenIn: seenIn === 'from' ? ('to' as const) : ('from' as const),
     })),
     runnerUp: null,
@@ -2016,15 +2027,12 @@ export function describeHome(home: Home) {
         ...(to ? { to } : {}),
         ...(found && doubt
           ? {
-              heldOutResidual: {
-                medianMetres: found.residual.heldOut.medianMetres,
-                worstMetres: found.residual.heldOut.worstMetres,
-                places: found.residual.heldOut.places,
-              },
-              say: `Checked at ${found.residual.heldOut.places} places kept out of the fit, ${Math.round(found.residual.heldOut.medianMetres * 1000)} mm apart in the middle and ${Math.round(found.residual.heldOut.worstMetres * 1000)} mm at worst. Within ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
+              heldOutResidual: found.residual.heldOut,
+              walls: found.walls,
+              say: `Checked at ${found.residual.heldOut.places} places kept out of the fit, of which ${found.residual.heldOut.found} fitted, ${Math.round(found.residual.heldOut.medianMetres * 1000)} mm off in the middle and ${Math.round(found.residual.heldOut.worstMetres * 1000)} mm at worst. Good to about ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
             }
           : {}),
-        ...(found?.disagreeing.length ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
+        ...(found && (found.disagreeing.length || found.moved.length) ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
         ...(evidence ? { evidence } : {}),
         ...doubtsOf(home, name),
         ...(stale ? { stale: { ...stale, message: `Its saved join rests on ${stale.against}, which was corrected, so it was not used.` } } : {}),
@@ -2077,16 +2085,30 @@ function doubtsOf({ groups }: Home, name: string) {
   }
 }
 
-function contradictionsOf({ groups }: Home, name: string, to: string | null, { disagreeing }: Alignment) {
+function contradictionsOf(
+  { groups }: Home,
+  name: string,
+  to: string | null,
+  { disagreeing, moved }: Alignment,
+) {
   const target = groups.flatMap((g) => g.storeys.flatMap((s) => s.parts)).find((p) => p.name === to)
+  const placed = (at: number[]) =>
+    (target ? move(target.placement.transform, at) : at).map((v) => round(v, 2))
+  const seen = (seenIn: 'from' | 'to') => (seenIn === 'from' ? name : to)
   const count = disagreeing.length
   return {
-    count,
-    say: `At ${count} place${count === 1 ? '' : 's'} one of the two saw a surface where the other saw something else or looked straight through.`,
-    places: disagreeing.slice(0, 6).map(({ at, seenIn }) => ({
-      at: (target ? move(target.placement.transform, at) : at).map((v) => round(v, 2)),
-      onlyIn: seenIn === 'from' ? name : to,
-    })),
+    say: [
+      ...(count
+        ? [
+            `At ${count} place${count === 1 ? '' : 's'} one of the two saw a surface where the other saw something else or looked straight through.`,
+          ]
+        : []),
+      ...(moved.length ? ['Some things seem to have moved a little between the two.'] : []),
+    ].join(' '),
+    places: disagreeing.slice(0, 6).map(({ at, seenIn }) => ({ at: placed(at), onlyIn: seen(seenIn) })),
+    ...(moved.length
+      ? { moved: moved.slice(0, 6).map(({ at, metres, seenIn }) => ({ at: placed(at), metres, as: seen(seenIn) })) }
+      : {}),
   }
 }
 
