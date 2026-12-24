@@ -32,11 +32,11 @@ Everything is at one scale. A wall or table that several recordings saw is drawn
 | `saved` | You saved where it goes in this place, with [`map-space`](places.md) or [`align --save`](align.md) |
 | `computed` | Kumo [fitted it](align.md) to the recording in `to` just now. `heldOutResidual` is how far apart the two put places that were kept out of the fit |
 | `sets the frame` | Its own coordinates are used for its group |
-| `refused` | It is drawn apart. `refused` has the code, the reason and `nextView`, the view that would settle it |
+| `refused` | It is drawn apart. `refused` has the code, the reason and `nextView`, the view that would settle it. When it fits several places, `look` names the frame and the thing that only one of them has |
 
 A recording is fitted against every recording already in the group. It joins only if at least one fit holds, none of them says it fits several places, and all of them agree on where it goes. `contradictions` lists places where one recording saw a surface and the other saw something else or looked straight through.
 
-**A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so and the wall is blue. Check one distance with a tape before relying on a join.
+**A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so, the wall is blue and the join carries a `warning`. The same goes for a corner that two recordings put apart by more than the join allows. Check one distance with a tape before relying on a join.
 
 A computed join is not saved. Kumo keeps the result in `~/Library/Caches/Kumo/alignments/`, or in `alignments` inside `KUMO_HOME`, so the next answer is quick. It holds recording IDs and numbers, no pictures. It is used only by the same build of Kumo and is removed after 90 days. To keep a join, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
 

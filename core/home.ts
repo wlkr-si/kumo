@@ -56,7 +56,12 @@ export type Member = {
   evidence?: string
   stale?: Stale
 }
-export type Refused = { code: string; message: string; nextView: string | null }
+export type Refused = {
+  code: string
+  message: string
+  nextView: string | null
+  look?: { frame: number; at: number[] }
+}
 export type Compared = { found: Alignment } | { refused: Refused }
 export type Join = {
   recordingId: string
@@ -181,7 +186,10 @@ export async function joinRecordings(
     for (const to of group.members) {
       const [first, second] = index > to.index ? [index, to.index] : [to.index, index]
       const compared = await compare(members[first], members[second])
-      if ('refused' in compared) failures.push({ ...compared.refused, from: to.name })
+      if ('refused' in compared) {
+        const { look, ...refused } = compared.refused
+        failures.push({ ...refused, ...(look && first === index ? { look } : {}), from: to.name })
+      }
       else {
         const found = first === index ? compared.found : turnedRound(compared.found)
         const { transform, pivot, uncertaintyMetres, uncertaintyDegrees } = inPlace(found, to.placement)
@@ -1891,11 +1899,12 @@ export function betterViews(home: Home): BetterView[] {
     for (const join of home.joins)
       if (join.apart?.nextView && own.includes(join.recordingId)) {
         const room = storeys[0].rooms[0]
+        const look = lookedAt(home, join.apart)
         views.push({
           group,
           at: room ? [room.middle] : [],
           why: `${join.name} is not joined to ${join.apart.from}.`,
-          film: join.apart.nextView,
+          film: `${join.apart.nextView}${look?.say ? ` ${look.say}` : ''}`,
         })
       }
   }
@@ -1995,7 +2004,7 @@ export function describeHome(home: Home) {
         ...(evidence ? { evidence } : {}),
         ...doubtsOf(home, name),
         ...(stale ? { stale: { ...stale, message: `Its saved join rests on ${stale.against}, which was corrected, so it was not used.` } } : {}),
-        ...(apart ? { refused: apart } : {}),
+        ...(apart ? { refused: { ...apart, ...(apart.look ? { look: lookedAt(home, apart) } : {}) } } : {}),
       }
     }),
     groups: groups.map(({ frame, storeys }, n) => ({
@@ -2004,6 +2013,25 @@ export function describeHome(home: Home) {
       storeys: storeys.map((storey) => describeStorey(storey)),
     })),
     betterViews: views.map(({ at, group, ...rest }) => ({ ...rest, group: group + 1, at: at.map(flat) })),
+  }
+}
+
+function lookedAt({ groups }: Home, { look, from }: Refused & { from: string }) {
+  if (!look) return null
+  const storey = groups.flatMap((g) => g.storeys).find((s) => s.parts.some((p) => p.name === from))
+  const part = storey?.parts.find((p) => p.name === from)
+  if (!storey || !part) return null
+  const at = move(part.placement.transform, look.at)
+  const spot: Flat = [at[0], at[2]]
+  const [near] = storey.things
+    .map((thing) => ({ thing, away: Math.min(...spreadOver(thing.corners, 7).map((p) => gap(p, spot))) }))
+    .filter(({ thing, away }) => away < 0.3 && at[1] < thing.top + 0.15 && at[1] > thing.bottom - 0.3)
+    .sort((a, b) => a.away - b.away)
+  return {
+    recording: from,
+    frame: look.frame,
+    at: at.map((v) => round(v, 2)),
+    ...(near ? { thing: near.thing.id, say: `It is part of the ${near.thing.kind}, ${near.thing.id}.` } : {}),
   }
 }
 

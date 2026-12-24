@@ -185,12 +185,16 @@ function comparer() {
       result = { found: alignRecordings(await read(from), await read(to)) }
     } catch (e) {
       if (!(e instanceof RecordingError)) throw e
-      const nextView = e instanceof Refusal ? e.details.nextView : null
+      const { nextView, look } = (e instanceof Refusal ? e.details : {}) as {
+        nextView?: string
+        look?: { frame: number; at: number[] } | null
+      }
       result = {
         refused: {
           code: e.issue.code,
           message: e.issue.message,
-          nextView: typeof nextView === 'string' ? nextView : null,
+          nextView: nextView ?? null,
+          ...(look ? { look: { frame: look.frame, at: look.at } } : {}),
         },
       }
     }
