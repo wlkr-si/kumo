@@ -740,7 +740,7 @@ function findLeaves(parts: Part[]): Leaf[] {
   }
   const swing = (part: Part, ends: Flat[], whole = false) => {
     const spots = sightAlong(ends[0], ends[1]).filter((spot) => sight(part, spot, [0.6, 0.9, 1.2, 1.5, 1.8]).met > 1)
-    if (spots.length < 3) return { above: 0, gone: 0, kept: true }
+    if (spots.length < 3) return { above: 0, gone: 0, kept: true, sure: false }
     const above = share(spots, (spot) => {
       const { met, through } = sight(part, spot, [2.15, 2.25, 2.35])
       return through > met
@@ -749,15 +749,14 @@ function findLeaves(parts: Part[]): Leaf[] {
     const kept = others.some((other) => share(spots, (spot) => stands(other, spot)) > 0.5)
     const long = gap(ends[0], ends[1]) || 1
     const across: Flat = [(ends[0][1] - ends[1][1]) / long, (ends[1][0] - ends[0][0]) / long]
-    const gone = Math.max(
-      0,
-      ...others.map((other) => {
-        const clear = spots.filter((spot) => isClear(other, spot, across, whole ? 'here' : 'any')).length
-        const met = spots.filter((spot) => stands(other, spot)).length
-        return clear * 0.1 >= 0.35 ? clear / (clear + met) : 0
-      }),
-    )
-    return { above, gone, kept }
+    const looks = others.map((other) => {
+      const clear = spots.filter((spot) => isClear(other, spot, across, whole ? 'here' : 'any')).length
+      const met = spots.filter((spot) => stands(other, spot)).length
+      return { clear, part: clear * 0.1 >= 0.35 ? clear / (clear + met) : 0 }
+    })
+    const gone = Math.max(0, ...looks.map((look) => look.part))
+    const sure = looks.some((look) => look.part > 0.75 && look.clear > 4 && look.clear > 0.55 * spots.length)
+    return { above, gone, kept, sure }
   }
   const swings = (part: Part, ends: Flat[], whole: boolean, near: boolean) => {
     const { above, gone, kept } = swing(part, ends, whole)
@@ -781,29 +780,33 @@ function findLeaves(parts: Part[]): Leaf[] {
     Math.abs(dot(jamb.normal, wall.normal)) > 0.94 &&
     Math.abs(dot(point(wall, (from + to) / 2), jamb.normal) - jamb.offset) < 0.3
   const runsOf = (wall: WallReading) => {
-    const whole: Span & { cut?: Span } = { from: wall.low.at, to: wall.high.at }
-    if (wall.top !== null && wall.top < 0.9) return []
-    if (whole.to - whole.from <= most) return whole.to - whole.from >= least ? [whole] : []
     const sorted = wall.pieces.filter((p) => p.status === 'observed').sort((a, b) => a.from - b.from)
+    const [first, last] = [sorted[0], sorted.at(-1)]
+    if ((wall.top !== null && wall.top < 0.9) || !first || !last) return []
+    const whole: Span & { cut?: Span; stub?: boolean } = { from: first.from, to: last.to }
+    if (whole.to - whole.from <= most && wall.high.at - wall.low.at <= most + 0.25)
+      return whole.to - whole.from >= least ? [whole] : []
     return (['low', 'high'] as const).flatMap((side): (typeof whole)[] => {
       const { at, is } = wall[side]
       const [piece, next] = side === 'low' ? sorted : [...sorted].reverse()
       const door = wall.openings.find(
         (o) => o.kind === 'door' && Math.abs((side === 'low' ? o.from : o.to) - at) < 0.12,
       )
-      const apart = piece && next && Math.max(next.from - piece.to, piece.from - next.to) > settings.widestDoor
-      const run = is !== 'corner' && door ? door : apart ? piece : null
+      const away = piece && next ? Math.max(next.from - piece.to, piece.from - next.to) : 0
+      const run = is !== 'corner' && door ? door : away > 0.3 ? piece : null
       if (!run || run.to - run.from < least || run.to - run.from > most) return []
       const cut = side === 'low' ? { from: at - 0.1, to: run.to } : { from: run.from, to: at + 0.1 }
-      return [{ from: run.from, to: run.to, cut }]
+      return [{ from: run.from, to: run.to, cut, stub: run === piece && away <= settings.widestDoor }]
     })
   }
   const found = read.flatMap(({ part, walls }) =>
     walls.flatMap((wall): Leaf[] => {
-      const swung = runsOf(wall).flatMap(({ from, to, cut }): Leaf[] => {
+      const swung = runsOf(wall).flatMap(({ from, to, cut, stub }): Leaf[] => {
         const ends: [Flat, Flat] = [point(wall, from), point(wall, to)]
         const span = { from, to }
         const near = hinged(ends, wall)
+        if (swing(part, ends, !cut).sure) return [{ part, of: 'wall', id: wall.id, ends, cut }]
+        if (stub) return []
         const loose = isDoor(wall, span) && swing(part, ends).above >= 0.6
         if (!near && !loose && !hinged(ends, wall, 0.4)) return []
         const known = loose || (near && (isThin(wall, span) || isDoor(wall, span)))
@@ -852,7 +855,7 @@ function findLeaves(parts: Part[]): Leaf[] {
       const middle: [Flat, Flat] = wide > deep ? [between(a, d), between(b, c)] : [between(a, b), between(d, c)]
       if (thing.kind === 'door' && Math.max(wide, deep) <= most + 0.1) return [{ part, of: 'thing', id: thing.id, ends: middle }]
       const thin = Math.min(wide, deep) < 0.12
-      if (!thing.standing || tall < (thin ? 1.2 : 1.7) || tall > 2.25 || Math.hypot(wide, deep) > most + 0.15) return []
+      if (!thing.standing || tall < (thin ? 0.9 : 1.7) || tall > 2.25 || Math.hypot(wide, deep) > most + 0.15) return []
       if (Math.min(wide, deep) < 0.2)
         return Math.max(wide, deep) >= least && hinged(middle, undefined, thin ? 0.4 : settings.hinge) ? [{ part, of: 'thing', id: thing.id, ends: middle }] : []
       const solid = share(spreadOver(thing.corners, 6), (spot) => sight(part, spot, [0.9, 1.2, 1.5]).through === 0)
@@ -1009,6 +1012,10 @@ function clearOpenings(walls: HomeWall[], openings: HomeOpening[], parts: Part[]
     if (opening.kind !== 'opening') continue
     const { wall, best } = opening
     const near = nearWalls(walls, opening).flatMap((w) => w.readings)
+    const back = (at: number): Flat => {
+      const [x, z] = point(wall, at)
+      return [x - wall.normal[0] * 0.1, z - wall.normal[1] * 0.1]
+    }
     const solid = (at: number) => {
       const spot = point(wall, at)
       const stood = near.some((reading) => {
@@ -1020,7 +1027,9 @@ function clearOpenings(walls: HomeWall[], openings: HomeOpening[], parts: Part[]
           stands(reading.part, point(reading, t))
         )
       })
-      return stood && !parts.some((part) => isClear(part, spot, wall.normal))
+      const loose = opening.to - opening.from > 1 || !best.width
+      const met = stood || (loose && parts.some((part) => stands(part, spot) || stands(part, back(at))))
+      return met && !parts.some((part) => isClear(part, spot, wall.normal))
     }
     let { from, to } = opening
     while (to - from > 0.55 && solid(from + 0.025)) from += 0.05
@@ -1100,6 +1109,12 @@ function clearOpenings(walls: HomeWall[], openings: HomeOpening[], parts: Part[]
         continue
       }
       if (!clearIn(span)) continue
+      const shutAt = (at: number) => {
+        const spot = point(wall, at)
+        return !seen.some((p) => isClear(p, spot, wall.normal, how)) && parts.some((p) => stands(p, spot))
+      }
+      while (span.to - span.from > 0.55 && shutAt(span.from + 0.025)) span.from += 0.05
+      while (span.to - span.from > 0.55 && shutAt(span.to - 0.025)) span.to -= 0.05
       const added = openingOf(wall, [{ ...best, id: `${best.id}-back`, kind: 'opening', ...span }])
       Object.assign(added, { clear: [...clear], walked: [...walked], cut: true })
       if (!opening.other && dot(wall.normal, opening.wall.normal) < -0.95) {
@@ -1137,7 +1152,7 @@ function shutOpenings(openings: HomeOpening[], parts: Part[]) {
   for (const opening of openings) {
     if (opening.kind === 'window') continue
     const { ends, other, wall } = opening
-    const deep = other ? Math.max(0, wall.offset + other.wall.offset) : 0.05
+    const deep = other ? Math.max(0, depthTo(wall, other)) : 0.05
     const spots = sightAlong(...ends)
     opening.shut = parts.flatMap((part) => {
       const part0 = share(spots, ([x, z]) =>
@@ -1402,11 +1417,15 @@ export function layOut(parts: Part[]): Space {
       const j = cellIn(part, own, centreOf(grid, k))
       if (j < 0) continue
       const overhead = own.owner[j] >= 0 && own.low[j] > heightOf(part, j) + 1.7
-      const passable = overhead || loose.has(own.owner[j])
+      const covering = own.owner[j] >= 0 && (own.state[j] === cellState.covered || own.low[j] < heightOf(part, j) + settings.low)
+      const passable =
+        overhead ||
+        loose.has(own.owner[j]) ||
+        (covering && inDoorway(openings, centreOf(grid, k), part))
       const state = own.state[j] === cellState.covered && passable ? cellState.unseen : own.state[j]
       if (strength[state] > strength[grid.state[k]]) grid.state[k] = state
       if (state === cellState.floor) floorBy[k] |= 1 << bit
-      if (own.owner[j] >= 0 && !loose.has(own.owner[j]) && own.low[j] < heightOf(part, j) + settings.low) blocked[k] = 1
+      if (own.owner[j] >= 0 && !passable && own.low[j] < heightOf(part, j) + settings.low) blocked[k] = 1
     }
   }
   const right = new Int16Array(size)
@@ -1435,6 +1454,18 @@ export function layOut(parts: Part[]): Space {
   const { room, sizes } = splitRooms({ grid, right, down }, parts.map(pathOf), lines)
   clearOutside({ grid, right, down }, room, floorBy)
   return { parts, grid, floorBy, blocked, right, down, walls, openings, jambs, leaves, room, sizes }
+}
+
+const depthTo = (wall: HomeWall, other: HomeOpening) => wall.offset - dot(between(...other.ends), wall.normal)
+
+function inDoorway(openings: HomeOpening[], spot: Flat, part: Part) {
+  return openings.some(({ wall, other, from, to, walked, clear, closed }) => {
+    if (closed || !(walked.length + clear.length) || walked.includes(part) || clear.includes(part)) return false
+    const at = dot(spot, wall.along)
+    const behind = wall.offset - dot(spot, wall.normal)
+    const deep = other ? depthTo(wall, other) : 0.15
+    return at > from + 0.03 && at < to - 0.03 && behind > -0.12 && behind < deep + 0.12
+  })
 }
 
 function cellIn(part: Part, grid: Grid, [x, z]: Flat) {
@@ -1506,12 +1537,13 @@ function fillWalls(grid: Grid, walls: HomeWall[], blocked: Uint8Array) {
     }
 }
 
-function wallAhead(walls: HomeWall[], wall: HomeWall, at: number, sign: 1 | -1, most: number) {
+function wallAhead(walls: HomeWall[], wall: HomeWall, at: number, sign: 1 | -1, most: number, least = 0) {
   const [from, to] = [point(wall, at - sign * 0.02), point(wall, at + sign * most)]
   const ahead = walls.flatMap((other) => {
     if (Math.abs(dot(other.normal, wall.along)) < 0.3) return []
     if (!crosses(from, to, point(other, other.low.at - 0.1), point(other, other.high.at + 0.1))) return []
-    return [Math.max(0, ((other.offset - dot(from, other.normal)) / dot(wall.along, other.normal)) * sign - 0.02)]
+    const far = Math.max(0, ((other.offset - dot(from, other.normal)) / dot(wall.along, other.normal)) * sign - 0.02)
+    return far < least ? [] : [far]
   })
   return ahead.length ? Math.min(...ahead) : null
 }
@@ -1551,7 +1583,7 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
         openings.some((o) => isOpen(o) && gap(spot, nearestOn(o.ends, spot)) < 0.12)
       let far = 0
       while (far < ahead && !isFree(point(wall, end.at + sign * (far + 0.05)))) far += 0.05
-      if (far >= 0.05) closed.push([point(wall, end.at), point(wall, end.at + sign * Math.min(far, ahead + 0.03))])
+      if (far >= Math.min(0.3, ahead)) closed.push([point(wall, end.at), point(wall, end.at + sign * Math.min(far, ahead + 0.03))])
     }
   for (const opening of openings.filter(isOpen)) {
     const span = { from: opening.from - 0.08, to: opening.to + 0.08 }
@@ -1559,6 +1591,20 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
       ['from', opening.from, -1],
       ['to', opening.to, 1],
     ] as const) {
+      if (!covered(opening.wall, at + sign * 0.06)) {
+        const most = wallAhead(walls, opening.wall, at, sign, 1, 0.12) ?? 1
+        let far = 0
+        while (far < most) {
+          const spot = point(opening.wall, at + sign * (far + 0.05))
+          if (!parts.some((part) => stands(part, spot))) break
+          if (parts.some((part) => isClear(part, spot, opening.wall.normal))) break
+          far += 0.05
+        }
+        if (far >= 0.15) {
+          closed.push([point(opening.wall, at), point(opening.wall, at + sign * (far + 0.03))])
+          continue
+        }
+      }
       const ahead = wallAhead(walls, opening.wall, at, sign, 0.5)
       if (!ahead || ahead < 0.08 || covered(opening.wall, at + sign * Math.min(0.1, ahead / 2))) continue
       span[key] = at + sign * (ahead + 0.03)
@@ -1571,7 +1617,7 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
 function jambsOf(openings: HomeOpening[]) {
   return openings.filter(isOpen).flatMap(({ ends, other, wall }) =>
     ends.map((end): [Flat, Flat] => {
-      const deep = other ? wall.offset + other.wall.offset : 0.15
+      const deep = other ? depthTo(wall, other) : 0.15
       const back: Flat = [end[0] - wall.normal[0] * deep, end[1] - wall.normal[1] * deep]
       const near = other?.ends.find((p) => gap(p, back) < 0.12)
       return [end, near ?? back]
@@ -2808,7 +2854,11 @@ export function distanceBetween(home: Home, a: Spot, b: Spot) {
 
 type Walk = { space: Storey; open: Uint8Array; far: Float32Array }
 
+const walks = new WeakMap<Storey, Walk>()
+
 function walkable(space: Storey): Walk {
+  const known = walks.get(space)
+  if (known) return known
   const { grid, floorBy, blocked } = space
   const open = new Uint8Array(grid.state.length)
   let edge: number[] = []
@@ -2819,18 +2869,42 @@ function walkable(space: Storey): Walk {
       reached[k] = 0
       edge.push(k)
     }
+  const paths = space.parts.map(pathOf)
+  const looked = new Int8Array(open.length)
+  const isLooked = (k: number) => {
+    if (looked[k]) return looked[k] > 0
+    const spot = centreOf(grid, k)
+    const inOpening = space.openings.some((o) => isOpen(o) && gap(spot, nearestOn(o.ends, spot)) < 0.3)
+    const passed = () => paths.some((path) => path.some((at) => gap(at, spot) < 0.3))
+    const seen = () =>
+      space.parts.some((part) => {
+        const { met, through } = sight(part, spot, [0.4, 0.8, 1.2])
+        return through > 0 && !met
+      })
+    const underDoor = space.leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.1)
+    looked[k] = inOpening || underDoor || passed() || seen() ? 1 : -1
+    return looked[k] > 0
+  }
   for (let n = 1; n <= settings.bridge; n++) {
     const next: number[] = []
     for (const k of edge)
       for (const { to, mark } of steps(space, k))
-        if (mark !== wallMark && reached[to] < 0 && !blocked[to] && grid.state[to] !== cellState.covered) {
+        if (
+          mark !== wallMark &&
+          reached[to] < 0 &&
+          !blocked[to] &&
+          grid.state[to] !== cellState.covered &&
+          isLooked(to)
+        ) {
           reached[to] = n
           open[to] = 1
           next.push(to)
         }
     edge = next
   }
-  return { space, open, far: clearanceOf(space, (k) => open[k] > 0) }
+  const walk = { space, open, far: clearanceOf(space, (k) => open[k] > 0) }
+  walks.set(space, walk)
+  return walk
 }
 
 function findPath({ space, open, far }: Walk, starts: number[], goals: number[]) {

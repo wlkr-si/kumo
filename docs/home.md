@@ -79,7 +79,7 @@ Recordings whose floors are more than 1.6 m apart in height are drawn as separat
 
 `--from` and `--to` each take a room such as `Room 1` or its ID, a thing or opening ID such as `home-1/table-1`, or a point as `X,Z` in the first group.
 
-- `route` runs over floor a camera saw and through openings it saw, kept about 0.2 m or more from walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
+- `route` runs over floor a camera saw and through openings it saw, kept about 0.2 m or more from walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long, and only where a camera looked through the air above it. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
 - `distance` is straight and level, between the middles of two things, each read in the recording its ID names. When the two are from different recordings, `joinErrorMetres` is what the join adds at those two places, [through its pivot](places.md#how-far-off-a-point-can-be). Take both IDs from one recording to leave the join out. When part of a thing was never seen and no wall limits it, `seenOnlyInPart` names it and there is no range.
 - When a join has no stated error, every length across it says "with an unknown error" and has neither `low` nor `high`.
 
