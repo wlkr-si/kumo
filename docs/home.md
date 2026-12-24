@@ -21,11 +21,11 @@ The marks are those of [the plan of one room](plan.md): black walls were seen, o
 | Black circle with a number | A better view is needed here. The list below says what to film |
 | Green line | The route. Orange on it is floor nobody saw |
 
-Everything is at one scale. A wall or table that several recordings saw is drawn once, from the recording that saw it best. Kumo never averages two of them.
+Everything is at one scale. A wall that several recordings saw is drawn once, along its longest reading and as far as any of them saw it. No wall that was seen is left out: one that fits no other is drawn beside it. A table that several recordings saw is drawn once, from the one that saw it most completely. Kumo never averages two readings. The heading of each group gives the largest error any of its joins, saved or computed, adds where a camera went.
 
 ## How recordings are joined
 
-`joins` has one entry for each recording.
+`joins` has one entry for each recording. A name over 26 characters is shortened everywhere in the answer, and `fullName` has the whole one.
 
 | `join` | Meaning |
 | --- | --- |
@@ -38,13 +38,15 @@ A recording is fitted against every recording already in the group. It joins onl
 
 **A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so, the wall is blue and the join carries a `warning`. The same goes for a corner that two recordings put apart by more than the join allows. Check one distance with a tape before relying on a join.
 
-A computed join is not saved. Kumo keeps the result in `~/Library/Caches/Kumo/alignments/`, or in `alignments` inside `KUMO_HOME`, so the next answer is quick. It holds recording IDs and numbers, no pictures. It is used only by the same build of Kumo and is removed after 90 days. To keep a join, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
+A computed join is not saved. Kumo keeps the result in `~/Library/Caches/Kumo/alignments/`, or in `alignments` inside `KUMO_HOME`, so the next answer is quick. It holds recording IDs and numbers, no pictures. It is used only by the same build of Kumo, for the same files, and is removed after 90 days. A damaged one is worked out again. To keep a join, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
+
+**The first answer takes time.** Every pair of recordings that is not saved is compared, because a recording that fits in one place may fit in another as well. A pair takes about 10 seconds of work, and Kumo runs several at once in helper processes, one for every two processor cores. On an M1 Max a home of 4 took about TIME4 and one of 12, which is 66 pairs, about TIME12. After that both take a few seconds. In an AI app Kumo starts no new pair after 90 seconds: it refuses with `still_comparing`, keeps what it has and goes on from there when it is asked again. Saving the joins avoids the wait.
 
 A saved join that stands on a mapping you later corrected is [stale](places.md#correct-a-mapping). Kumo says so, does not draw it, and fits the recording again.
 
 ## Rooms
 
-The floor is split where a wall has a doorway or an opening, and where a camera walked through a gap at the end of a wall. A wide passage with no wall end beside it stays one room.
+The floor is split where a wall has a doorway or an opening, and at a gap at the end of a wall when a camera walked through it or there is a lintel above it. A wide passage with no wall end beside it stays one room.
 
 Each room and floor level has an `id`, such as `room-844485`. It comes from the first recording that shows the room, in the order they were linked, or by date when you name rooms. It stays the same when you open the home again or add a later recording, for the same version of Kumo. If a later recording shows that one room is really two, the larger part keeps the ID. The number in “Room 1” follows the same order.
 
@@ -52,14 +54,29 @@ Each room gives the floor that was seen, its walls and things with the recording
 
 Each opening says which rooms it joins, its width, and whether a camera went through it. An opening nobody walked through may be glass.
 
+- A place a camera walked through is open, even when another recording saw a surface there. `disagreements` says so.
+- An opening that one recording saw through and another saw a surface in, up to 1.8 m high, is drawn closed when nobody walked through it (`drawnClosed`). A lintel above a door does not count as a surface.
+- A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it, such as the one between a cupboard and a wall, or a gap from one side of a hall to the other.
+
+A long wall can face several rooms. It is described in full in the first of them, and `inThisRoom` is the part each room has.
+
+## Things
+
+The `id` of a thing, such as `r3/table-1`, names the recording it is drawn from. `alsoAs` has its IDs in other recordings.
+
+- `seenOnlyInPartIn` lists recordings that saw only part of it. Kumo compares sizes only along sides both recordings saw whole.
+- When the same thing stands a little apart in two recordings, or two of the same size overlap, `disagreements` says it may have been moved.
+- When one recording looked straight through a place where another saw a whole thing, `goneIn` names it.
+
 Recordings whose floors are more than 1.6 m apart in height are drawn as separate storeys.
 
 ## Route and distance
 
 `--from` and `--to` each take a room such as `Room 1` or its ID, a thing or opening ID such as `home-1/table-1`, or a point as `X,Z` in the first group.
 
-- `route` runs over floor a camera saw and through openings it saw, kept 0.2 m or more from walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
-- `distance` is straight and level, between the middles of two things. If one recording shows both, it is read there and the join adds no error. Otherwise `joinErrorMetres` is what the join adds at those two places, [through its pivot](places.md#how-far-off-a-point-can-be). To read a thing in a certain recording, use the ID with that recording's name.
+- `route` runs over floor a camera saw and through openings it saw, kept about 0.2 m or more from walls and furniture where there is room. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
+- `distance` is straight and level, between the middles of two things, each read in the recording its ID names. When the two are from different recordings, `joinErrorMetres` is what the join adds at those two places, [through its pivot](places.md#how-far-off-a-point-can-be). Take both IDs from one recording to leave the join out. When part of a thing was never seen and no wall limits it, `seenOnlyInPart` names it and there is no range.
+- When a join has no stated error, every length across it says "with an unknown error" and has neither `low` nor `high`.
 
 A size inside one recording never carries the error of a join.
 
@@ -71,6 +88,7 @@ A size inside one recording never carries the error of a join.
 | `no_route` | No floor that was seen joins them. Walk from one to the other in one recording, with the phone tipped down |
 | `no_floor_seen` | No floor was seen beside that end. Film it, or choose another place |
 | `unknown_spot` | Use a room, an ID from the answer or `X,Z` |
+| `still_comparing` | Ask again with the same recordings. Kumo goes on from where it stopped |
 | `too_many_recordings` | Name up to 12 |
 | `home_too_large` | The recordings spread too far for one page. Name fewer |
 

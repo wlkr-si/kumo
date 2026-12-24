@@ -25,6 +25,7 @@ const settings = {
   stride: 1,
   past: 0.15,
   doorHalf: 0.45,
+  widestDoor: 1.2,
   shut: 0.25,
   cornerApart: 0.06,
   cornerFar: 0.6,
@@ -370,6 +371,7 @@ type Space = {
   down: Int16Array
   walls: HomeWall[]
   openings: HomeOpening[]
+  jambs: [Flat, Flat][]
   room: Int16Array
   sizes: number[]
 }
@@ -501,7 +503,7 @@ function joinWalls(parts: Part[]) {
   for (const part of parts) {
     const readings = readWalls(part)
     const alone = readings.map((reading) => settleWall([reading]))
-    endPassages(alone, [part])
+    endPassages(alone, [part], true)
     for (const [n, reading] of readings.entries()) {
       for (const opening of alone[n].openings)
         for (const own of opening.readings)
@@ -856,7 +858,13 @@ function findWalked(openings: HomeOpening[], parts: Part[]) {
   }
 }
 
-function endPassages(walls: HomeWall[], parts: Part[]) {
+function covering(wall: HomeWall, spot: Flat) {
+  const at = dot(spot, wall.along)
+  if (Math.abs(dot(spot, wall.normal) - wall.offset) > settings.wallThickness) return false
+  return wall.seen.some(({ from, to }) => at > from && at < to)
+}
+
+function endPassages(walls: HomeWall[], parts: Part[], walkedOnly = false) {
   const [least, most] = settings.passage
   const paths = parts.map((part) => ({ part, path: pathOf(part) }))
   for (const wall of walls)
@@ -893,7 +901,14 @@ function endPassages(walls: HomeWall[], parts: Part[]) {
         path.some((at, n) => n && gap(at, path[n - 1]) < 4 && crosses(at, path[n - 1], ...ends)),
       )
       const { part } = end
-      if (!walked.length) continue
+      const framed = () =>
+        !walkedOnly &&
+        end.is === 'edge' &&
+        !walls.some((w) => covering(w, between(...ends))) &&
+        gap(...ends) <= settings.widestDoor &&
+        hasLintel(parts, between(...ends)) &&
+        ![0.25, 0.5, 0.75].some((t) => parts.some((p) => stands(p, between(...ends, t))))
+      if (!walked.length && !framed()) continue
       const known = walls.some(
         (w) =>
           Math.abs(dot(w.normal, wall.normal)) > 0.95 &&
@@ -907,8 +922,15 @@ function endPassages(walls: HomeWall[], parts: Part[]) {
     }
 }
 
-function spansPassage(walls: HomeWall[], { kind, wall, ends }: HomeOpening) {
+const hasLintel = (parts: Part[], [x, z]: Flat) =>
+  parts.some((part) =>
+    [2.1, 2.2, 2.3, 2.4].some((y) => throughAt(part, [x, floorOf(part) + y, z], 0.1) === 'met'),
+  )
+
+function isPassage(walls: HomeWall[], parts: Part[], { kind, wall, ends, from, to }: HomeOpening) {
   if (kind !== 'opening') return false
+  const solid = wall.seen.reduce((sum, span) => sum + span.to - span.from, 0)
+  if ((to - from > settings.widestDoor || solid < to - from) && !hasLintel(parts, between(...ends))) return true
   return ends.every((end, n) => {
     const way = n ? -1 : 1
     return walls.some((other) => {
@@ -934,7 +956,7 @@ export function layOut(parts: Part[]): Space {
   pairOpenings(all)
   findWalked(all, parts)
   shutOpenings(walls, all)
-  const openings = all.filter((opening) => !spansPassage(walls, opening))
+  const openings = all.filter((opening) => !isPassage(walls, parts, opening))
   const { x0, z0, x1, z1 } = extentOf(parts, walls)
   const columns = Math.ceil((x1 - x0 + 1) / planCell)
   const rows = Math.ceil((z1 - z0 + 1) / planCell)
@@ -979,12 +1001,15 @@ export function layOut(parts: Part[]): Space {
       fence(grid, right, down, point(wall, stretch[0]), point(wall, stretch[1]), wallMark)
     }
   }
+  const jambs = jambsOf(openings)
+  for (const jamb of jambs) fence(grid, right, down, ...jamb, wallMark)
+  fillWalls(grid, walls, blocked)
   const lines = walls
     .flatMap((wall) => wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]))
     .concat(openings.filter((o) => o.kind !== 'window').map((o) => o.ends))
   const { room, sizes } = splitRooms({ grid, right, down }, parts.map(pathOf), lines)
   clearOutside({ grid, right, down }, room, floorBy)
-  return { parts, grid, floorBy, blocked, right, down, walls, openings, room, sizes }
+  return { parts, grid, floorBy, blocked, right, down, walls, openings, jambs, room, sizes }
 }
 
 function cellIn(part: Part, grid: Grid, [x, z]: Flat) {
@@ -1037,6 +1062,33 @@ function fence(grid: Grid, right: Int16Array, down: Int16Array, a: Flat, b: Flat
       if (crosses(here, [here[0] + planCell, here[1]], a, b)) right[k] = mark
       if (crosses(here, [here[0], here[1] + planCell], a, b)) down[k] = mark
     }
+}
+
+function fillWalls(grid: Grid, walls: HomeWall[], blocked: Uint8Array) {
+  const { columns, rows } = grid
+  for (const wall of walls)
+    for (const { from, to, status } of wallPieces(wall)) {
+      if (status !== 'observed') continue
+      const steps = Math.ceil((to - from) / (planCell / 2))
+      for (let n = 0; n <= steps; n++)
+        for (const behind of [0.01, 0.035, 0.06]) {
+          const [x, z] = point(wall, from + ((to - from) * n) / Math.max(1, steps))
+          const k = cellAt(grid, [x - wall.normal[0] * behind, z - wall.normal[1] * behind])
+          if (k < 0 || k >= columns * rows) continue
+          const [cx, cz] = centreOf(grid, k)
+          if (cx * wall.normal[0] + cz * wall.normal[1] < wall.offset) blocked[k] = 1
+        }
+    }
+}
+
+function jambsOf(openings: HomeOpening[]) {
+  return openings.filter(isOpen).flatMap(({ ends, other, wall }) =>
+    ends.map((end): [Flat, Flat] => {
+      const back: Flat = [end[0] - wall.normal[0] * 0.15, end[1] - wall.normal[1] * 0.15]
+      const far = other ? other.ends.reduce((a, b) => (gap(b, end) < gap(a, end) ? b : a)) : back
+      return [end, far]
+    }),
+  )
 }
 
 type Fences = { grid: Grid; right: Int16Array; down: Int16Array }
@@ -1809,7 +1861,13 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
     for (const other of thing.readings) {
       if (other.part === thing.part || !isWhole(thing) || !isWhole(other)) continue
       const metres = gap(middle, between(other.corners[0], other.corners[2]))
-      if (metres < settings.cornerApart + joinDoubt(thing.part, other.part)) continue
+      const loose = [thing, other].reduce(
+        (sum, { size }) =>
+          sum +
+          Math.hypot(...[size.width, size.depth].map((m) => (m && m.high !== null ? (m.high - m.low) / 4 : 0))),
+        0,
+      )
+      if (metres < settings.cornerApart + joinDoubt(thing.part, other.part) + loose) continue
       out.push({
         about: [thing.id],
         at: middle,
@@ -2135,10 +2193,10 @@ function findPath({ space, open, far }: Walk, starts: number[], goals: number[])
 }
 
 function straighten({ space, open, far }: Walk, path: Flat[]) {
-  const { grid, walls } = space
-  const solid = walls.flatMap((wall) =>
-    wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]),
-  )
+  const { grid, walls, jambs } = space
+  const solid = walls
+    .flatMap((wall) => wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]))
+    .concat(jambs)
   const need = (a: Flat, b: Flat) => {
     let nearest = Infinity
     let unknown = 0
@@ -2293,7 +2351,7 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
     through: passes.map(({ door }) => ({ id: door.id, walked: door.walked.length > 0 })),
     unknown: unknown.map((u) => ({ ...u, metres: round(u.metres) })).filter((u) => u.metres >= 0.02),
     joinErrorMetres: missing ? null : round(joinError),
-    basis: 'Along floor a camera saw, kept 0.2 m or more from walls and furniture where there is room. It is not a promise that the way is clear at every height.',
+    basis: 'Along floor a camera saw, kept about 0.2 m or more from walls and furniture where there is room. It is not a promise that the way is clear at every height.',
   }
 }
 
@@ -2586,7 +2644,7 @@ function describeStorey(storey: Storey) {
             const size = wallLength(wall)
             const others = [...(faced[walls.indexOf(wall)] ?? [])].some(([r, m]) => r !== n && m > 0.4)
             const inThisRoom = `about ${here.toFixed(1)} m`
-            if (told.has(wall)) return { id: wall.id, inThisRoom }
+            if (told.has(wall)) return { id: wall.id, say: say(size), inThisRoom }
             told.add(wall)
             return {
               id: wall.id,

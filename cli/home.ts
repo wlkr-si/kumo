@@ -332,12 +332,21 @@ async function readKept(path: string) {
 
 export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string }
 
+const longestName = 26
+
 function distinct(inputs: Input[]) {
+  const full = new Map(inputs.map(({ recordingId, name }) => [recordingId, name]))
+  for (const input of inputs) {
+    const letters = [...input.name]
+    if (letters.length > longestName)
+      input.name = `${letters.slice(0, 14).join('').trim()}…${letters.slice(-9).join('').trim()}`
+  }
   const used = new Map<string, number>()
   for (const { name } of inputs) used.set(name, (used.get(name) ?? 0) + 1)
   for (const input of inputs)
     if ((used.get(input.name) ?? 0) > 1)
       input.name = `${input.name} ${input.recordingId.replace(/^kumo1-/, '').slice(0, 6)}`
+  return full
 }
 
 export async function renderHome(
@@ -361,7 +370,7 @@ export async function renderHome(
       'request',
       { recordings: inputs.map((i) => i.name) },
     )
-  distinct(inputs)
+  const full = distinct(inputs)
   const read = new Map<string, HomeSource>()
   const members: Input[] = []
   for (const input of inputs)
@@ -415,6 +424,10 @@ export async function renderHome(
     recordingId: `home-${createHash('sha256').update(recordings).digest('hex').slice(0, 16)}`,
     ...(place ? { place } : {}),
     ...answer,
+    joins: answer.joins.map((j) => {
+      const name = full.get(j.recordingId)
+      return name === j.recording ? j : { ...j, fullName: name }
+    }),
     ...(leftOut.length ? { leftOut } : {}),
     ...(distance ? { distance } : {}),
     ...(route ? { route: route.found } : {}),
