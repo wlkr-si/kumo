@@ -18,7 +18,7 @@ import { findRoom, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
-import { pictures } from '../core/drawoverlay.ts'
+import { forReply, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
 import { axes } from '../core/size.ts'
@@ -215,7 +215,7 @@ function overlayTool(server: McpServer) {
     'show_proposal',
     {
       description:
-        'Show one revision of a proposal on the room: the plan from above, a 3D view and an original photograph, with the same pink marks and labels in each. Use it to show where equipment goes and how a path runs. Pink is proposed and not in the room. A thin pale line is behind something, and a hollow one may be. Each picture lists, for every item, the share that is visible, hidden, unknown or outside. Say so when much of an item is hidden or unknown. Kumo chooses the photograph and the angle and says why. Pass frame or view, a view_room reference, to choose. Ask for fewer pictures for sharper ones. omitted says why a picture is missing. Never describe one that was not returned. Pass a reference back as the arguments to draw that picture again.',
+        'Show one revision of a proposal on the room: the plan from above, a 3D view and an original photograph, with the same pink marks and labels in each. Use it to show where equipment goes and how a path runs. Pink is proposed and not in the room. A thin pale line is behind something, and a hollow one may be. Each picture lists, for every item, the share that is visible, hidden, unknown or outside, good to within sharesWithin. Say so when much of an item is hidden or unknown. A mark without a name carries a number, the same in every picture, listed below it. unnamed counts marks with neither. Kumo chooses the photograph and the angle and says why. Pass frame or view, a view_room reference, to choose. Ask for fewer pictures for sharper ones. omitted says why a picture is missing. Never describe one that was not returned. Pass a reference back as the arguments to draw that picture again.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -233,14 +233,8 @@ function overlayTool(server: McpServer) {
         const { made, answer } = await renderOverlay(path, ask, async (_, count) => ({
           most: count > 1 ? mostSetBytes : mostImageBytes,
         }))
-        const summary = made.map(({ picture: { camera: _, items, ...rest } }) => ({
-          ...rest,
-          items: items.map(({ image: _, ...item }) => item),
-        }))
-        const result = reply({ ...answer, pictures: made.map(({ picture }) => picture) }, undefined, {
-          ...answer,
-          pictures: summary,
-        })
+        const { data, text } = forReply(made.map(({ picture }) => picture))
+        const result = reply({ ...answer, ...data }, undefined, { ...answer, pictures: text })
         for (const { picture, jpeg } of made)
           if (jpeg)
             result.content.push(

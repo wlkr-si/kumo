@@ -87,8 +87,19 @@ export async function renderOverlay(
       const { backdrop } = drawing
       const whole =
         rendered && backdrop ? { ...drawing, backdrop: { ...backdrop, data: png(rendered) } } : drawing
-      const { jpeg } = await drawMarks(whole, out, most)
-      made.push({ picture: { ...result, ...(out ? { path: out } : {}) }, jpeg })
+      const { jpeg, width } = await drawMarks(whole, out, most)
+      const scale = width / result.width
+      const smaller = {
+        shownScale: Math.round(scale * 1000) / 1000,
+        notes: [
+          ...((result.notes as string[] | undefined) ?? []),
+          'This copy was made smaller to fit in the reply. Multiply camera and image pixels by shownScale to find them in it.',
+        ],
+      }
+      made.push({
+        picture: { ...result, ...(scale < 1 ? smaller : {}), ...(out ? { path: out } : {}) },
+        jpeg,
+      })
     }
     const { proposal, alternative, revision, latestRevision } = proposed
     return {

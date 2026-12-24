@@ -2,18 +2,20 @@ import {
   lookAt,
   overview,
   type PerspectiveCamera,
+  placeAt,
   type PlanCamera,
   project,
   readPerspective,
   resized,
 } from './camera.ts'
-import type { Scan, XYZ } from './capture.ts'
-import type { Box, Surface } from './geometry.ts'
+import { classes, type Scan, type XYZ } from './capture.ts'
+import type { Point } from './drawing.ts'
+import type { Box } from './geometry.ts'
 import type { geometryOf } from './proposal.ts'
-import { type Geometry, load, locate, render } from './render.ts'
+import { type DepthMap, depthMap, type Geometry, load, render } from './render.ts'
 import { Refusal } from './select.ts'
 import { type Pixel, toStored, type Turn, uprightTurn } from './upright.ts'
-import { meshView, roomView } from './view.ts'
+import { meshView, type RoomCloud, roomView } from './view.ts'
 
 export type Layout = ReturnType<typeof geometryOf>
 export type Item =
@@ -21,32 +23,39 @@ export type Item =
   | { type: 'path'; id: string; name: string; path: Layout['paths'][number] }
   | { type: 'point'; id: string; name: string; point: Layout['points'][number] }
 export type State = 'visible' | 'hidden' | 'unknown' | 'outside'
-export type Seen = { state: State; by?: string }
-export type Sight = (point: XYZ) => Seen
-export type Run = { state: State; points: XYZ[] }
-export type Face = { visible: XYZ[][]; inside: XYZ[][]; normal: XYZ; corners: XYZ[] }
 export type Shares = Record<State, number>
-export type Trace = { shares: Shares; hiddenBy: string[]; runs: Run[]; faces: Face[] }
+export type Run = { state: State; points: Point[] }
+export type Face = { ring: Point[]; clear: Point[][]; normal: XYZ; pixels: number }
+export type Trace = {
+  shares: Shares
+  because: string[]
+  runs: Run[]
+  faces: Face[]
+  dots: { at: Point; state: State }[]
+  within: number
+}
 
 const limits = {
   items: 200,
   points: 2000,
-  stepMetres: 0.03,
-  stepPixels: 12,
-  samples: 400,
-  cellPixels: 18,
-  cells: [2, 9],
-  bisections: 7,
-  specklePixels: 3,
-  speckleMetres: 0.01,
+  samples: 3_000_000,
+  lineSamples: 300_000,
+  faceSamples: 400,
+  linePixels: 1.5,
+  speckPixels: 4,
+  onSurfaceMetres: 0.03,
+  grazeMetres: 0.3,
   gapMetres: 0.05,
   gapFraction: 0.03,
   readings: 5,
   behindMetres: 0.002,
   edgeFraction: 0.02,
   shortlist: 6,
-  frames: 400,
-  coneRadians: 1.2,
+  depthReads: 150,
+  coarseFrames: 90,
+  trialWidth: 240,
+  trialSamples: 40_000,
+  spreadItems: 40,
   unknownWorth: 0.3,
   wideFraction: 0.35,
 }
@@ -56,6 +65,9 @@ const viewing = {
   azimuths: 12,
   elevations: [28, 40, 52],
   least: 0.9,
+  points: 120_000,
+  finalists: 10,
+  samples: 12_000_000,
 }
 const states: State[] = ['visible', 'hidden', 'unknown', 'outside']
 const radians = Math.PI / 180
@@ -67,6 +79,11 @@ export const between = (a: XYZ, b: XYZ, t: number): XYZ =>
   t === 1 ? b : [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 const angle = (cosine: number) => Math.acos(Math.min(1, Math.max(-1, cosine)))
 const eyeOf = ({ pose }: PerspectiveCamera): XYZ => [pose[12], pose[13], pose[14]]
+const cross = (a: XYZ, b: XYZ): XYZ => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+]
 
 export function itemsOf({ boxes, points, paths }: Layout): Item[] {
   const items: Item[] = [
@@ -163,229 +180,598 @@ export function uprightCamera(scan: Pick<Scan, 'frames'>, index: number) {
   }
 }
 
-type Reading = (camera: PerspectiveCamera, point: XYZ) => 'front' | 'clear' | null
+export type AnyCamera = PerspectiveCamera | PlanCamera
+export type Bounds = [number, number, number, number]
+type Plane = { normal: XYZ; offset: number }
+type Look = (x: number, y: number, depth: number, height: number) => number
+type Sight = {
+  look: Look
+  reasons: { state: State; by?: string }[]
+  code: (state: State, by?: string) => number
+}
+type Prepared = { index: number; box: Layout['boxes'][number]; bounds: Bounds; near: number; code: number }
 
-export async function depthReading(scan: Scan, index: number, turn: Turn): Promise<Reading> {
-  const f = scan.frames[index]
-  const count = f.width * f.height
-  const bytes = (await scan.source.bytes(f.offset, 5 * count)).slice()
-  const depth = new DataView(bytes.buffer)
-  return (camera, point) => {
-    const at = project({ ...camera, near: 0, far: Infinity }, point)
-    if (!at) return null
-    const [w, h] = turn % 180 ? [f.imageHeight, f.imageWidth] : [f.imageWidth, f.imageHeight]
-    const full: Pixel = [((at.x + 0.5) * w) / camera.width - 0.5, ((at.y + 0.5) * h) / camera.height - 0.5]
-    const [sx, sy] = toStored(f, turn, full)
-    const gx = Math.round((sx * f.width) / f.imageWidth),
-      gy = Math.round((sy * f.height) / f.imageHeight)
-    const gap = Math.max(limits.gapMetres, limits.gapFraction * at.depth)
-    let readings = 0,
-      nearer = 0
-    for (let y = gy - 1; y <= gy + 1; y++)
-      for (let x = gx - 1; x <= gx + 1; x++) {
-        if (x < 0 || y < 0 || x >= f.width || y >= f.height) continue
-        const k = y * f.width + x
-        const d = depth.getFloat32(4 * k, true)
-        if (!Number.isFinite(d) || d <= 0 || !bytes[4 * count + k] || bytes[4 * count + k] > 2) continue
-        readings++
-        if (d < at.depth - gap) nearer++
-      }
-    if (readings < limits.readings || (nearer && nearer < readings)) return null
-    return nearer ? 'front' : 'clear'
+const visibleCode = 1
+
+const wholePicture = ({ width, height }: AnyCamera): Bounds => [-0.5, -0.5, width - 0.5, height - 0.5]
+
+function planesOf(camera: AnyCamera, [x0, y0, x1, y1]: Bounds): Plane[] {
+  if (camera.kind === 'plan') {
+    const { origin, pixelsPerMetre: scale } = camera
+    return [
+      { normal: [1, 0, 0], offset: origin[0] + x0 / scale },
+      { normal: [-1, 0, 0], offset: -(origin[0] + x1 / scale) },
+      { normal: [0, 0, 1], offset: origin[1] + y0 / scale },
+      { normal: [0, 0, -1], offset: -(origin[1] + y1 / scale) },
+    ]
   }
-}
-
-function coneAround(eye: XYZ, points: XYZ[]) {
-  const rays = points.flatMap((p) => {
-    const ray = minus(p, eye)
-    const far = length(ray)
-    return far > 1e-6 ? [between([0, 0, 0], ray, 1 / far)] : []
-  })
-  const sum = [0, 1, 2].map((k) => rays.reduce((n, ray) => n + ray[k], 0)) as XYZ
-  if (length(sum) < 1e-6) return null
-  const axis = between([0, 0, 0], sum, 1 / length(sum))
-  const wide = Math.max(...rays.map((ray) => angle(dot(ray, axis))))
-  return wide > limits.coneRadians ? null : { axis, wide }
-}
-
-export function narrowed(geometry: Geometry | null, camera: PerspectiveCamera, items: Item[]) {
   const eye = eyeOf(camera)
-  const cone = coneAround(eye, items.flatMap(outlineOf))
-  if (!geometry || !cone) return geometry
-  const reaches = (x: number, y: number, z: number, size: number) => {
-    const ray: XYZ = [x - eye[0], y - eye[1], z - eye[2]]
-    const far = length(ray),
-      reach = size + limits.gapMetres
-    if (far <= reach) return true
-    return angle(dot(ray, cone.axis) / far) <= cone.wide + Math.asin(reach / far)
-  }
-  if (geometry.look === 'surface') {
-    const { positions: p, indices, categories } = geometry.mesh
-    const kept: number[] = []
-    for (let i = 0; i < categories.length; i++) {
-      const [a, b, c] = [0, 1, 2].map((k) => 3 * indices[3 * i + k])
-      const edge = (q: number) => Math.hypot(p[q] - p[a], p[q + 1] - p[a + 1], p[q + 2] - p[a + 2])
-      if (reaches(p[a], p[a + 1], p[a + 2], Math.max(edge(b), edge(c)))) kept.push(i)
+  const corners = [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ].map(([x, y]) => minus(placeAt(camera, x, y, 1), eye))
+  const middle = minus(placeAt(camera, (x0 + x1) / 2, (y0 + y1) / 2, 1), eye)
+  const sides = corners.map((corner, i): Plane => {
+    const normal = cross(corner, corners[(i + 1) % 4])
+    const inward = between([0, 0, 0], normal, (dot(normal, middle) < 0 ? -1 : 1) / length(normal))
+    return { normal: inward, offset: dot(inward, eye) }
+  })
+  const forward: XYZ = [-camera.pose[8], -camera.pose[9], -camera.pose[10]]
+  return [{ normal: forward, offset: dot(forward, eye) + camera.near }, ...sides]
+}
+
+function clipRing(ring: XYZ[], planes: Plane[]) {
+  let kept = ring
+  for (const { normal, offset } of planes) {
+    const next: XYZ[] = []
+    for (const [i, a] of kept.entries()) {
+      const b = kept[(i + 1) % kept.length]
+      const p = dot(normal, a) - offset,
+        q = dot(normal, b) - offset
+      if (p >= 0) next.push(a)
+      if (p >= 0 !== q >= 0) next.push(between(a, b, p / (p - q)))
     }
-    const triple = (values: Uint32Array | Float32Array) =>
-      kept.flatMap((i) => [...values.subarray(3 * i, 3 * i + 3)])
-    const mesh: Surface = {
-      ...geometry.mesh,
-      indices: new Uint32Array(triple(indices)),
-      categories: Uint8Array.from(kept, (i) => categories[i]),
-    }
-    return { ...geometry, mesh, normals: new Float32Array(triple(geometry.normals)) } as Geometry
+    kept = next
+    if (kept.length < 3) return []
   }
-  const { cloud } = geometry
-  const kept: number[] = []
-  for (let i = 0; i < cloud.radii.length; i++)
-    if (
-      reaches(cloud.positions[3 * i], cloud.positions[3 * i + 1], cloud.positions[3 * i + 2], cloud.radii[i])
+  return kept
+}
+
+function clipLine(a: XYZ, b: XYZ, planes: Plane[]): [number, number] | null {
+  let from = 0,
+    to = 1
+  for (const { normal, offset } of planes) {
+    const p = dot(normal, a) - offset,
+      q = dot(normal, b) - offset
+    if (p < 0 && q < 0) return null
+    if (p < 0) from = Math.max(from, p / (p - q))
+    if (q < 0) to = Math.min(to, p / (p - q))
+  }
+  return to >= from ? [from, to] : null
+}
+
+const pointsOn = (camera: AnyCamera, points: XYZ[]) =>
+  points.flatMap((point): Point[] => {
+    const at = project(camera, point)
+    return at ? [[at.x, at.y]] : []
+  })
+
+function areaOf(ring: XYZ[]) {
+  let sum: XYZ = [0, 0, 0]
+  for (let i = 2; i < ring.length; i++) {
+    const part = cross(minus(ring[i - 1], ring[0]), minus(ring[i], ring[0]))
+    sum = [sum[0] + part[0], sum[1] + part[1], sum[2] + part[2]]
+  }
+  return length(sum) / 2
+}
+
+function flatArea(ring: Point[]) {
+  let sum = 0
+  for (const [i, [x, y]] of ring.entries()) {
+    const [u, v] = ring[(i + 1) % ring.length]
+    sum += x * v - u * y
+  }
+  return Math.abs(sum) / 2
+}
+
+const sides = [0, 1, 2].flatMap((axis) =>
+  [0, 1].map((side) => {
+    const [u, v] = [1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3)]
+    const base = side << axis
+    return [base, base + u, base + u + v, base + v]
+  }),
+)
+
+function facing(camera: AnyCamera, box: Layout['boxes'][number]) {
+  return sides.flatMap((side) => {
+    const corners = side.map((i) => box.corners[i])
+    const middle = between(corners[0], corners[2], 0.5)
+    const out = minus(middle, box.centre)
+    const normal = between([0, 0, 0], out, 1 / length(out))
+    const toward = camera.kind === 'plan' ? normal[1] : dot(normal, minus(eyeOf(camera), middle))
+    return toward > 1e-6 ? [{ side, corners, normal }] : []
+  })
+}
+
+export function around(camera: PerspectiveCamera, items: Item[]) {
+  const eye = eyeOf(camera)
+  return items.find((item) => {
+    if (item.type !== 'equipment') return false
+    const { pose: m, width, height, depth, centre } = item.box
+    const d = minus(eye, centre)
+    return [width, height, depth].every(
+      (side, k) =>
+        Math.abs(m[4 * k] * d[0] + m[4 * k + 1] * d[1] + m[4 * k + 2] * d[2]) <= side / 2 + camera.near,
     )
-      kept.push(i)
-  const triple = (values: Float32Array | Int8Array) =>
-    kept.flatMap((i) => [...values.subarray(3 * i, 3 * i + 3)])
-  return {
-    look: 'colour',
-    cloud: {
-      ...cloud,
-      positions: new Float32Array(triple(cloud.positions)),
-      normals: new Int8Array(triple(cloud.normals)),
-      radii: Float32Array.from(kept, (i) => cloud.radii[i]),
-      confidence: Uint8Array.from(kept, (i) => cloud.confidence[i]),
-    },
-  } as Geometry
+  })
 }
 
-function insideBox({ pose: m, width, height, depth }: Layout['boxes'][number], eye: XYZ, point: XYZ) {
-  const local = (p: XYZ): XYZ => {
-    const d: XYZ = [p[0] - m[12], p[1] - m[13], p[2] - m[14]]
-    return [0, 4, 8].map((k) => m[k] * d[0] + m[k + 1] * d[1] + m[k + 2] * d[2]) as XYZ
-  }
-  const from = local(eye),
-    ray = minus(local(point), from)
-  let enter = 0,
-    leave = 1
-  for (const [k, side] of [width, height, depth].entries()) {
-    if (Math.abs(ray[k]) < 1e-9) {
-      if (Math.abs(from[k]) >= side / 2) return false
-      continue
+function drawable(camera: AnyCamera, items: Item[], bounds = wholePicture(camera)) {
+  const planes = planesOf(camera, bounds)
+  return items.some((item) => {
+    if (item.type === 'equipment')
+      return facing(camera, item.box).some(({ corners }) => clipRing(corners, planes).length)
+    const line = outlineOf(item)
+    if (line.length === 1) return !!clipLine(line[0], line[0], planes)
+    return line.slice(1).some((b, i) => clipLine(line[i], b, planes))
+  })
+}
+
+type Range = { width: number; low: Float32Array; high: Float32Array; at: (x: number, y: number) => number }
+
+export async function depthRange(
+  scan: Scan,
+  index: number,
+  turn: Turn,
+  camera: PerspectiveCamera,
+): Promise<Range> {
+  const f = scan.frames[index]
+  const { width: w, height: h } = f
+  const count = w * h
+  const bytes = (await scan.source.bytes(f.offset, 5 * count)).slice()
+  const depth = new Float32Array(bytes.buffer, 0, count)
+  const sure = bytes.subarray(4 * count)
+  const low = new Float32Array(count),
+    high = new Float32Array(count)
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      let least = Infinity,
+        most = 0,
+        readings = 0
+      for (let v = Math.max(0, y - 1); v <= Math.min(h - 1, y + 1); v++)
+        for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++) {
+          const k = v * w + u
+          const d = depth[k]
+          if (!(d > 0 && d < Infinity) || !sure[k] || sure[k] > 2) continue
+          readings++
+          if (d < least) least = d
+          if (d > most) most = d
+        }
+      if (readings < limits.readings) continue
+      low[y * w + x] = least
+      high[y * w + x] = most
     }
-    const [a, b] = [(-side / 2 - from[k]) / ray[k], (side / 2 - from[k]) / ray[k]]
-    enter = Math.max(enter, Math.min(a, b))
-    leave = Math.min(leave, Math.max(a, b))
+  const [wide, tall] = turn % 180 ? [f.imageHeight, f.imageWidth] : [f.imageWidth, f.imageHeight]
+  const place = (x: number, y: number): Pixel => {
+    const full: Pixel = [((x + 0.5) * wide) / camera.width - 0.5, ((y + 0.5) * tall) / camera.height - 0.5]
+    const [u, v] = toStored(f, turn, full)
+    return [(u * w) / f.imageWidth, (v * h) / f.imageHeight]
   }
-  return leave > enter && (1 - enter) * length(ray) > limits.behindMetres
+  const [o, a, b] = [place(0, 0), place(1, 0), place(0, 1)]
+  const at = (x: number, y: number) => {
+    const u = Math.round(o[0] + (a[0] - o[0]) * x + (b[0] - o[0]) * y),
+      v = Math.round(o[1] + (a[1] - o[1]) * x + (b[1] - o[1]) * y)
+    return u < 0 || v < 0 || u >= w || v >= h ? -1 : v * w + u
+  }
+  return { width: w, low, high, at }
 }
 
-export function planSight(camera: PlanCamera): Sight {
-  return (point) => ({ state: project(camera, point)?.inside ? 'visible' : 'outside' })
+function reading(range: Range, x: number, y: number, depth: number) {
+  const k = range.at(x, y)
+  if (k < 0 || !range.high[k]) return null
+  const nearer = depth - Math.max(limits.gapMetres, limits.gapFraction * depth)
+  return range.high[k] < nearer ? 'front' : range.low[k] >= nearer ? 'clear' : null
 }
+
+export type Layer = { geometry: Geometry; map: DepthMap }
+
+function layerLook(camera: PerspectiveCamera, { geometry, map }: Layer) {
+  const { width, height, pose: m } = camera
+  const [fx, fy, cx, cy] = camera.intrinsics
+  const surface = geometry.look === 'surface'
+  const normals = surface ? geometry.normals : geometry.cloud.normals
+  const scale = surface ? 1 : 1 / 127
+  return (x: number, y: number, depth: number) => {
+    const u = Math.min(width - 1, Math.max(0, Math.round(x))),
+      v = Math.min(height - 1, Math.max(0, Math.round(y)))
+    const at = v * width + u
+    const d = map.depth[at]
+    if (!(d < Infinity)) return -2
+    const gap = depth - d
+    if (gap <= limits.onSurfaceMetres) return -1
+    const n = 3 * map.source[at]
+    if (gap <= limits.grazeMetres) {
+      const rx = (u - cx) / fx,
+        ry = (cy - v) / fy
+      const slope =
+        normals[n] * (m[0] * rx + m[4] * ry - m[8]) +
+        normals[n + 1] * (m[1] * rx + m[5] * ry - m[9]) +
+        normals[n + 2] * (m[2] * rx + m[6] * ry - m[10])
+      if (gap * Math.abs(slope) * scale <= limits.onSurfaceMetres) return -1
+    }
+    return surface ? geometry.mesh.categories[n / 3] : 0
+  }
+}
+
+function newSight(make: (code: Sight['code']) => Look): Sight {
+  const reasons: Sight['reasons'] = [{ state: 'outside' }, { state: 'visible' }]
+  const known = new Map<string, number>()
+  const code = (state: State, by?: string) => {
+    const key = `${state} ${by}`
+    const at = known.get(key) ?? reasons.push({ state, by }) - 1
+    known.set(key, at)
+    return at
+  }
+  return { look: make(code), reasons, code }
+}
+
+const planSight = () => newSight(() => () => visibleCode)
 
 export function sightFrom(
   camera: PerspectiveCamera,
-  near: Geometry | null,
-  cutY: number | null,
-  boxes: Layout['boxes'],
-  { reading, backup }: { reading?: Reading; backup?: Geometry | null } = {},
+  layers: Layer[],
+  { cutY = null, range }: { cutY?: number | null; range?: Range } = {},
 ): Sight {
-  const eye = eyeOf(camera)
-  return (point) => {
-    const at = project({ ...camera, near: 0, far: Infinity }, point)
-    if (!at?.inside) return { state: 'outside' }
-    const cover = boxes.find((box) => insideBox(box, eye, point))
-    if (cover) return { state: 'hidden', by: `${cover.name} (proposed)` }
-    let found = near && locate(camera, near, cutY, point)
-    if (backup && found?.state === 'open' && !found.drawn) found = locate(camera, backup, cutY, point)
-    if (found?.state === 'cut_away') return { state: 'unknown', by: 'it is above the cut in this view' }
-    const shown = reading?.(camera, point) ?? null
-    const blocked =
-      found?.state === 'hidden' || (!!reading && !!found && 'pastLeftOut' in found && found.pastLeftOut)
-    if (blocked) {
-      if (shown === 'clear') return { state: 'unknown', by: 'the scan and this photograph disagree' }
-      const what = found && 'drawn' in found && found.state === 'hidden' ? found.drawn : null
-      const named = what && 'class' in what && what.class !== 'unknown'
-      return { state: 'hidden', by: named ? `a scanned ${what.class}` : 'a scanned surface' }
+  return newSight((code) => {
+    const looks = layers.map((layer) => layerLook(camera, layer))
+    const behind = classes.map((name) =>
+      code('hidden', name === 'unknown' ? 'a scanned surface' : `a scanned ${name}`),
+    )
+    const nearer = code('hidden', 'something nearer in the photograph')
+    const disagree = code('unknown', 'the scan and this photograph disagree')
+    const nothing = code('unknown', 'nothing was scanned along this line')
+    const above = code('unknown', 'it is above the cut in this view')
+    return (x, y, depth, height) => {
+      if (cutY !== null && height > cutY) return above
+      let found = -2
+      for (const look of looks) {
+        found = look(x, y, depth)
+        if (found !== -2) break
+      }
+      const shown = range ? reading(range, x, y, depth) : null
+      if (found >= 0) return shown === 'clear' ? disagree : (behind[found] ?? behind[0])
+      if (shown === 'front') return nearer
+      return found === -1 || shown === 'clear' ? visibleCode : nothing
     }
-    if (shown === 'front') return { state: 'hidden', by: 'something nearer in the photograph' }
-    const met =
-      found && 'drawn' in found && (found.drawn || found.state === 'visible' || found.state === 'left_out')
-    return met || shown === 'clear'
-      ? { state: 'visible' }
-      : { state: 'unknown', by: 'nothing was scanned along this line' }
+  })
+}
+
+function boundsOf(points: Point[]): Bounds {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity]
+  for (const [x, y] of points) {
+    x0 = Math.min(x0, x)
+    y0 = Math.min(y0, y)
+    x1 = Math.max(x1, x)
+    y1 = Math.max(y1, y)
+  }
+  return [x0, y0, x1, y1]
+}
+
+function coveredBy(camera: PerspectiveCamera, look: Look, covers: Prepared[]): Look {
+  if (!covers.length) return look
+  const { pose: m } = camera
+  const eye = eyeOf(camera)
+  const [fx, fy, cx, cy] = camera.intrinsics
+  const boxes = covers.map(({ box, bounds, near, code }) => {
+    const { pose: p, width, height, depth, centre } = box
+    const d = minus(eye, centre)
+    const axes = [0, 4, 8].map((k): XYZ => [p[k], p[k + 1], p[k + 2]])
+    const turned = axes.map((axis) =>
+      [0, 4, 8].map((k) => axis[0] * m[k] + axis[1] * m[k + 1] + axis[2] * m[k + 2]),
+    )
+    return {
+      bounds,
+      near,
+      code,
+      half: [width / 2, height / 2, depth / 2],
+      from: axes.map((axis) => dot(axis, d)),
+      turned,
+    }
+  })
+  return (x, y, depth, height) => {
+    const rx = (x - cx) / fx,
+      ry = (cy - y) / fy
+    const most = depth - limits.behindMetres / Math.sqrt(rx * rx + ry * ry + 1)
+    for (const { bounds, near, code, half, from, turned } of boxes) {
+      if (near >= most || x < bounds[0] || y < bounds[1] || x > bounds[2] || y > bounds[3]) continue
+      let enter = 0,
+        leave = depth
+      for (let k = 0; k < 3; k++) {
+        const ray = turned[k][0] * rx + turned[k][1] * ry - turned[k][2]
+        if (Math.abs(ray) < 1e-9) {
+          if (Math.abs(from[k]) >= half[k]) leave = -1
+          continue
+        }
+        const a = (-half[k] - from[k]) / ray,
+          b = (half[k] - from[k]) / ray
+        enter = Math.max(enter, Math.min(a, b))
+        leave = Math.min(leave, Math.max(a, b))
+      }
+      if (leave > enter && enter < most) return code
+    }
+    return look(x, y, depth, height)
   }
 }
 
-function turning(sight: Sight, a: XYZ, b: XYZ, holds: (seen: Seen) => boolean) {
-  let low = 0,
-    high = 1
-  for (let i = 0; i < limits.bisections; i++) {
-    const t = (low + high) / 2
-    if (holds(sight(between(a, b, t)))) low = t
-    else high = t
+function steadied(cells: Uint16Array, wide: number) {
+  const next = cells.slice()
+  const around = [-wide - 1, -wide, -wide + 1, -1, 0, 1, wide - 1, wide, wide + 1]
+  let borders = 0
+  for (let at = wide + 1; at < cells.length - wide - 1; at++) {
+    const own = cells[at]
+    if (!own) continue
+    const right = cells[at + 1],
+      below = cells[at + wide]
+    const left = cells[at - 1],
+      over = cells[at - wide]
+    if (
+      (right === own || !right) &&
+      (below === own || !below) &&
+      (left === own || !left) &&
+      (over === own || !over)
+    )
+      continue
+    borders++
+    let best = own,
+      most = 0
+    for (const a of around) {
+      const code = cells[at + a]
+      if (!code || code === best) continue
+      let votes = 0,
+        mine = 0
+      for (const b of around) {
+        if (cells[at + b] === code) votes++
+        if (cells[at + b] === own) mine++
+      }
+      if (votes > Math.max(most, mine)) {
+        best = code
+        most = votes
+      }
+    }
+    next[at] = best
   }
-  return between(a, b, (low + high) / 2)
+  return { cells: next, borders }
 }
 
-type AnyCamera = PerspectiveCamera | PlanCamera
-
-const pixels = (camera: AnyCamera, a: XYZ, b: XYZ) => {
-  const [p, q] = [a, b].map((v) => project(camera, v))
-  return p && q ? Math.hypot(p.x - q.x, p.y - q.y) : camera.width
+function simplified(ring: Point[], tolerance: number) {
+  if (ring.length < 5) return ring
+  const far = ring.reduce(
+    (best, [x, y], i) =>
+      Math.hypot(x - ring[0][0], y - ring[0][1]) >
+      Math.hypot(ring[best][0] - ring[0][0], ring[best][1] - ring[0][1])
+        ? i
+        : best,
+    0,
+  )
+  const closed = [...ring, ring[0]]
+  const keep = new Uint8Array(closed.length)
+  keep[0] = keep[far] = 1
+  const spans = [
+    [0, far],
+    [far, ring.length],
+  ]
+  for (let span = spans.pop(); span; span = spans.pop()) {
+    const [from, to] = span
+    const [ax, ay] = closed[from],
+      [bx, by] = closed[to]
+    const long = Math.hypot(bx - ax, by - ay)
+    let worst = tolerance,
+      at = -1
+    for (let i = from + 1; i < to; i++) {
+      const [x, y] = closed[i]
+      const off = long
+        ? Math.abs((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / long
+        : Math.hypot(x - ax, y - ay)
+      if (off > worst) {
+        worst = off
+        at = i
+      }
+    }
+    if (at < 0) continue
+    keep[at] = 1
+    spans.push([from, at], [at, to])
+  }
+  return ring.filter((_, i) => keep[i])
 }
 
-function tracePath(camera: AnyCamera, line: XYZ[], sight: Sight, note: (seen: Seen) => void) {
-  const total = line.slice(1).reduce((n, b, i) => n + length(minus(b, line[i])), 0)
-  const step = Math.max(limits.stepMetres, total / limits.samples)
-  const lengths: Shares = { visible: 0, hidden: 0, unknown: 0, outside: 0 }
-  const runs: Run[] = []
-  const extend = (state: State, a: XYZ, b: XYZ) => {
-    lengths[state] += length(minus(b, a))
-    const last = runs.at(-1)
-    if (last?.state === state) last.points.push(b)
-    else runs.push({ state, points: [a, b] })
+function ringsOf(cells: Uint16Array, wide: number, code: number) {
+  const next = new Map<number, number[]>()
+  const link = (from: number, to: number) => {
+    const known = next.get(from)
+    if (known) known.push(to)
+    else next.set(from, [to])
   }
-  let seen = sight(line[0])
-  note(seen)
+  for (let at = 0; at < cells.length; at++) {
+    if (cells[at] !== code) continue
+    if (cells[at - wide] !== code) link(at, at + 1)
+    if (cells[at + 1] !== code) link(at + 1, at + wide + 1)
+    if (cells[at + wide] !== code) link(at + wide + 1, at + wide)
+    if (cells[at - 1] !== code) link(at + wide, at)
+  }
+  const rings: Point[][] = []
+  for (const start of next.keys()) {
+    while (next.get(start)?.length) {
+      const ring: Point[] = []
+      let at = start,
+        step = 0
+      do {
+        const ways = next.get(at) as number[]
+        const turn = ways.length > 1 ? ways.findIndex((to) => to - at !== step) : 0
+        const [to] = ways.splice(Math.max(0, turn), 1)
+        if (to - at !== step) ring.push([at % wide, Math.floor(at / wide)])
+        step = to - at
+        at = to
+      } while (at !== start)
+      if (flatArea(ring) >= 4) rings.push(simplified(ring, 0.8))
+    }
+  }
+  return rings
+}
+
+function fillFace(camera: AnyCamera, look: Look, world: XYZ[], ring: Point[], normal: XYZ, step: number) {
+  const [x0, y0, x1, y1] = boundsOf(ring)
+  const [ox, oy] = step >= 1 ? [Math.round(x0), Math.round(y0)] : [x0 + step / 2, y0 + step / 2]
+  const columns = Math.floor((x1 - ox) / step) + 1,
+    rows = Math.floor((y1 - oy) / step) + 1
+  const wide = columns + 2
+  const cells = new Uint16Array(wide * (Math.max(0, rows) + 2))
+  let depthAt = (_x: number, _y: number) => 1
+  let heightAt = (_x: number, _y: number, _depth: number) => 0
+  if (camera.kind === 'perspective') {
+    const { pose: m } = camera
+    const [fx, fy, cx, cy] = camera.intrinsics
+    const plane = dot(normal, minus(world[0], eyeOf(camera)))
+    const across = (normal[0] * m[0] + normal[1] * m[1] + normal[2] * m[2]) / fx,
+      down = -(normal[0] * m[4] + normal[1] * m[5] + normal[2] * m[6]) / fy
+    const rest = -(normal[0] * m[8] + normal[1] * m[9] + normal[2] * m[10]) - across * cx - down * cy
+    depthAt = (x, y) => plane / (rest + across * x + down * y)
+    heightAt = (x, y, depth) => m[13] + depth * ((m[1] * (x - cx)) / fx + (m[5] * (cy - y)) / fy - m[9])
+  }
+  let samples = 0
+  for (let j = 0; j < rows; j++) {
+    const y = oy + j * step
+    let from = Infinity,
+      to = -Infinity
+    for (const [i, [ax, ay]] of ring.entries()) {
+      const [bx, by] = ring[(i + 1) % ring.length]
+      if (ay > y === by > y) continue
+      const x = ax + ((bx - ax) * (y - ay)) / (by - ay)
+      from = Math.min(from, x)
+      to = Math.max(to, x)
+    }
+    if (!(to >= from)) continue
+    for (let i = Math.max(0, Math.ceil((from - ox) / step)); i < columns && ox + i * step <= to; i++) {
+      const x = ox + i * step
+      const depth = depthAt(x, y)
+      if (!(depth > 0)) continue
+      cells[(j + 1) * wide + i + 1] = look(x, y, depth, heightAt(x, y, depth))
+      samples++
+    }
+  }
+  const amounts = new Map<number, number>()
+  if (!samples) {
+    const middle = [0, 1].map((k) => ring.reduce((n, p) => n + p[k], 0) / ring.length)
+    const depth = Math.max(1e-3, depthAt(middle[0], middle[1]))
+    const code = look(middle[0], middle[1], depth, heightAt(middle[0], middle[1], depth))
+    return {
+      amounts: amounts.set(code, 1),
+      clear: code === visibleCode ? [ring] : [],
+      borders: 0,
+      samples: 1,
+    }
+  }
+  const { cells: steady, borders } = steadied(cells, wide)
+  let clearCells = 0
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < columns; i++) {
+      const code = steady[(j + 1) * wide + i + 1]
+      if (!code) continue
+      if (code === visibleCode) clearCells++
+      amounts.set(code, (amounts.get(code) ?? 0) + depthAt(ox + i * step, oy + j * step) ** 3)
+    }
+  const clear =
+    clearCells === samples
+      ? [ring]
+      : clearCells
+        ? ringsOf(steady, wide, visibleCode).map((part) =>
+            part.map(([i, j]): Point => [ox + (i - 1.5) * step, oy + (j - 1.5) * step]),
+          )
+        : []
+  return { amounts, clear, borders, samples }
+}
+
+type Piece = { code: number; points: Point[]; metres: number; pixels: number }
+
+function walkLine(camera: AnyCamera, look: Look, line: XYZ[], planes: Plane[], step: number) {
+  const pieces: Piece[] = []
+  const add = (code: number, points: Point[], metres: number, pixels: number) => {
+    const last = pieces.at(-1)
+    if (last?.code === code && !code) last.metres += metres
+    else if (last?.code !== code) pieces.push({ code, points: [...points], metres, pixels })
+    else {
+      last.points[last.points.length - 1] = points[points.length - 1]
+      last.metres += metres
+      last.pixels += pixels
+    }
+  }
   for (const [i, b] of line.slice(1).entries()) {
     const a = line[i]
     const long = length(minus(b, a))
-    const wide = Math.min(pixels(camera, a, b), 2 * camera.width) / limits.stepPixels
-    const count = Math.max(1, Math.min(limits.samples, Math.ceil(Math.max(long / step, wide))))
-    let from = a
-    for (let k = 1; k <= count; k++) {
-      const to = between(a, b, k / count)
-      const next = sight(to)
-      note(next)
-      if (next.state !== seen.state) {
-        const state = seen.state
-        const edge = turning(sight, from, to, (s) => s.state === state)
-        extend(state, from, edge)
-        extend(next.state, edge, to)
-      } else extend(next.state, from, to)
-      seen = next
-      from = to
+    if (!long) continue
+    const inside = clipLine(a, b, planes)
+    if (!inside) {
+      add(0, [], long, 0)
+      continue
     }
+    const [from, to] = inside
+    if (from > 0) add(0, [], long * from, 0)
+    const [p, q] = [between(a, b, from), between(a, b, to)]
+    const [u, v] = [project(camera, p), project(camera, q)]
+    if (!u || !v) continue
+    const flat = camera.kind === 'plan'
+    const [za, zb] = flat ? [1, 1] : [u.depth, v.depth]
+    const pixels = Math.hypot(v.x - u.x, v.y - u.y)
+    const count = Math.max(1, Math.ceil(pixels / step))
+    const along = (t: number) => (t * za) / ((1 - t) * zb + t * za)
+    const on = (t: number): Point => [u.x + (v.x - u.x) * t, u.y + (v.y - u.y) * t]
+    if (pieces.at(-1)?.code) (pieces.at(-1) as Piece).points.push(on(0))
+    for (let k = 0; k < count; k++) {
+      const [t0, t1, t] = [k / count, (k + 1) / count, (k + 0.5) / count]
+      const [x, y] = on(t)
+      const code = look(x, y, 1 / ((1 - t) / za + t / zb), p[1] + (q[1] - p[1]) * along(t))
+      add(code, [on(t0), on(t1)], long * (to - from) * (along(t1) - along(t0)), pixels / count)
+    }
+    if (to < 1) add(0, [], long * (1 - to), 0)
   }
-  return { runs: withoutSpecks(camera, runs), shares: shared(lengths) }
+  return pieces
 }
 
-function withoutSpecks(camera: AnyCamera, runs: Run[]) {
-  const kept: Run[] = []
-  for (const [i, run] of runs.entries()) {
-    const ends: [XYZ, XYZ] = [run.points[0], run.points[run.points.length - 1]]
-    const speck =
-      runs.length > 1 &&
-      pixels(camera, ...ends) < limits.specklePixels &&
-      length(minus(...ends)) < limits.speckleMetres
+function steadyLine(pieces: Piece[], reasons: Sight['reasons']) {
+  const kept: Piece[] = []
+  for (const [i, piece] of pieces.entries()) {
     const last = kept.at(-1)
-    const next = runs[i + 1]
-    if (speck && last) last.points.push(...run.points.slice(1))
-    else if (speck && next) next.points.unshift(...run.points.slice(0, -1))
-    else if (last?.state === run.state) last.points.push(...run.points.slice(1))
-    else kept.push(run)
+    const after = pieces[i + 1]
+    const speck = !!piece.code && piece.pixels < limits.speckPixels && pieces.length > 1
+    const joins = last?.code ? last.code : after?.code
+    const code = speck && joins ? joins : piece.code
+    if (last && last.code === code) {
+      last.points.push(...piece.points.slice(last.points.length ? 1 : 0))
+      last.metres += piece.metres
+      last.pixels += piece.pixels
+    } else kept.push({ ...piece, code, points: [...piece.points] })
   }
-  return kept
+  const runs: Run[] = []
+  for (const { code, points } of kept) {
+    const { state } = reasons[code]
+    if (!code) runs.push({ state, points: [] })
+    else if (runs.at(-1)?.state === state) (runs.at(-1) as Run).points.push(...points.slice(1))
+    else runs.push({ state, points })
+  }
+  return { kept, runs: runs.filter((run) => run.points.length > 1) }
+}
+
+function tallied(amounts: Map<number, number>, reasons: Sight['reasons']) {
+  const totals: Shares = { visible: 0, hidden: 0, unknown: 0, outside: 0 }
+  const all = [...amounts.values()].reduce((n, v) => n + v, 0) || 1
+  const because: string[] = []
+  for (const [code, amount] of [...amounts].sort((a, b) => b[1] - a[1])) {
+    const { state, by } = reasons[code]
+    totals[state] += amount
+    if (by && amount / all >= 0.005) because.push(by)
+  }
+  return { shares: shared(totals), because: [...new Set(because)] }
 }
 
 function shared(amounts: Shares): Shares {
@@ -399,152 +785,162 @@ function shared(amounts: Shares): Shares {
   return result
 }
 
-function contour(
-  grid: Seen[],
-  at: (i: number, j: number) => XYZ,
-  [across, down]: [number, number],
+function spread(costs: number[], budget: number) {
+  const order = costs.map((_, i) => i).sort((a, b) => costs[a] - costs[b])
+  const allowed = costs.slice()
+  let left = budget
+  for (const [n, i] of order.entries()) {
+    allowed[i] = Math.min(costs[i], left / (order.length - n))
+    left -= allowed[i]
+  }
+  return allowed
+}
+
+export function traceAll(
+  camera: AnyCamera,
+  items: Item[],
   sight: Sight,
-  holds: (seen: Seen) => boolean,
-) {
-  const edges = new Map<string, XYZ>()
-  const seenAt = (i: number, j: number) => grid[j * (across + 1) + i]
-  const crossing = (i: number, j: number, k: number, l: number) => {
-    const forward = holds(seenAt(i, j))
-    const [a, b] = forward
-      ? [
-          [i, j],
-          [k, l],
-        ]
-      : [
-          [k, l],
-          [i, j],
-        ]
-    const key = [...a, ...b].join()
-    const known = edges.get(key) ?? turning(sight, at(a[0], a[1]), at(b[0], b[1]), holds)
-    edges.set(key, known)
-    return known
-  }
-  const rings: XYZ[][] = []
-  for (let j = 0; j < down; j++) {
-    let open: { from: number; to: number } | null = null
-    const close = () => {
-      if (open) rings.push([at(open.from, j), at(open.to, j), at(open.to, j + 1), at(open.from, j + 1)])
-      open = null
-    }
-    for (let i = 0; i < across; i++) {
-      const corners = [
-        [i, j],
-        [i + 1, j],
-        [i + 1, j + 1],
-        [i, j + 1],
-      ]
-      const held = corners.map(([x, y]) => holds(seenAt(x, y)))
-      if (held.every(Boolean)) {
-        open = { from: open ? (open as { from: number }).from : i, to: i + 1 }
-        continue
-      }
-      close()
-      const ring: XYZ[] = []
-      for (const [n, [x, y]] of corners.entries()) {
-        const [k, l] = corners[(n + 1) % 4]
-        if (held[n]) ring.push(at(x, y))
-        if (held[n] !== held[(n + 1) % 4]) ring.push(crossing(x, y, k, l))
-      }
-      if (ring.length > 2) rings.push(ring)
-    }
-    close()
-  }
-  return rings
-}
-
-const sides = [0, 1, 2].flatMap((axis) =>
-  [0, 1].map((side) => {
-    const [u, v] = [1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3)]
-    const base = side << axis
-    return [base, base + u, base + u + v, base + v]
-  }),
-)
-
-function traceBox(camera: AnyCamera, box: Layout['boxes'][number], sight: Sight, note: (seen: Seen) => void) {
-  const faces: Face[] = []
-  const edges = new Map<string, [XYZ, XYZ]>()
-  const areas: Shares = { visible: 0, hidden: 0, unknown: 0, outside: 0 }
-  const step = 1 / 4
-  for (const side of sides) {
-    const corners = side.map((i) => box.corners[i])
-    const middle = between(corners[0], corners[2], 0.5)
-    const out = minus(middle, box.centre)
-    const normal = between([0, 0, 0], out, 1 / length(out))
-    const toward = camera.kind === 'plan' ? normal[1] : dot(normal, minus(eyeOf(camera), middle))
-    if (toward <= 1e-6) continue
-    const cells = [1, 3].map((n) =>
-      Math.min(
-        limits.cells[1],
-        Math.max(limits.cells[0], Math.ceil(pixels(camera, corners[0], corners[n]) / limits.cellPixels)),
-      ),
-    ) as [number, number]
-    const at = (i: number, j: number) =>
-      between(
-        between(corners[0], corners[1], i / cells[0]),
-        between(corners[3], corners[2], i / cells[0]),
-        j / cells[1],
+  { bounds = wholePicture(camera), samples = limits.samples }: { bounds?: Bounds; samples?: number } = {},
+): Trace[] {
+  const planes = planesOf(camera, bounds)
+  const prepared: Prepared[] = []
+  const shapes = items.map((item, index) => {
+    if (item.type !== 'equipment') return { faces: [], bounds: boundsOf([]) }
+    const faces = facing(camera, item.box).map((face) => {
+      const world = clipRing(face.corners, planes)
+      const ring = pointsOn(camera, world)
+      const pixels = flatArea(ring)
+      const [x0, y0, x1, y1] = boundsOf(ring)
+      const frame = Math.max(0, (x1 - x0) * (y1 - y0)) || 0
+      const step = Math.min(
+        1,
+        Math.max(Math.sqrt(pixels / limits.faceSamples), Math.sqrt(frame) / 1000, 0.01),
       )
-    const grid: Seen[] = []
-    for (let j = 0; j <= cells[1]; j++) for (let i = 0; i <= cells[0]; i++) grid.push(sight(at(i, j)))
-    grid.forEach(note)
-    const area =
-      (length(minus(corners[1], corners[0])) * length(minus(corners[3], corners[0]))) / (cells[0] * cells[1])
-    for (let j = 0; j < cells[1]; j++)
-      for (let i = 0; i < cells[0]; i++)
-        for (const [x, y] of [
-          [i, j],
-          [i + 1, j],
-          [i + 1, j + 1],
-          [i, j + 1],
-        ])
-          areas[grid[y * (cells[0] + 1) + x].state] += area * step
-    faces.push({
-      normal,
-      corners,
-      visible: contour(grid, at, cells, sight, (seen) => seen.state === 'visible'),
-      inside: contour(grid, at, cells, sight, (seen) => seen.state !== 'outside'),
+      return { ...face, world, ring, step, cost: Math.max(pixels, frame / 4) / step ** 2, pixels }
     })
-    for (const [n, i] of side.entries()) {
-      const j = side[(n + 1) % 4]
-      edges.set([Math.min(i, j), Math.max(i, j)].join(), [box.corners[i], box.corners[j]])
+    const drawn = faces.filter((face) => face.ring.length > 2)
+    const own = boundsOf(drawn.flatMap((face) => face.ring))
+    if (camera.kind === 'perspective' && drawn.length)
+      prepared.push({
+        index,
+        box: item.box,
+        bounds: own,
+        near: Math.min(...drawn.flatMap((face) => face.world.map((p) => project(camera, p)?.depth ?? 0))),
+        code: sight.code('hidden', `${item.name} (proposed)`),
+      })
+    return { faces, bounds: own }
+  })
+  const looks = items.map((item, index) => {
+    if (camera.kind === 'plan') return { look: sight.look, covers: 0 }
+    const own =
+      item.type === 'equipment'
+        ? shapes[index].bounds
+        : boundsOf(outlineOf(item).flatMap((p) => pointsOn({ ...camera, near: 0 }, [p])))
+    const wide = item.type === 'path' ? wholePicture(camera) : own
+    const covers = prepared.filter(
+      ({ index: other, bounds: [x0, y0, x1, y1] }) =>
+        other !== index && x0 <= wide[2] + 1 && x1 >= wide[0] - 1 && y0 <= wide[3] + 1 && y1 >= wide[1] - 1,
+    )
+    return { look: coveredBy(camera, sight.look, covers), covers: covers.length }
+  })
+  const costs = shapes.map(
+    ({ faces }, i) =>
+      faces.reduce((n, face) => n + (face.ring.length > 2 ? face.cost : 0), 0) * (1 + looks[i].covers / 4),
+  )
+  const allowed = spread(costs, samples)
+  const lines = items.map((item, i) => {
+    if (item.type === 'path') return [outlineOf(item)]
+    if (item.type === 'point') return []
+    const edges = new Map<string, XYZ[]>()
+    for (const { side } of shapes[i].faces)
+      for (const [n, a] of side.entries()) {
+        const b = side[(n + 1) % 4]
+        edges.set([Math.min(a, b), Math.max(a, b)].join(), [item.box.corners[a], item.box.corners[b]])
+      }
+    return [...edges.values()]
+  })
+  const segments = lines.reduce((n, all) => n + all.reduce((m, line) => m + line.length - 1, 0), 0)
+  const linePixels = Math.max(
+    limits.linePixels,
+    (segments * Math.hypot(camera.width, camera.height)) / 4 / Math.min(limits.lineSamples, samples),
+  )
+  return items.map((item, i): Trace => {
+    const { look } = looks[i]
+    const { reasons } = sight
+    if (item.type === 'point' || (item.type === 'path' && !item.path.lengthMetres)) {
+      const place = outlineOf(item)[0]
+      const on = project(camera, place)
+      const inside = on && clipLine(place, place, planes)
+      const code = inside ? look(on.x, on.y, on.depth, place[1]) : 0
+      return {
+        ...tallied(new Map([[code, 1]]), reasons),
+        runs: [],
+        faces: [],
+        dots: inside ? [{ at: [on.x, on.y], state: reasons[code].state }] : [],
+        within: 0,
+      }
     }
-  }
-  const runs = [...edges.values()].flatMap((edge) => tracePath(camera, edge, sight, () => {}).runs)
-  return { runs, faces, shares: shared(areas) }
+    if (item.type === 'path') {
+      const [line] = lines[i]
+      const { kept, runs } = steadyLine(walkLine(camera, look, line, planes, linePixels), reasons)
+      const amounts = new Map<number, number>()
+      for (const { code, metres } of kept) amounts.set(code, (amounts.get(code) ?? 0) + metres)
+      const long = kept.reduce((n, piece) => n + piece.pixels, 0)
+      const dots = line.flatMap((place): Trace['dots'] => {
+        const on = project(camera, place)
+        if (!on || !clipLine(place, place, planes)) return []
+        const near = runs.find((run) => run.points.some(([x, y]) => Math.hypot(x - on.x, y - on.y) < 0.01))
+        return near ? [{ at: [on.x, on.y], state: near.state }] : []
+      })
+      return {
+        ...tallied(amounts, reasons),
+        runs,
+        faces: [],
+        dots,
+        within: Math.min(1, ((kept.length - 1) * linePixels) / 2 / (long || 1)),
+      }
+    }
+    const amounts = new Map<number, number>()
+    const coarse = costs[i] > allowed[i] ? Math.ceil(Math.sqrt(costs[i] / Math.max(1, allowed[i]))) : 1
+    let borders = 0,
+      taken = 0
+    const faces = shapes[i].faces.flatMap(({ corners, normal, world, ring, pixels, step }): Face[] => {
+      const whole = areaOf(corners)
+      const inside = ring.length > 2 ? Math.min(1, areaOf(world) / whole) : 0
+      if (inside < 1 - 1e-9) amounts.set(0, (amounts.get(0) ?? 0) + whole * (1 - inside))
+      if (!inside) return []
+      const filled = fillFace(camera, look, world, ring, normal, step * coarse)
+      const all = [...filled.amounts.values()].reduce((n, v) => n + v, 0)
+      for (const [code, amount] of filled.amounts)
+        amounts.set(code, (amounts.get(code) ?? 0) + (whole * inside * amount) / all)
+      borders += filled.borders
+      taken += filled.samples
+      return [{ ring, clear: filled.clear, normal, pixels }]
+    })
+    const runs = lines[i].flatMap(
+      (edge) => steadyLine(walkLine(camera, look, edge, planes, linePixels), reasons).runs,
+    )
+    return {
+      ...tallied(amounts, reasons),
+      runs,
+      faces,
+      dots: [],
+      within: Math.min(1, borders / 2 / (taken || 1)),
+    }
+  })
 }
 
-export function traceItem(camera: AnyCamera, item: Item, sight: Sight): Trace {
-  const covers = new Set<string>()
-  const note = ({ state, by }: Seen) => {
-    if (by && (state === 'hidden' || state === 'unknown')) covers.add(by)
-  }
-  if (item.type === 'equipment') {
-    const { runs, faces, shares } = traceBox(camera, item.box, sight, note)
-    return { shares, hiddenBy: [...covers], runs, faces }
-  }
-  if (item.type === 'path') {
-    const line = item.path.vertices.map((v) => v.at)
-    return { ...tracePath(camera, line, sight, note), hiddenBy: [...covers], faces: [] }
-  }
-  const seen = sight(item.point.at)
-  note(seen)
-  const shares: Shares = { visible: 0, hidden: 0, unknown: 0, outside: 0, [seen.state]: 1 }
-  return { shares, hiddenBy: [...covers], runs: [{ state: seen.state, points: [item.point.at] }], faces: [] }
-}
-
-function worth(items: Item[], stateOf: (point: XYZ) => State) {
-  const seen = { visible: 0, unknown: 0, hidden: 0, outside: 0 }
-  for (const item of items) {
-    const points = keyPoints(item)
-    for (const point of points) seen[stateOf(point)] += 1 / points.length / items.length
-  }
+function worth(traces: Trace[]) {
+  const seen: Shares = { visible: 0, unknown: 0, hidden: 0, outside: 0 }
+  for (const { shares } of traces) for (const state of states) seen[state] += shares[state] / traces.length
   return seen
 }
+
+export const planTraces = (camera: PlanCamera, items: Item[], bounds: Bounds) =>
+  traceAll(camera, items, planSight(), { bounds })
+
+export const showsNothing = (traces: Trace[]) =>
+  traces.every(({ faces, runs, dots }) => !faces.length && !runs.length && !dots.length)
 
 function spreadOf(camera: PerspectiveCamera, items: Item[]) {
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity]
@@ -581,6 +977,7 @@ export type ChosenFrame = {
   framesChecked: number
   framesShowingPart: number
   framesUnusable: number
+  framesInside: number
   tiltDegrees: number
   turnDegreesPerSecond: number | null
 }
@@ -595,69 +992,99 @@ function judge(scan: Scan, index: number, camera: PerspectiveCamera, items: Item
   return { tilt, speed, quality: (large * level) / (1 + (speed ?? 0) / 90) }
 }
 
+const some = <T>(all: T[], most: number) => {
+  const every = Math.max(1, Math.ceil(all.length / most))
+  return all.filter((_, i) => i % every === 0)
+}
+
+const insideRefusal = (item: Item, what: string, details: Record<string, unknown> = {}) =>
+  new Refusal(
+    'camera_inside_proposal',
+    `${what} is inside "${item.name}" as proposed, so there is nothing to see it from. Choose another, or leave the choice to Kumo.`,
+    'unavailable',
+    { item: item.id, ...details },
+  )
+
+export function requireOutside(camera: PerspectiveCamera, items: Item[], what: string) {
+  const item = around(camera, items)
+  if (item) throw insideRefusal(item, what)
+}
+
+type Candidate = { frame: number; camera: PerspectiveCamera; turn: Turn; score: number; quality: number }
+
 export async function chooseFrame(
   scan: Scan,
   items: Item[],
   geometry: Geometry | null,
   asked?: number,
 ): Promise<ChosenFrame> {
+  const few = some(items, limits.spreadItems)
+  const points = few.map(keyPoints)
   const describe = (frame: number, camera: PerspectiveCamera) => {
-    const { tilt, speed } = judge(scan, frame, camera, items)
+    const { tilt, speed } = judge(scan, frame, camera, few)
     return {
       frame,
       tiltDegrees: Math.round(tilt * 10) / 10 + 0,
       turnDegreesPerSecond: speed === null ? null : Math.round(speed),
     }
   }
-  const showing: { frame: number; camera: PerspectiveCamera; turn: Turn; score: number }[] = []
-  let unusable = 0
+  const mean = (stateOf: (point: XYZ) => number) =>
+    points.reduce((n, all) => n + all.reduce((m, p) => m + stateOf(p), 0) / all.length, 0) / points.length
+  const showing: Candidate[] = []
   const refusals: Refusal[] = []
-  if (asked !== undefined) uprightCamera(scan, asked)
+  let framesInside = 0
+  const wanted = asked === undefined ? null : uprightCamera(scan, asked)
   for (let frame = 0; frame < scan.frames.length; frame++) {
     try {
       const { camera, turn } = uprightCamera(scan, frame)
-      const margin = { ...camera, near: 0.05, far: 1000 }
-      const inside = worth(items, (point) => {
-        const at = project(margin, point)
-        if (!at?.inside) return 'outside'
-        const edge = limits.edgeFraction * camera.width
+      const inner = around(camera, items)
+      if (inner) {
+        if (frame === asked) throw insideRefusal(inner, `The camera of photograph ${frame}`, { frame })
+        framesInside++
+        continue
+      }
+      const edge = limits.edgeFraction * camera.width
+      const inside = mean((point) => {
+        const at = project(camera, point)
+        if (!at?.inside) return 0
         const clear = at.x > edge && at.y > edge && at.x < camera.width - edge && at.y < camera.height - edge
-        return clear ? 'visible' : 'unknown'
+        return clear ? 1 : limits.unknownWorth
       })
-      const score =
-        (inside.visible + limits.unknownWorth * inside.unknown) * judge(scan, frame, camera, items).quality
-      if (inside.outside < 1 - 1e-9) showing.push({ frame, camera, turn, score })
+      if (!inside && !drawable(camera, items)) continue
+      const { quality } = judge(scan, frame, camera, few)
+      showing.push({ frame, camera, turn, quality, score: Math.max(0.02, inside) * quality })
     } catch (e) {
-      if (!(e instanceof Refusal)) throw e
+      if (!(e instanceof Refusal) || e.issue.code === 'camera_inside_proposal') throw e
       refusals.push(e)
-      unusable++
     }
   }
   const counts = {
     framesChecked: scan.frames.length,
     framesShowingPart: showing.length,
-    framesUnusable: unusable,
+    framesUnusable: refusals.length,
+    framesInside,
   }
-  if (asked !== undefined) {
+  showing.sort((a, b) => b.score - a.score || a.frame - b.frame)
+  if (wanted) {
     if (!showing.some(({ frame }) => frame === asked))
       throw new Refusal(
         'proposal_outside_frame',
         `Nothing in this proposal is inside photograph ${asked}. ${
           showing.length
-            ? `Try frame ${[...showing].sort((a, b) => b.score - a.score)[0].frame}, or leave the frame out and Kumo will choose one.`
+            ? `Try frame ${showing[0].frame}, or leave the frame out and Kumo will choose one.`
             : 'No other frame shows it either.'
         }`,
         'unavailable',
         { frame: asked, ...counts },
       )
     return {
-      ...describe(asked, uprightCamera(scan, asked).camera),
+      ...describe(asked as number, wanted.camera),
       how: 'asked',
       why: 'You asked for this frame.',
       ...counts,
     }
   }
-  if (scan.frames.length && unusable === scan.frames.length)
+  if (scan.frames.length && refusals.length === scan.frames.length)
     throw new Refusal(
       refusals[0].issue.code,
       `No frame in this scan can carry an overlay. ${refusals[0].issue.message}`,
@@ -667,109 +1094,166 @@ export async function chooseFrame(
   if (!showing.length)
     throw new Refusal(
       'proposal_outside_frames',
-      `No photograph in this scan looks at the proposal, so there is none to mark. ${scan.frames.length} frames were checked. The plan or the 3D view may still show it.`,
+      `No photograph in this scan looks at the proposal, so there is none to mark. ${scan.frames.length} frames were checked${
+        framesInside ? `, and in ${framesInside} the camera was inside something proposed` : ''
+      }. The plan or the 3D view may still show it.`,
       'unavailable',
       counts,
     )
-  showing.sort((a, b) => b.score - a.score)
-  const readable = showing.slice(0, limits.frames)
-  for (const candidate of readable) {
-    const reading = await depthReading(scan, candidate.frame, candidate.turn)
-    const seen = worth(items, (point) => {
-      if (!project(candidate.camera, point)?.inside) return 'outside'
-      const shown = reading(candidate.camera, point)
-      return shown === 'front' ? 'hidden' : shown ? 'visible' : 'unknown'
-    })
-    candidate.score *= seen.visible + 0.6 * seen.unknown
+  const read = new Map<number, Candidate & { seen: number }>()
+  const best = () => [...read.values()].sort((a, b) => b.seen - a.seen || a.frame - b.frame)
+  const examine = async (candidates: Candidate[]) => {
+    for (const candidate of candidates) {
+      if (read.has(candidate.frame)) continue
+      if (read.size >= limits.depthReads) return
+      const enough = best()[limits.shortlist - 1]
+      if (enough && candidate.score <= enough.seen) return
+      const { frame, camera, turn } = candidate
+      const range = await depthRange(scan, frame, turn, camera)
+      let all = 0
+      const seen = mean((point) => {
+        const at = project(camera, point)
+        if (!at?.inside) return 0
+        all++
+        const shown = reading(range, at.x, at.y, at.depth)
+        return shown === 'front' ? 0 : shown ? 1 : 0.6
+      })
+      const inside = mean((point) => (project(camera, point)?.inside ? 1 : 0))
+      read.set(frame, { ...candidate, seen: candidate.score * (all ? seen / inside : 0.6) })
+    }
   }
-  readable.sort((a, b) => b.score - a.score)
-  let best: { frame: number; camera: PerspectiveCamera; score: number; visible: number } | null = null
-  for (const { frame, camera, turn } of readable.slice(0, limits.shortlist)) {
-    const sight = sightFrom(camera, narrowed(geometry, camera, items), null, [], {
-      reading: await depthReading(scan, frame, turn),
-    })
-    const seen = worth(items, (point) => sight(point).state)
-    const score =
-      (seen.visible + limits.unknownWorth * seen.unknown) * judge(scan, frame, camera, items).quality
-    if (!best || score > best.score) best = { frame, camera, score, visible: seen.visible }
+  const every = Math.max(1, Math.ceil(showing.length / limits.coarseFrames))
+  const inOrder = [...showing].sort((a, b) => a.frame - b.frame)
+  const byScore = (a: Candidate, b: Candidate) => b.score - a.score || a.frame - b.frame
+  await examine(inOrder.filter((_, i) => i % every === 0).sort(byScore))
+  const leaders = best().slice(0, 4)
+  await examine(
+    inOrder
+      .filter((_, i) =>
+        leaders.some(({ frame }) => Math.abs(inOrder.findIndex((c) => c.frame === frame) - i) < every),
+      )
+      .sort(byScore),
+  )
+  let first: { frame: number; camera: PerspectiveCamera; score: number } | null = null
+  for (const { frame, camera, turn, quality } of best().slice(0, limits.shortlist)) {
+    const small = sizedTo(camera, limits.trialWidth)
+    const layers = geometry ? [{ geometry, map: depthMap(small, geometry, null, true) }] : []
+    const sight = sightFrom(small, layers, { range: await depthRange(scan, frame, turn, small) })
+    const traces = traceAll(small, items, sight, { samples: limits.trialSamples })
+    const seen = worth(traces)
+    const score = showsNothing(traces) ? 0 : (seen.visible + limits.unknownWorth * seen.unknown) * quality
+    if (!first || score > first.score) first = { frame, camera, score }
   }
-  if (!best?.score)
+  if (!first?.score)
     throw new Refusal(
       'proposal_hidden',
-      `Something stands in front of the proposal in every photograph that looks its way, so none would show it. ${showing.length} of ${scan.frames.length} frames were tried. Name a frame to see it drawn as hidden.`,
+      `Something stands in front of the proposal in the photographs that look its way, so none would show it. ${showing.length} of ${scan.frames.length} frames look its way and the ${read.size} most promising were tried. Name a frame to see it drawn as hidden.`,
       'unavailable',
       counts,
     )
   return {
-    ...describe(best.frame, best.camera),
+    ...describe(first.frame, first.camera),
     how: 'chosen',
     why: `Of ${scan.frames.length} frames, ${showing.length} look at part of the proposal. This one shows the most of it with the least in front, weighed with how large, level and steady the picture is.`,
     ...counts,
   }
 }
 
+function thinned(cloud: RoomCloud): Geometry {
+  const every = Math.max(1, Math.ceil(cloud.radii.length / viewing.points))
+  if (every === 1) return { look: 'colour', cloud }
+  const total = Math.floor(cloud.radii.length / every)
+  const positions = new Float32Array(3 * total),
+    normals = new Int8Array(3 * total),
+    colors = new Uint8Array(3 * total)
+  for (let i = 0; i < total; i++)
+    for (let k = 0; k < 3; k++) {
+      positions[3 * i + k] = cloud.positions[3 * i * every + k]
+      normals[3 * i + k] = cloud.normals[3 * i * every + k]
+      colors[3 * i + k] = cloud.colors[3 * i * every + k]
+    }
+  const radii = Float32Array.from({ length: total }, (_, i) => cloud.radii[i * every] * Math.sqrt(every))
+  return { look: 'colour', cloud: { ...cloud, positions, normals, colors, radii } }
+}
+
+type Angle = { eye: XYZ; target: XYZ; cutY: number | null; azimuth: number; elevation: number }
+
 export async function chooseView(scan: Scan, items: Item[], solid: Geometry | null) {
-  const { points, mesh, geometry } = await load(scan, undefined, true)
-  const room = points ? roomView(points, mesh) : meshView(mesh as Surface)
+  const colour = scan.frames.length ? await geometryOfLook(scan, 'colour') : null
+  const geometry = colour ?? solid ?? (await load(scan, undefined, true)).geometry
+  const mesh = solid?.look === 'surface' ? solid.mesh : null
+  const trial = geometry.look === 'colour' ? thinned(geometry.cloud) : geometry
+  const room = geometry.look === 'colour' ? roomView(geometry.cloud, mesh) : meshView(geometry.mesh)
   const outline = items.flatMap(outlineOf)
   const low = [0, 1, 2].map((k) => Math.min(...outline.map((p) => p[k]))) as XYZ,
     high = [0, 1, 2].map((k) => Math.max(...outline.map((p) => p[k]))) as XYZ
-  const target = between(low, high, 0.5)
+  const middle = between(low, high, 0.5)
   const half = [0, 1, 2].map((k) => Math.max(viewing.least, (high[k] - low[k]) / 2))
-  const around = [...target.map((v, k) => v - half[k]), ...target.map((v, k) => v + half[k])] as Box
+  const box = [...middle.map((v, k) => v - half[k]), ...middle.map((v, k) => v + half[k])] as Box
   const cut = room.cut !== null && high[1] < room.cut ? room.cut : null
   const [width, height] = viewing.trial
   const lens = { fov: viewing.fov, width, height }
   const recorded = scan.frames.flatMap(({ pose }) => {
-    const level = Math.hypot(pose[12] - target[0], pose[14] - target[2])
-    return level > 0.2 ? [[(pose[12] - target[0]) / level, (pose[14] - target[2]) / level]] : []
+    const level = Math.hypot(pose[12] - middle[0], pose[14] - middle[2])
+    return level > 0.2 ? [[(pose[12] - middle[0]) / level, (pose[14] - middle[2]) / level]] : []
   })
   const familiar = (azimuth: number) => {
     const [x, z] = [Math.sin(azimuth * radians), Math.cos(azimuth * radians)]
     return Math.max(0, ...recorded.map((side) => side[0] * x + side[1] * z))
   }
-  let best: {
-    score: number
-    eye: XYZ
-    target: XYZ
-    cutY: number | null
-    azimuth: number
-    elevation: number
-  } | null = null
-  for (const elevation of viewing.elevations)
-    for (let k = 0; k < viewing.azimuths; k++) {
+  const seenFrom = (camera: PerspectiveCamera, layers: Layer[], cutY: number | null) => {
+    const sight = sightFrom(camera, layers, { cutY })
+    const traces = traceAll(camera, items, sight, { samples: limits.trialSamples })
+    const seen = worth(traces)
+    return {
+      clear: (seen.visible + limits.unknownWorth * seen.unknown + 0.01) ** 1.5,
+      broad: traces.reduce((n, { faces }) => n + faces.reduce((m, face) => m + face.pixels, 0), 0),
+    }
+  }
+  const angles = viewing.elevations.flatMap((elevation) =>
+    Array.from({ length: viewing.azimuths }, (_, k) => {
       const azimuth = (room.azimuth + (k * 360) / viewing.azimuths) % 360
-      const { eye, target } = overview(around, [], lens, azimuth, elevation)
+      const { eye, target } = overview(box, [], lens, azimuth, elevation)
       const cutY = cut !== null && eye[1] > cut ? cut : null
       const camera = lookAt(eye, target, lens)
-      const drawn = render(camera, geometry, cutY)
-      const known = solid && solid !== geometry ? render(camera, solid, cutY) : drawn
-      const seen = worth(items, (point) => {
-        const at = project(camera, point)
-        if (!at?.inside) return 'outside'
-        const pixel = Math.round(at.y) * width + Math.round(at.x)
-        const d = Math.min(drawn.depth[pixel], known.depth[pixel])
-        if (!Number.isFinite(d)) return 'unknown'
-        return d < at.depth - Math.max(limits.gapMetres, limits.gapFraction * at.depth) ? 'hidden' : 'visible'
-      })
-      const score =
-        (seen.visible + limits.unknownWorth * seen.unknown + 0.01) ** 1.5 *
+      const drawn = render(camera, trial, cutY)
+      const layer: Layer = { geometry: trial, map: drawn }
+      const fixed =
         Math.sqrt(Math.max(0.05, spreadOf(camera, items))) *
         (1 - 0.6 * drawn.emptyFraction - 0.4 * drawn.leftOutFraction) *
-        (recorded.length ? 0.2 + 0.8 * familiar(azimuth) : 1)
-      if (!best || score > best.score) best = { score, eye, target, cutY, azimuth, elevation }
-    }
-  const chosen = best as NonNullable<typeof best>
-  const { eye, cutY, azimuth, elevation } = chosen
-  return {
-    geometry,
-    eye,
-    target: chosen.target,
-    cutY,
-    azimuth: Math.round(azimuth),
-    elevation,
-    fov: viewing.fov,
-  }
+        (recorded.length ? 0.1 + 0.9 * familiar(azimuth) ** 2 : 1)
+      const angle: Angle = { eye, target, cutY, azimuth: Math.round(azimuth), elevation }
+      return { angle, camera, layer, fixed, ...seenFrom(camera, [layer], cutY) }
+    }),
+  )
+  const broadest = Math.max(1e-6, ...angles.map((one) => one.broad))
+  const solids = items.some((item) => item.type === 'equipment')
+  const score = ({ fixed, clear, broad }: (typeof angles)[number]) =>
+    fixed * clear * (solids ? 0.2 + 0.8 * Math.sqrt(broad / broadest) : 1)
+  angles.sort((a, b) => score(b) - score(a))
+  const finalists = angles.slice(0, viewing.finalists).map((one) => {
+    if (!solid || solid === geometry) return one
+    const map = depthMap(one.camera, solid, one.angle.cutY)
+    const layers = [one.layer, { geometry: solid, map }]
+    return { ...one, ...seenFrom(one.camera, layers, one.angle.cutY) }
+  })
+  const { angle } = finalists.reduce((a, b) => (score(b) > score(a) ? b : a))
+  return { geometry, ...angle, fov: viewing.fov, tried: angles.length }
+}
+
+const loaded = new WeakMap<Scan, Partial<Record<Geometry['look'], Promise<Geometry | null>>>>()
+
+export function geometryOfLook(scan: Scan, look: Geometry['look']) {
+  const known = loaded.get(scan) ?? {}
+  loaded.set(scan, known)
+  known[look] ??= load(scan, look, false, viewing.samples).then(
+    ({ geometry }) => geometry,
+    (e) => {
+      if (!(e instanceof Refusal)) throw e
+      return null
+    },
+  )
+  return known[look]
 }
 
 export const sizedTo = (camera: PerspectiveCamera, width: number) =>

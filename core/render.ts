@@ -398,6 +398,21 @@ export function render(camera: PerspectiveCamera, geometry: Geometry, cutY: numb
   }
 }
 
+export type DepthMap = { depth: Float32Array; source: Int32Array }
+
+export function depthMap(
+  camera: PerspectiveCamera,
+  geometry: Geometry,
+  cutY: number | null,
+  bothSides = false,
+): DepthMap {
+  const target = targetFor(camera, cutY ?? Infinity)
+  if (geometry.look === 'surface')
+    drawMesh(target, geometry.mesh, geometry.normals, bothSides ? 'both' : 'front')
+  else drawCloud(target, geometry.cloud, false)
+  return target
+}
+
 const minus = (a: XYZ, b: XYZ): XYZ => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const dot = (a: XYZ, b: XYZ) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const along = (a: XYZ, b: XYZ, t: number): XYZ => [a[0] + b[0] * t, a[1] + b[1] * t, a[2] + b[2] * t]
@@ -650,8 +665,9 @@ function unusable(look: Look | undefined, scan: Scan): never {
   )
 }
 
-export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
-  const cloud = (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan) : null
+export async function load(scan: Scan, look: Look | undefined, whole: boolean, samples?: number) {
+  const cloud =
+    (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan, { samples }) : null
   const points = cloud?.radii.length ? cloud : null
   const model = (whole || look !== 'colour') && scan.meshes.length ? await surface(scan) : null
   const surfaces = model?.indices.length ? readyMesh(scan, model) : null

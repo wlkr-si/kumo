@@ -445,7 +445,9 @@ func draw(_ mark: Mark, of drawing: Drawing, on context: CGContext) throws {
       path.closeSubpath()
     }
     context.setAlpha(mark.opacity ?? 1)
-    context.beginTransparencyLayer(auxiliaryInfo: nil)
+    let reach = (mark.width ?? 1) + 2
+    context.beginTransparencyLayer(
+      in: path.boundingBox.insetBy(dx: -reach, dy: -reach), auxiliaryInfo: nil)
     if let fill = mark.fill {
       context.addPath(path)
       context.setFillColor(try color(fill))
@@ -516,6 +518,20 @@ func render(_ drawing: Drawing, out: String?, most: Int?) throws -> Output {
 
 let mostBytes = 650_000
 
+func jpeg(_ image: CGImage, _ quality: Double) throws -> Data {
+  let data = NSMutableData()
+  guard
+    let encoder = CGImageDestinationCreateWithData(
+      data, UTType.jpeg.identifier as CFString, 1, nil)
+  else { throw PictureFailure("Could not create the JPEG encoder") }
+  let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+  CGImageDestinationAddImage(encoder, image, options)
+  guard CGImageDestinationFinalize(encoder) else {
+    throw PictureFailure("Could not encode the JPEG")
+  }
+  return data as Data
+}
+
 func encode(
   _ context: CGContext, panels rects: [PanelRect], out: String?, most: Int = mostBytes
 ) throws -> Output {
@@ -526,18 +542,28 @@ func encode(
   }
   guard let out else {
     for quality in [0.88, 0.7, 0.5, 0.32, 0.18, 0.08] {
-      let data = NSMutableData()
-      guard
-        let encoder = CGImageDestinationCreateWithData(
-          data, UTType.jpeg.identifier as CFString, 1, nil)
-      else { throw PictureFailure("Could not create the JPEG encoder") }
-      let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
-      CGImageDestinationAddImage(encoder, image, options)
-      guard CGImageDestinationFinalize(encoder) else {
-        throw PictureFailure("Could not encode the JPEG")
+      if most < mostBytes && quality < 0.3 { break }
+      let data = try jpeg(image, quality)
+      if data.count <= most {
+        return Output(width: width, height: height, panels: rects, jpeg: data)
       }
-      if data.length <= most {
-        return Output(width: width, height: height, panels: rects, jpeg: data as Data)
+    }
+    for scale in [0.8, 0.64, 0.5] where most < mostBytes {
+      let small = try canvas(
+        Int((CGFloat(width) * scale).rounded()), Int((CGFloat(height) * scale).rounded()),
+        fill: white)
+      small.translateBy(x: 0, y: CGFloat(small.height))
+      small.scaleBy(x: 1, y: -1)
+      small.interpolationQuality = .high
+      small.draw(image, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+      guard let less = small.makeImage() else {
+        throw PictureFailure("Could not render the picture")
+      }
+      for quality in [0.5, 0.32] {
+        let data = try jpeg(less, quality)
+        if data.count <= most {
+          return Output(width: small.width, height: small.height, panels: rects, jpeg: data)
+        }
       }
     }
     throw PictureFailure("Picture too large. Zoom in or request fewer panels.")
