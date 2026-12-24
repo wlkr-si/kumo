@@ -55,3 +55,41 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Fix:** a load is one object with an abort signal and a promise that settles once (`web/load.ts`). The lock is now the kernel's. The `tools` list in `cli/main.ts` has one entry per line, so parallel work stops conflicting there.
 - **Keep:** ask AI apps a plain question with no hints. The first Codex answer showed a weakness in the tool text that no comparison of numbers could.
 - **Still open:** `npm run check` prints 48 old notices that bury real output. Background tabs time out on screenshots of the 3D view.
+
+## #59 views without a window (closed 2026-12-23, #74)
+
+- **Human step-in:** none.
+- **Faster:** a written contract and one merged camera file let #58, #59, #12 and the generated scenes run at once with no conflict.
+- **Slow:** the Mac's load passed 600 during the build, partly from two workers running sweeps.
+- **Wrong:** the first version called scanned surfaces that face away "nothing scanned", and answered occlusion from a depth buffer that changed with picture size. The builder's own checks used one picture size and a scan whose triangles all faced the right way.
+- **Fix:** builds share one lock at low priority, and workers move sweeps to brewbox. The connection guide no longer counts tools, so parallel work stops making it wrong. A small script calls the server over standard input and output, so each piece can prove its tool the same way.
+
+## #12 places, clocks and transforms (closed 2026-12-23, #75)
+
+- **Human step-in:** none.
+- **Faster:** #65 is blocked by this, and it was finished while milestone 05 was still being built.
+- **Wrong:** the first version gave an error in metres that left out rotation, so 0.05 m could really be 0.35 m. It also trusted recording IDs, which come from header fields, so another file with the same header was taken for the linked one. The builder's checks used transforms near the origin and files that were all different.
+- **Fix:** each linked recording now carries a second mark from its contents, checked by every command and the viewer. The proof scripts for the three states run in two commands on any checkout, with the browser on brewbox, so nothing opens on the Mac.
+- **Keep:** ask reviewers to test stated errors with random trials. It turned a plausible number into a checked one.
+
+## #58 scaled overhead plan (closed 2026-12-23, #77)
+
+- **Human step-in:** none.
+- **Slow:** four review rounds over about two and a half hours. #60, #63 and #11 were built on its branch meanwhile, so they did not wait for the merge.
+- **Wrong:** the first version was right on the office and on the builder's own noisy rooms. Real scans and a reviewer with a separate generator broke it: shared IDs, cupboards drawn as walls, mirrors, curtains, second floor levels and half-labelled tables.
+- **Fix:** private scripts now run each geometry command on the existing phone scans and print only counts and sizes. The reviewer's scene generator is reused, so a fix can be checked against the scenes that failed in seconds.
+- **Keep:** say what "done" means before the third review round.
+
+## #61 proposed equipment and paths (closed 2026-12-23, #76)
+
+- **Human step-in:** none.
+- **Wrong:** a damaged file was reported as missing, and one bad header broke every proposal. A rule I accepted, blocking new proposals while a damaged one was unreadable, was too strict and left an AI app with no way out.
+- **Fix:** stored files are checked strictly when read, and one bad file is listed by itself. Refusals now have to say what an agent without a shell can do next.
+
+## #60 one prompt, a plan and two views (closed 2026-12-23, #78)
+
+- **Human step-in:** none.
+- **Faster:** it was built on the plan's branch before that merged, so the demonstration was ready the moment it did. One script, `ask-kumo`, runs a fresh agent and saves its calls, pictures and reply, so the proof on main took a minute.
+- **Wrong:** the first agent gave good numbers and no pictures, because pictures in a tool result do not reach the person. Points for finding a thing in each picture mixed heights above the floor with coordinates. That worked only where the floor is at zero, which is true of the office and of no phone scan.
+- **Fix:** Kumo keeps each picture as a file the reply can link. Checks of geometry now include a scene with its floor off zero, and the private scans.
+- **Keep:** read a fresh agent's whole transcript. Tool text was the fault more often than the agent.

@@ -27,6 +27,7 @@ import {
   reference,
   type Seen,
   sighting,
+  unscaledRoom,
   withVideos,
   writtenAsPath,
 } from '../core/rooms.ts'
@@ -318,10 +319,8 @@ export async function listRooms() {
   return { rooms, folders, skipped, note: notes.join(' ') || undefined }
 }
 
-function pick(found: Awaited<ReturnType<typeof survey>>, query: string, scansFirst = false): Entry {
-  const scans = scansFirst ? found.entries.filter((e) => e.room.source !== 'video') : []
-  const known = matching(scans, query)
-  const matches = known.length ? known : matching(found.entries, query)
+function pick(found: Awaited<ReturnType<typeof survey>>, query: string): Entry {
+  const matches = matching(found.entries, query)
   if (matches.length === 1) return matches[0]
   if (matches.length) throw ambiguous(query, matches)
   const unread = found.folders.filter((f) => f.status !== 'ready')
@@ -341,8 +340,7 @@ function pick(found: Awaited<ReturnType<typeof survey>>, query: string, scansFir
   })
 }
 
-export async function findRoom(nameOrId: string, scansFirst = false): Promise<Room> {
-  const { room } = pick(await survey(), nameOrId, scansFirst)
+function present({ room }: Entry) {
   if (room.status === 'missing')
     throw new Refusal(
       'room_file_missing',
@@ -353,7 +351,18 @@ export async function findRoom(nameOrId: string, scansFirst = false): Promise<Ro
   return room
 }
 
-export async function resolveInput(input: string): Promise<string> {
+export async function findRoom(nameOrId: string): Promise<Room> {
+  return present(pick(await survey(), nameOrId))
+}
+
+export async function findScan(nameOrId: string): Promise<Room> {
+  const found = await survey()
+  const room = present(pick(found, nameOrId))
+  if (room.source === 'video') throw unscaledRoom(room, found.entries)
+  return room
+}
+
+async function resolveWith(find: (name: string) => Promise<Room>, input: string) {
   try {
     await stat(input)
     return input
@@ -361,8 +370,11 @@ export async function resolveInput(input: string): Promise<string> {
     const unknown = ['ENOENT', 'ENAMETOOLONG'].includes(errorCode(e) ?? '')
     if (!unknown || !input || writtenAsPath(input)) return input
   }
-  return (await findRoom(input, true)).path
+  return (await find(input)).path
 }
+
+export const resolveInput = (input: string) => resolveWith(findRoom, input)
+export const resolveScan = (input: string) => resolveWith(findScan, input)
 
 async function renameRoom(query: string, wanted: string) {
   const found = await survey()

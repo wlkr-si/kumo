@@ -42,7 +42,7 @@ import { picture } from './picture.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
-import { resolveInput, rooms } from './rooms.ts'
+import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -359,7 +359,7 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
-  const input = await resolveInput(named)
+  const input = await (structured ? resolveInput : resolveScan)(named)
   const folder = structured ? await requireInput(input) : await isFolder(input)
   const handles: FileHandle[] = []
   let file: FileHandle | null = null
