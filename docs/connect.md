@@ -32,7 +32,7 @@ The app starts Kumo on demand over standard input and output. It opens no networ
 
 A picture in a tool result reaches the app, but many apps do not show it to you. Claude Code gives it to the model, and its reply is text only. So Kumo also keeps each picture as a file and the app puts it in the reply as a Markdown image. An app that shows local images shows it in the conversation. Others show its name or path, which you can open on the Mac that runs Kumo.
 
-The files are in `~/Library/Caches/Kumo/pictures/`, or in `pictures` inside `KUMO_HOME` when that is set. Only your account can read them. Kumo chooses the folder and the name, so an app cannot write anywhere else. It removes a picture 30 days after it was last made, the next time it keeps one. Until then, treat them like the scan. You can delete them at any time.
+The files are in `~/Library/Caches/Kumo/pictures/`, or in `pictures` inside `KUMO_HOME` when that is set. Only your account can read them. Kumo makes the folder and chooses the names, so an app cannot write anywhere else. If something else is already there, such as a link or a folder Kumo did not make, Kumo leaves it alone and the picture comes without a file. It removes a picture 30 days after it was last made, the next time it keeps one. Until then, treat them like the scan. You can delete them at any time.
 
 ## If something is missing
 

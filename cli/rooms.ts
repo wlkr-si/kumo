@@ -6,13 +6,14 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   stat,
   unlink,
   writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import {
   ambiguous,
@@ -26,18 +27,24 @@ import {
   reference,
   type Seen,
   sighting,
+  withVideos,
   writtenAsPath,
 } from '../core/rooms.ts'
 import { fileSource } from './files.ts'
 
 export type { Room }
 
-type Folder = { path: string; status: 'ready' | 'missing' | 'unreadable' }
+type Folder = { path: string; status: 'ready' | 'missing' | 'unreadable'; videos?: true }
 type Skipped = { file: string; code: string; message: string }
-type Settings = { version: 1; folders: string[] | null; rooms: Kept[] }
+type Settings = {
+  version: 1
+  folders: string[] | null
+  rooms: Kept[]
+  videos?: { folders: string[]; rooms: Kept[] }
+}
 
 const help =
-  'Use ./kumo rooms, ./kumo rooms rename ROOM NEW_NAME or ./kumo rooms folder add|remove PATH. Quote names with spaces.'
+  'Use ./kumo rooms, ./kumo rooms rename ROOM NEW_NAME or ./kumo rooms folder add PATH [--videos] or ./kumo rooms folder remove PATH. Quote names with spaces.'
 
 export const settingsFolder = () =>
   resolve(process.env.KUMO_HOME || join(homedir(), 'Library', 'Application Support', 'Kumo'))
@@ -47,14 +54,25 @@ const errorCode = (e: unknown) => (e as NodeJS.ErrnoException)?.code
 const where = () => 'settings.json in ~/Library/Application Support/Kumo, or in KUMO_HOME when that is set'
 
 const text = (v: unknown) => typeof v === 'string'
-function isKept(k: Kept) {
+function isKept(k: Kept, sources: Kept['source'][]) {
   return (
     !!k &&
     [k.recordingId, k.mark, k.name, k.path].every(text) &&
     (k.recordedAt === null || text(k.recordedAt)) &&
     Number.isFinite(k.seconds) &&
     Number.isFinite(k.frames) &&
-    ['arkit', 'synthetic', 'video'].includes(k.source)
+    sources.includes(k.source)
+  )
+}
+
+function areVideos(videos: Settings['videos']) {
+  return (
+    videos === undefined ||
+    (!!videos &&
+      Array.isArray(videos.folders) &&
+      videos.folders.every(text) &&
+      Array.isArray(videos.rooms) &&
+      videos.rooms.every((k) => isKept(k, ['video'])))
   )
 }
 
@@ -76,7 +94,8 @@ async function readSettings(): Promise<Settings> {
       s?.version === 1 &&
       (s.folders === null || (Array.isArray(s.folders) && s.folders.every(text))) &&
       Array.isArray(s.rooms) &&
-      s.rooms.every(isKept)
+      s.rooms.every((k) => isKept(k, ['arkit', 'synthetic'])) &&
+      areVideos(s.videos)
     )
       return s
   } catch {}
@@ -148,13 +167,7 @@ async function entriesOf(path: string): Promise<Dirent[] | Folder['status']> {
   }
 }
 
-async function look(
-  folder: string,
-  files: Set<string>,
-  skipped: Map<string, Skipped>,
-  videos: boolean,
-  deeper: boolean,
-) {
+async function look(folder: string, files: Set<string>, skipped: Map<string, Skipped>, deeper: boolean) {
   const found = await entriesOf(folder)
   if (typeof found === 'string') return found
   const skip = (file: string, code: string, message: string) => skipped.set(file, { file, code, message })
@@ -174,20 +187,45 @@ async function look(
         'Continuous recordings are not rooms yet. Use ./kumo describe with the path.',
       )
     else if (isDirectory) {
-      if (
-        deeper &&
-        (await look(path, files, skipped, videos && path !== downloads(), false)) === 'unreadable'
-      )
+      if (deeper && (await look(path, files, skipped, false)) === 'unreadable')
         skip(path, 'folder_unreadable', 'This folder cannot be read, so any scans in it are not listed.')
-    } else if ((videos ? /\.(kumo|mp4|mov|m4v)$/i : /\.kumo$/i).test(entry.name)) files.add(path)
+    } else if (/\.kumo$/i.test(entry.name)) files.add(path)
   }
   return 'ready' as const
 }
 
-async function read(path: string): Promise<Seen | Skipped> {
+async function insideDownloads(path: string) {
+  const kept = await stat(downloads()).catch(() => null)
+  for (let at = path; kept; at = dirname(at)) {
+    const here = await stat(at).catch(() => null)
+    if (here?.ino === kept.ino && here.dev === kept.dev) return true
+    if (at === dirname(at)) break
+  }
+  return false
+}
+
+async function videoFolder(path: string, settings: Settings) {
+  if (!settings.videos?.folders.length) return null
+  const real = await realpath(path).catch(() => null)
+  return real && settings.videos.folders.includes(real) && !(await insideDownloads(real)) ? real : null
+}
+
+async function videosIn(folder: string) {
+  const found = await entriesOf(folder)
+  const videos: string[] = []
+  if (typeof found === 'string') return videos
+  for (const { name } of found) {
+    if (name.startsWith('.') || !/\.(mp4|mov|m4v)$/i.test(name)) continue
+    const path = join(folder, name)
+    const real = await realpath(path).catch(() => null)
+    if (real && dirname(real) === folder) videos.push(real)
+  }
+  return videos
+}
+
+async function read(path: string, video: boolean): Promise<Seen | Skipped> {
   const skip = (code: string, message: string) => ({ file: path, code, message })
   const copying = 'If it is still copying, look again when it finishes.'
-  const video = !/\.kumo$/i.test(path)
   let file: FileHandle | undefined
   try {
     const info = await stat(path)
@@ -199,7 +237,10 @@ async function read(path: string): Promise<Seen | Skipped> {
     if (!video && !'KUMO/1\n'.startsWith(head))
       return skip('not_a_scan', 'The name ends in .kumo but this is not a KUMO/1 scan.')
     if (info.size < 7) return skip('missing_samples', `No complete frames yet. ${copying}`)
-    return await sighting(await openRecording(source, { video: true }), path, info.mtimeMs)
+    const opened = video ? await openRecording(source, { video }) : await openRecording(source)
+    if (video && !('video' in opened))
+      return skip('not_a_video', 'The name ends like a video but this is not one.')
+    return await sighting(opened, path, info.mtimeMs)
   } catch (e) {
     if (e instanceof RecordingError)
       return ['missing_info', 'missing_samples'].includes(e.issue.code) ||
@@ -216,26 +257,44 @@ async function read(path: string): Promise<Seen | Skipped> {
   }
 }
 
+function named(seen: Seen[], settings: Settings) {
+  const isVideo = (s: { source: string }) => s.source === 'video'
+  const videos = assemble(seen.filter(isVideo), settings.videos?.rooms ?? [])
+  const present = videos.filter((e) => e.room.status !== 'missing')
+  return withVideos(
+    assemble(
+      seen.filter((s) => !isVideo(s)),
+      settings.rooms,
+    ),
+    present,
+  )
+}
+
 async function survey() {
   const settings = await readSettings()
   const files = new Set<string>()
   const skips = new Map<string, Skipped>()
   const folders: Folder[] = []
-  for (const path of watched(settings))
-    folders.push({ path, status: await look(path, files, skips, path !== downloads(), true) })
-  const waiting = [...files]
+  const videos = new Set<string>()
+  for (const path of watched(settings)) {
+    const status = await look(path, files, skips, true)
+    const real = await videoFolder(path, settings)
+    if (real) for (const video of await videosIn(real)) videos.add(video)
+    folders.push({ path, status, ...(real ? { videos: true } : {}) })
+  }
+  const waiting = [...files, ...videos]
   const seen: Seen[] = []
   await Promise.all(
     Array.from({ length: 8 }, async () => {
       for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
-        const result = await read(path)
+        const result = await read(path, videos.has(path))
         if ('file' in result) skips.set(result.file, result)
         else seen.push(result)
       }
     }),
   )
   const skipped = [...skips.values()].sort((a, b) => a.file.localeCompare(b.file))
-  return { seen, folders, skipped, entries: assemble(seen, settings.rooms) }
+  return { seen, folders, skipped, entries: named(seen, settings) }
 }
 
 export async function listRooms() {
@@ -259,8 +318,10 @@ export async function listRooms() {
   return { rooms, folders, skipped, note: notes.join(' ') || undefined }
 }
 
-function pick(found: Awaited<ReturnType<typeof survey>>, query: string): Entry {
-  const matches = matching(found.entries, query)
+function pick(found: Awaited<ReturnType<typeof survey>>, query: string, scansFirst = false): Entry {
+  const scans = scansFirst ? found.entries.filter((e) => e.room.source !== 'video') : []
+  const known = matching(scans, query)
+  const matches = known.length ? known : matching(found.entries, query)
   if (matches.length === 1) return matches[0]
   if (matches.length) throw ambiguous(query, matches)
   const unread = found.folders.filter((f) => f.status !== 'ready')
@@ -280,8 +341,8 @@ function pick(found: Awaited<ReturnType<typeof survey>>, query: string): Entry {
   })
 }
 
-export async function findRoom(nameOrId: string): Promise<Room> {
-  const { room } = pick(await survey(), nameOrId)
+export async function findRoom(nameOrId: string, scansFirst = false): Promise<Room> {
+  const { room } = pick(await survey(), nameOrId, scansFirst)
   if (room.status === 'missing')
     throw new Refusal(
       'room_file_missing',
@@ -300,7 +361,7 @@ export async function resolveInput(input: string): Promise<string> {
     const unknown = ['ENOENT', 'ENAMETOOLONG'].includes(errorCode(e) ?? '')
     if (!unknown || !input || writtenAsPath(input)) return input
   }
-  return (await findRoom(input)).path
+  return (await findRoom(input, true)).path
 }
 
 async function renameRoom(query: string, wanted: string) {
@@ -308,7 +369,7 @@ async function renameRoom(query: string, wanted: string) {
   const target = pick(found, query)
   const name = newName(wanted)
   return change((settings) => {
-    const entries = assemble(found.seen, settings.rooms)
+    const entries = named(found.seen, settings)
     const entry = entries.find((e) => e.key === target.key) ?? target
     const taken = entries.filter((e) => e.key !== entry.key && fold(e.room.name) === fold(name))
     if (taken.length)
@@ -320,14 +381,16 @@ async function renameRoom(query: string, wanted: string) {
       )
     const { id: _, status: __, ...kept } = entry.room
     const saved = { ...kept, name, mark: entry.mark }
-    const at = settings.rooms.findIndex((k) => k.recordingId === saved.recordingId && k.mark === saved.mark)
-    if (at < 0) settings.rooms.push(saved)
-    else settings.rooms[at] = saved
+    if (saved.source === 'video') settings.videos ??= { folders: [], rooms: [] }
+    const list = saved.source === 'video' && settings.videos ? settings.videos.rooms : settings.rooms
+    const at = list.findIndex((k) => k.recordingId === saved.recordingId && k.mark === saved.mark)
+    if (at < 0) list.push(saved)
+    else list[at] = saved
     return { renamed: { from: entry.room.name, to: name }, room: { ...entry.room, name } }
   })
 }
 
-async function changeFolders(action: string, given: string) {
+async function changeFolders(action: string, given: string, videos: boolean) {
   if (override() !== undefined)
     throw new Refusal(
       'folders_overridden',
@@ -344,27 +407,41 @@ async function changeFolders(action: string, given: string) {
         'request',
       )
   }
-  const list = await change((settings) => {
+  const real = await realpath(path).catch(() => path)
+  if (videos && (await insideDownloads(real)))
+    throw new Refusal(
+      'videos_not_allowed',
+      'Videos in Downloads are never offered. Move the ones you want into another folder and add that one with --videos.',
+      'request',
+    )
+  const settings = await change((settings) => {
     const current = watched(settings)
     if (action === 'remove' && !current.includes(path))
       throw new Refusal('folder_not_watched', 'That folder is not watched.', 'request', { folders: current })
     settings.folders =
       action === 'remove' ? current.filter((f) => f !== path) : [...new Set([...current, path])]
-    return settings.folders
+    const kept = settings.videos ?? { folders: [], rooms: [] }
+    const others = kept.folders.filter((f) => f !== real)
+    if (videos) settings.videos = { ...kept, folders: [...others, real] }
+    else if (settings.videos && (action === 'remove' || !current.includes(path)))
+      settings.videos = { ...kept, folders: others }
+    return settings
   })
   const folders: Folder[] = []
-  for (const folder of list) {
+  for (const folder of settings.folders ?? []) {
     const found = await entriesOf(folder)
-    folders.push({ path: folder, status: typeof found === 'string' ? found : 'ready' })
+    const status = typeof found === 'string' ? found : 'ready'
+    folders.push({ path: folder, status, ...((await videoFolder(folder, settings)) ? { videos: true } : {}) })
   }
   return { folders }
 }
 
 export async function rooms(argv: string[]) {
-  const [first, ...rest] = argv
+  const videos = argv[0] === 'folder' && argv[1] === 'add' && argv.includes('--videos')
+  const [first, ...rest] = videos ? argv.filter((a) => a !== '--videos') : argv
   if (first === undefined) return listRooms()
   if (first === 'rename' && rest.length === 2) return renameRoom(rest[0], rest[1])
   if (first === 'folder' && rest.length === 2 && (rest[0] === 'add' || rest[0] === 'remove') && rest[1])
-    return changeFolders(rest[0], rest[1])
+    return changeFolders(rest[0], rest[1], videos)
   throw new Refusal('invalid_argument', help, 'request')
 }
