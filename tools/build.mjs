@@ -31,10 +31,37 @@ if (
     { stdio: 'inherit' },
   )
 }
-const dest = `.build/fixture-${randomUUID()}.kumo`
-execFileSync('.build/fixture', [dest], { stdio: 'inherit' })
-const fixture = gzipSync(readFileSync(dest)).toString('base64')
-renameSync(dest, 'dist/office.kumo')
+const scene = (name, stdio) => {
+  const temp = `.build/fixture-${randomUUID()}.kumo`
+  const out = execFileSync('.build/fixture', [name, temp], {
+    stdio,
+    env: { ...process.env, SWIFT_DETERMINISTIC_HASHING: '1' },
+  })
+  return { temp, out }
+}
+const office = scene('office', 'inherit').temp
+const fixture = gzipSync(readFileSync(office)).toString('base64')
+renameSync(office, 'dist/office.kumo')
+const recordings = {}
+for (const name of ['home-1', 'home-2', 'home-3', 'home-4', 'equipment-1', 'equipment-2']) {
+  const { temp, out } = scene(name, ['ignore', 'pipe', 'inherit'])
+  recordings[name] = JSON.parse(out)
+  renameSync(temp, `dist/${name}.kumo`)
+}
+writeFileSync(
+  'dist/scenes.json',
+  `${JSON.stringify(
+    {
+      warning: 'Answer key for checking results. Never give this file to an agent being tested.',
+      units: 'metres, Y up',
+      transforms:
+        'toScene is a column-major 4 by 4 matrix from a recording frame into its space. Positions below are in the space.',
+      recordings,
+    },
+    null,
+    2,
+  )}\n`,
+)
 if (!existsSync('.build/clip') || statSync('tools/Clip.swift').mtimeMs > statSync('.build/clip').mtimeMs) {
   execFileSync(
     'xcrun',
