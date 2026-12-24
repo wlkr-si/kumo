@@ -105,7 +105,7 @@ function surfaces(samples: Sample[]) {
   return groups
 }
 
-async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
+export async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
   const f = scan.frames[at.frame]
   if (!f)
     throw new Refusal(

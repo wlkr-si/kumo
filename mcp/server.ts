@@ -3,6 +3,14 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderPicture } from '../cli/picture.ts'
+import {
+  compareProposals,
+  createProposal,
+  listProposals,
+  reviseProposal,
+  setProposalState,
+  showProposal,
+} from '../cli/proposal.ts'
 import { findRoom, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
@@ -99,8 +107,93 @@ async function measure(key: string, request: Parameters<typeof renderSize>[1]) {
   })
 }
 
+const writes = { ...annotations, readOnlyHint: false }
+const items = z.array(z.unknown())
+const lists = { equipment: items.optional(), points: items.optional(), paths: items.optional() }
+const shape =
+  'Metres in the scan, Y up. equipment: {id, name, kind, width, height, depth, dimensionsFrom: measured|product|stated|assumed, anchor: centre or such as bottom, position, yawDegrees or rotation [x,y,z,w]}. points: {id, label, at, status, source}. paths: {id, name, kind, vertices}. A position or vertex is [x,y,z] (assumed) or {at, status: "observed", source: {kind: "pixel", frame, x, y} or {kind: "mesh"} or {kind: "size", reference, end: "a"|"b"}}. A vertex may also be {point: id} or {equipment: id, anchor}.'
+
+function proposalTools(server: McpServer) {
+  const answer = (work: () => Promise<Record<string, unknown>>) => attempt(async () => reply(await work()))
+  const path = async (key: string) => (await findRoom(key)).path
+  server.registerTool(
+    'read_proposals',
+    {
+      description:
+        'List proposed changes to a room, or read one with its revisions and world geometry. Hidden alternatives are only named unless asked for. A proposal is a plan, not something seen in the room.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string().optional(),
+        alternative: z.string().optional(),
+        revision: z.int().optional(),
+      }),
+    },
+    ({ room, proposal, alternative, revision }) =>
+      answer(async () => {
+        if (proposal !== undefined) return showProposal(await path(room), proposal, { alternative, revision })
+        if (alternative !== undefined || revision !== undefined)
+          throw new Refusal('invalid_argument', 'Name the proposal to read.', 'request')
+        return listProposals(await path(room))
+      }),
+  )
+  server.registerTool(
+    'create_proposal',
+    {
+      description: `Make a proposal, or add alternatives to one, without changing the scan. from copies another alternative before your lists replace its own. ${shape}`,
+      annotations: writes,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string().describe('Name of the proposal.'),
+        alternatives: z.array(z.strictObject({ name: z.string(), from: z.string().optional(), ...lists })),
+        dryRun: z.boolean().optional(),
+      }),
+    },
+    ({ room, proposal, alternatives, dryRun }) =>
+      answer(async () => createProposal(await path(room), proposal, alternatives, dryRun)),
+  )
+  server.registerTool(
+    'revise_proposal',
+    {
+      description:
+        'Change one alternative as a new revision, or hide or show it. Give the revision you read with edits or with whole lists to replace. edits: {move: id, to, yawDegrees}, {path: id, vertex, to}, {put: "equipment"|"point"|"path", item}, {remove: id}. Item shapes are in create_proposal.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        alternative: z.string(),
+        revision: z.int().optional(),
+        edits: items.optional(),
+        ...lists,
+        hidden: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+      }),
+    },
+    ({ room, proposal, alternative, hidden, dryRun, ...change }) =>
+      answer(async () => {
+        if (hidden === undefined)
+          return reviseProposal(await path(room), proposal, alternative, change, dryRun)
+        if (Object.values(change).some((v) => v !== undefined))
+          throw new Refusal('invalid_argument', 'Hide or show in a call of its own.', 'request')
+        return setProposalState(await path(room), proposal, alternative, { hidden }, dryRun)
+      }),
+  )
+  server.registerTool(
+    'compare_proposals',
+    {
+      description:
+        'Compare two alternatives or revisions of a proposal: added, removed, moved in metres, resized, turned and changed. from and to are a name, or name@revision.',
+      annotations,
+      inputSchema: z.strictObject({ room, proposal: z.string(), from: z.string(), to: z.string() }),
+    },
+    ({ room, proposal, from, to }) =>
+      answer(async () => compareProposals(await path(room), proposal, from, to)),
+  )
+}
+
 function createServer() {
   const server = new McpServer({ name: 'kumo', version: '0.1.0' }, { instructions })
+  proposalTools(server)
   server.registerTool(
     'list_rooms',
     {

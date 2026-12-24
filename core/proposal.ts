@@ -1,0 +1,739 @@
+import { readSizeReference, requireRecording, type SizeReference } from './answer.ts'
+import { classes, type Scan, transform, type XYZ } from './capture.ts'
+import { type Surface, surface } from './geometry.ts'
+import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
+import { fold } from './rooms.ts'
+import { pickEnd } from './size.ts'
+
+export const dimensionSources = ['measured', 'product', 'stated', 'assumed'] as const
+export const proposalLimits = {
+  observedToleranceMetres: 0.03,
+  reachMetres: 1000,
+  sideMetres: 100,
+  items: 500,
+  vertices: 1000,
+  name: 80,
+} as const
+
+export type Status = 'observed' | 'assumed'
+export type Source =
+  | { kind: 'pixel'; frame: number; x: number; y: number }
+  | { kind: 'size'; reference: SizeReference; pair: number; end: 'a' | 'b' }
+  | { kind: 'mesh' }
+export type Checked = {
+  point: XYZ
+  offMetres: number
+  sampleId?: string
+  time?: number
+  confidence?: number
+  edge?: boolean
+  surface?: string
+}
+export type Anchor = { at: XYZ; status: Status; source?: Source; checked?: Checked }
+export type Quaternion = [number, number, number, number]
+export type Equipment = {
+  id: string
+  name: string
+  kind: string
+  width: number
+  height: number
+  depth: number
+  dimensionsFrom: (typeof dimensionSources)[number]
+  anchor: string
+  position: Anchor
+  yawDegrees?: number
+  rotation?: Quaternion
+}
+export type Point = { id: string; label: string } & Anchor
+export type Vertex = Anchor | { point: string } | { equipment: string; anchor: string }
+export type Path = { id: string; name: string; kind: string; vertices: Vertex[] }
+export type Document = { equipment: Equipment[]; points: Point[]; paths: Path[] }
+export type Revision = Document & { revision: number; createdAt: string }
+export type Recording = { recordingId: string; sha256: string; bytes: number }
+export type Header = {
+  version: 1
+  id: string
+  name: string
+  recording: Recording
+  createdAt: string
+  deletedAt: string | null
+}
+export type Alternative = {
+  version: 1
+  id: string
+  name: string
+  createdAt: string
+  hidden: boolean
+  deletedAt: string | null
+  revisions: Revision[]
+}
+export type Proposal = Header & { alternatives: Alternative[] }
+
+const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
+  new Refusal(code, message, 'request', details)
+
+const invalid = (message: string) => refuse('invalid_document', message)
+const tidy = (v: number) => Math.round(v * 1e6) / 1e6 + 0
+const metres = (v: number) => Math.round(v * 1e4) / 1e4 + 0
+const radians = Math.PI / 180
+
+function record(value: unknown, where: string, keys: string[]) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    throw invalid(`${where} must be an object with ${keys.join(', ')}.`)
+  const extra = Object.keys(value).find((key) => !keys.includes(key))
+  if (extra !== undefined) throw invalid(`${where} has an unknown field "${extra}". Use ${keys.join(', ')}.`)
+  return value as Record<string, unknown>
+}
+
+function list(value: unknown, where: string, most: number): unknown[] {
+  if (!Array.isArray(value) || value.length > most)
+    throw invalid(`${where} must be a list of at most ${most} entries.`)
+  return value
+}
+
+function words(value: unknown, where: string) {
+  const text = typeof value === 'string' ? value.normalize('NFC').replace(/\s+/g, ' ').trim() : ''
+  if (!text || [...text].length > proposalLimits.name || /\p{C}/u.test(text))
+    throw invalid(`Give ${where} as text of 1 to ${proposalLimits.name} characters.`)
+  return text
+}
+
+function identifier(value: unknown, where: string) {
+  if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(value))
+    throw invalid(`Give ${where} an id of letters, numbers, dots, dashes or underscores, up to 64.`)
+  return value
+}
+
+export function coordinates(value: unknown, where: string): XYZ {
+  const most = proposalLimits.reachMetres
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= most)
+  )
+    throw refuse(
+      'invalid_coordinates',
+      `${where} needs [x, y, z] as three finite numbers within ${most} metres of the recording's origin, Y up.`,
+    )
+  return value.map(tidy) as XYZ
+}
+
+function side(value: unknown, where: string) {
+  if (typeof value !== 'number' || !(value > 0 && value <= proposalLimits.sideMetres))
+    throw refuse(
+      'invalid_dimensions',
+      `${where} must be a number of metres above 0 and at most ${proposalLimits.sideMetres}.`,
+    )
+  return tidy(value)
+}
+
+const faces: Record<string, [number, number]> = {
+  left: [0, -0.5],
+  right: [0, 0.5],
+  bottom: [1, -0.5],
+  top: [1, 0.5],
+  back: [2, -0.5],
+  front: [2, 0.5],
+}
+
+function anchorName(value: unknown, where: string) {
+  const parts = typeof value === 'string' ? value.split('-') : []
+  const axes = new Set(parts.map((part) => (Object.hasOwn(faces, part) ? faces[part][0] : -1)))
+  if (value !== 'centre' && (!parts.length || axes.has(-1) || axes.size !== parts.length))
+    throw invalid(
+      `${where} needs an anchor: centre, or bottom or top, back or front and left or right joined by dashes, such as bottom or bottom-back.`,
+    )
+  return value as string
+}
+
+function offsetOf(anchor: string, size: XYZ): XYZ {
+  const offset: XYZ = [0, 0, 0]
+  for (const part of anchor.split('-'))
+    if (Object.hasOwn(faces, part)) offset[faces[part][0]] = faces[part][1] * size[faces[part][0]]
+  return offset
+}
+
+function readSource(value: unknown, where: string): Source {
+  const kind = (value as { kind?: unknown } | null)?.kind
+  if (kind === 'mesh') {
+    record(value, `${where} source`, ['kind'])
+    return { kind }
+  }
+  if (kind === 'pixel') {
+    const s = record(value, `${where} source`, ['kind', 'frame', 'x', 'y'])
+    if (![s.frame, s.x, s.y].every(Number.isSafeInteger))
+      throw invalid(`${where} needs whole frame, x and y numbers in its source.`)
+    return { kind, frame: s.frame as number, x: s.x as number, y: s.y as number }
+  }
+  if (kind === 'size') {
+    const s = record(value, `${where} source`, ['kind', 'reference', 'pair', 'end'])
+    const reference = readSizeReference(s.reference)
+    const pair = s.pair ?? 1
+    if (!Number.isSafeInteger(pair) || (pair as number) < 1 || (pair as number) > reference.a.length)
+      throw invalid(`${where}: give pair from 1 to ${reference.a.length}.`)
+    if (s.end !== 'a' && s.end !== 'b') throw invalid(`${where}: give end as a or b.`)
+    return { kind, reference, pair: pair as number, end: s.end }
+  }
+  throw invalid(`${where} needs a source of kind pixel, size or mesh.`)
+}
+
+function readAnchor(value: unknown, where: string): Anchor {
+  if (Array.isArray(value)) return { at: coordinates(value, where), status: 'assumed' }
+  const a = record(value, where, ['at', 'status', 'source', 'checked'])
+  const status = a.status ?? 'assumed'
+  if (status !== 'observed' && status !== 'assumed')
+    throw invalid(`${where} needs status observed or assumed.`)
+  const source = a.source === undefined ? undefined : readSource(a.source, where)
+  if (status === 'assumed' && source)
+    throw invalid(`${where} is assumed but names a source. Set status to observed, or leave the source out.`)
+  if (status === 'observed' && !source)
+    throw refuse(
+      'missing_source',
+      `${where} claims to be observed without a source. Give a pixel, size or mesh source, or mark it assumed.`,
+    )
+  const needsAt = !source || source.kind === 'mesh'
+  const at = a.at === undefined && !needsAt ? undefined : coordinates(a.at, where)
+  return { at: at as XYZ, status, ...(source ? { source } : {}) }
+}
+
+function readRotation(e: Record<string, unknown>, where: string) {
+  if (e.yawDegrees !== undefined && e.rotation !== undefined)
+    throw invalid(`${where}: give yawDegrees or rotation, not both.`)
+  if (e.rotation !== undefined) {
+    const q = e.rotation
+    if (
+      !Array.isArray(q) ||
+      q.length !== 4 ||
+      !q.every((v) => typeof v === 'number' && Number.isFinite(v)) ||
+      Math.abs(Math.hypot(...(q as number[])) - 1) > 1e-3
+    )
+      throw invalid(`${where}: give rotation as a unit quaternion [x, y, z, w].`)
+    const length = Math.hypot(...(q as number[]))
+    return { rotation: (q as number[]).map((v) => tidy(v / length)) as Quaternion }
+  }
+  const yaw = e.yawDegrees ?? 0
+  if (typeof yaw !== 'number' || !Number.isFinite(yaw))
+    throw invalid(`${where}: give yawDegrees as a finite number.`)
+  return { yawDegrees: tidy(((((yaw + 180) % 360) + 360) % 360) - 180) }
+}
+
+function readEquipment(value: unknown, at: number): Equipment {
+  const e = record(value, `equipment ${at}`, [
+    'id',
+    'name',
+    'kind',
+    'width',
+    'height',
+    'depth',
+    'dimensionsFrom',
+    'anchor',
+    'position',
+    'yawDegrees',
+    'rotation',
+  ])
+  const id = identifier(e.id, `equipment ${at}`)
+  const where = `equipment "${id}"`
+  if (!dimensionSources.includes(e.dimensionsFrom as Equipment['dimensionsFrom']))
+    throw invalid(`${where} needs dimensionsFrom as ${dimensionSources.join(', ')}.`)
+  return {
+    id,
+    name: words(e.name, `the name of ${where}`),
+    kind: words(e.kind, `the kind of ${where}`),
+    width: side(e.width, `The width of ${where}`),
+    height: side(e.height, `The height of ${where}`),
+    depth: side(e.depth, `The depth of ${where}`),
+    dimensionsFrom: e.dimensionsFrom as Equipment['dimensionsFrom'],
+    anchor: anchorName(e.anchor, where),
+    position: readAnchor(e.position, `The position of ${where}`),
+    ...readRotation(e, where),
+  }
+}
+
+function readPoint(value: unknown, at: number): Point {
+  const p = record(value, `point ${at}`, ['id', 'label', 'at', 'status', 'source', 'checked'])
+  const { id: given, label, ...anchor } = p
+  const id = identifier(given, `point ${at}`)
+  return { id, label: words(label, `the label of point "${id}"`), ...readAnchor(anchor, `point "${id}"`) }
+}
+
+function readVertex(value: unknown, where: string): Vertex {
+  const v = value as { point?: unknown; equipment?: unknown }
+  if (v && !Array.isArray(v) && v.point !== undefined)
+    return { point: identifier(record(v, where, ['point']).point, where) }
+  if (v && !Array.isArray(v) && v.equipment !== undefined) {
+    const e = record(v, where, ['equipment', 'anchor'])
+    return { equipment: identifier(e.equipment, where), anchor: anchorName(e.anchor, where) }
+  }
+  return readAnchor(value, where)
+}
+
+function readPath(value: unknown, at: number): Path {
+  const p = record(value, `path ${at}`, ['id', 'name', 'kind', 'vertices'])
+  const id = identifier(p.id, `path ${at}`)
+  const where = `path "${id}"`
+  const vertices = list(p.vertices, `The vertices of ${where}`, proposalLimits.vertices)
+  if (vertices.length < 2)
+    throw refuse('short_path', `${where} needs at least two vertices, in order from one end to the other.`)
+  return {
+    id,
+    name: words(p.name, `the name of ${where}`),
+    kind: p.kind === undefined || p.kind === '' ? '' : words(p.kind, `the kind of ${where}`),
+    vertices: vertices.map((v, i) => readVertex(v, `Vertex ${i} of ${where}`)),
+  }
+}
+
+export const empty: Document = { equipment: [], points: [], paths: [] }
+
+export function readDocument(value: Record<string, unknown>, base: Document = empty): Document {
+  const given = <K extends keyof Document>(key: K, read: (v: unknown, at: number) => Document[K][number]) =>
+    value[key] === undefined ? base[key] : list(value[key], key, proposalLimits.items).map(read)
+  const document = {
+    equipment: given('equipment', readEquipment) as Equipment[],
+    points: given('points', readPoint) as Point[],
+    paths: given('paths', readPath) as Path[],
+  }
+  const seen = new Set<string>()
+  for (const { id } of [...document.equipment, ...document.points, ...document.paths]) {
+    if (seen.has(id))
+      throw refuse('duplicate_id', `"${id}" is used twice. Give every item its own id.`, { id })
+    seen.add(id)
+  }
+  for (const path of document.paths)
+    for (const [i, vertex] of path.vertices.entries()) {
+      const wanted = 'point' in vertex ? 'points' : 'equipment' in vertex ? 'equipment' : null
+      if (!wanted) continue
+      const id = 'point' in vertex ? vertex.point : (vertex as { equipment: string }).equipment
+      if (!document[wanted].some((item) => item.id === id))
+        throw refuse(
+          'unknown_reference',
+          `Vertex ${i} of path "${path.id}" refers to "${id}", which is not in ${wanted}. Add it or change the vertex.`,
+          { id },
+        )
+    }
+  return document
+}
+
+export const content = ({ equipment, points, paths }: Document) =>
+  JSON.stringify({ equipment, points, paths }, (key, value) => (key === 'checked' ? undefined : value))
+
+function nearestOnTriangle(p: XYZ, a: XYZ, b: XYZ, c: XYZ): XYZ {
+  const sub = (u: XYZ, v: XYZ): XYZ => [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
+  const dot = (u: XYZ, v: XYZ) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+  const along = (u: XYZ, v: XYZ, s: number, w: XYZ = [0, 0, 0], t = 0): XYZ => [
+    u[0] + v[0] * s + w[0] * t,
+    u[1] + v[1] * s + w[1] * t,
+    u[2] + v[2] * s + w[2] * t,
+  ]
+  const ab = sub(b, a),
+    ac = sub(c, a),
+    ap = sub(p, a)
+  const d1 = dot(ab, ap),
+    d2 = dot(ac, ap)
+  if (d1 <= 0 && d2 <= 0) return a
+  const bp = sub(p, b),
+    d3 = dot(ab, bp),
+    d4 = dot(ac, bp)
+  if (d3 >= 0 && d4 <= d3) return b
+  const vc = d1 * d4 - d3 * d2
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return along(a, ab, d1 / (d1 - d3))
+  const cp = sub(p, c),
+    d5 = dot(ab, cp),
+    d6 = dot(ac, cp)
+  if (d6 >= 0 && d5 <= d6) return c
+  const vb = d5 * d2 - d1 * d6
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return along(a, ac, d2 / (d2 - d6))
+  const va = d3 * d6 - d5 * d4
+  if (va <= 0 && d4 >= d3 && d5 >= d6) return along(b, sub(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)))
+  const sum = va + vb + vc
+  return along(a, ab, vb / sum, ac, vc / sum)
+}
+
+function nearestSurface(mesh: Surface, p: XYZ) {
+  const vertex = (i: number): XYZ => [
+    mesh.positions[3 * i],
+    mesh.positions[3 * i + 1],
+    mesh.positions[3 * i + 2],
+  ]
+  let best: { point: XYZ; distance: number; surface: string } | null = null
+  for (let i = 0; i < mesh.categories.length; i++) {
+    const [a, b, c] = [0, 1, 2].map((k) => vertex(mesh.indices[3 * i + k]))
+    const point = nearestOnTriangle(p, a, b, c)
+    const distance = Math.hypot(point[0] - p[0], point[1] - p[1], point[2] - p[2])
+    if (!best || distance < best.distance)
+      best = { point, distance, surface: classes[mesh.categories[i]] ?? 'unknown' }
+  }
+  return best
+}
+
+export async function checkAnchors(document: Document, opened: OpenedScan, scan: Scan): Promise<Document> {
+  const result = structuredClone(document)
+  const claims: [Anchor, string][] = [
+    ...result.equipment.map((e): [Anchor, string] => [e.position, `The position of equipment "${e.id}"`]),
+    ...result.points.map((p): [Anchor, string] => [p, `Point "${p.id}"`]),
+    ...result.paths.flatMap((path) =>
+      path.vertices.flatMap((v, i): [Anchor, string][] =>
+        'status' in v ? [[v, `Vertex ${i} of path "${path.id}"`]] : [],
+      ),
+    ),
+  ]
+  let mesh: Surface | undefined
+  for (const [anchor, where] of claims) {
+    const { source } = anchor
+    if (!source) continue
+    let checked: Checked
+    if (source.kind === 'mesh') {
+      mesh ??= await surface(scan)
+      const near = nearestSurface(mesh, anchor.at)
+      if (!near)
+        throw refuse(
+          'unsupported_observation',
+          `${where}: this recording has no mesh, so nothing supports it. Use a pixel source or mark it assumed.`,
+        )
+      checked = {
+        point: near.point.map(metres) as XYZ,
+        offMetres: metres(near.distance),
+        surface: near.surface,
+      }
+    } else {
+      if (source.kind === 'size') requireRecording(source.reference, opened.recordingId)
+      const at = source.kind === 'pixel' ? source : source.reference[source.end][source.pair - 1]
+      const end = await pickEnd(scan, { frame: at.frame, x: at.x, y: at.y }, where)
+      const point = end.world.map(metres) as XYZ
+      anchor.at ??= point
+      checked = {
+        point,
+        offMetres: metres(Math.hypot(...end.world.map((v, i) => v - anchor.at[i]))),
+        sampleId: sampleReference(opened, 'image', at.frame).sampleId,
+        time: end.time,
+        confidence: end.level,
+        edge: end.edge,
+      }
+    }
+    const most = proposalLimits.observedToleranceMetres
+    if (checked.offMetres > most)
+      throw refuse(
+        'unsupported_observation',
+        `${where} is ${checked.offMetres} m from what its ${source.kind} source gives, ${JSON.stringify(checked.point)}. An observed point must be within ${most} m. Use that point, or mark it assumed.`,
+        { claimed: anchor.at, supported: checked.point, offMetres: checked.offMetres, toleranceMetres: most },
+      )
+    anchor.checked = checked
+  }
+  return result
+}
+
+function quaternion(e: Equipment): Quaternion {
+  if (e.rotation) return e.rotation
+  const half = ((e.yawDegrees ?? 0) * radians) / 2
+  return [0, Math.sin(half), 0, Math.cos(half)]
+}
+
+function boxOf(e: Equipment) {
+  const [x, y, z, w] = quaternion(e)
+  const turn = [
+    [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)],
+    [2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)],
+    [2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)],
+  ]
+  const size: XYZ = [e.width, e.height, e.depth]
+  const offset = offsetOf(e.anchor, size)
+  const centre = [0, 1, 2].map(
+    (k) => e.position.at[k] - turn.reduce((n, column, i) => n + column[k] * offset[i], 0),
+  )
+  const pose = [...turn[0], 0, ...turn[1], 0, ...turn[2], 0, ...centre, 1].map(tidy)
+  const place = (local: XYZ) => transform(pose, ...local).map(tidy) as XYZ
+  return { size, pose, place }
+}
+
+export function geometryOf(document: Document) {
+  const boxes = document.equipment.map((e) => {
+    const { size, pose, place } = boxOf(e)
+    const q = quaternion(e)
+    const upright = Math.abs(q[0]) < 1e-6 && Math.abs(q[2]) < 1e-6
+    const yaw = (2 * Math.atan2(q[1], q[3])) / radians
+    return {
+      id: e.id,
+      name: e.name,
+      kind: e.kind,
+      status: e.position.status,
+      dimensionsFrom: e.dimensionsFrom,
+      width: e.width,
+      height: e.height,
+      depth: e.depth,
+      centre: [pose[12], pose[13], pose[14]] as XYZ,
+      rotation: q.map(tidy) as Quaternion,
+      yawDegrees: upright ? tidy(((((yaw + 180) % 360) + 360) % 360) - 180) : null,
+      pose,
+      corners: Array.from({ length: 8 }, (_, i) =>
+        place([0, 1, 2].map((k) => (i & (1 << k) ? 0.5 : -0.5) * size[k]) as XYZ),
+      ),
+    }
+  })
+  const points = document.points.map(({ id, label, at, status }) => ({ id, label, at, status }))
+  const vertex = (v: Vertex) => {
+    if ('point' in v) {
+      const point = document.points.find((p) => p.id === v.point) as Point
+      return { at: point.at, status: point.status, point: v.point }
+    }
+    if ('equipment' in v) {
+      const e = document.equipment.find((item) => item.id === v.equipment) as Equipment
+      const { size, place } = boxOf(e)
+      const status: Status = v.anchor === e.anchor ? e.position.status : 'assumed'
+      return { at: place(offsetOf(v.anchor, size)), status, equipment: v.equipment, anchor: v.anchor }
+    }
+    return { at: v.at, status: v.status }
+  }
+  const paths = document.paths.map(({ id, name, kind, vertices }) => {
+    const line = vertices.map(vertex)
+    const length = line
+      .slice(1)
+      .reduce((n, v, i) => n + Math.hypot(...v.at.map((c, k) => c - line[i].at[k])), 0)
+    const status: Status = line.every((v) => v.status === 'observed') ? 'observed' : 'assumed'
+    return { id, name, kind, status, lengthMetres: metres(length), vertices: line }
+  })
+  return { surface: 'proposed' as const, boxes, points, paths }
+}
+
+const apart = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
+
+export function compare(from: Document, to: Document) {
+  const a = geometryOf(from),
+    b = geometryOf(to)
+  type Item = { type: 'equipment' | 'point' | 'path'; id: string }
+  const added: Item[] = [],
+    removed: Item[] = []
+  const moved: (Item & Record<string, unknown>)[] = [],
+    resized: (Item & Record<string, unknown>)[] = [],
+    turned: (Item & { degrees: number })[] = [],
+    changed: (Item & { fields: string[] })[] = []
+  function pair<T extends { id: string }>(
+    type: Item['type'],
+    before: T[],
+    after: T[],
+    both: (x: T, y: T, item: Item) => void,
+  ) {
+    for (const x of before) {
+      const y = after.find((other) => other.id === x.id)
+      if (y) both(x, y, { type, id: x.id })
+      else removed.push({ type, id: x.id })
+    }
+    for (const y of after) if (!before.some((x) => x.id === y.id)) added.push({ type, id: y.id })
+  }
+  const note = (item: Item, checks: [string, unknown, unknown][]) => {
+    const fields = checks.filter(([, x, y]) => differs(x, y)).map(([name]) => name)
+    if (fields.length) changed.push({ ...item, fields })
+  }
+  pair('equipment', from.equipment, to.equipment, (x, y, item) => {
+    const before = a.boxes.find((box) => box.id === x.id) as (typeof a.boxes)[number]
+    const after = b.boxes.find((box) => box.id === y.id) as (typeof b.boxes)[number]
+    const distance = apart(before.centre, after.centre)
+    if (distance > 1e-4)
+      moved.push({ ...item, from: before.centre, to: after.centre, metres: metres(distance) })
+    const size = (e: Equipment) => ({ width: e.width, height: e.height, depth: e.depth })
+    if (differs(size(x), size(y))) resized.push({ ...item, from: size(x), to: size(y) })
+    const dot = Math.abs(before.rotation.reduce((n, v, i) => n + v * after.rotation[i], 0))
+    const degrees = (2 * Math.acos(Math.min(1, dot))) / radians
+    if (degrees > 0.01) turned.push({ ...item, degrees: +degrees.toFixed(2) })
+    note(item, [
+      ['name', x.name, y.name],
+      ['kind', x.kind, y.kind],
+      ['dimensionsFrom', x.dimensionsFrom, y.dimensionsFrom],
+      ['anchor', x.anchor, y.anchor],
+      ['status', x.position.status, y.position.status],
+      ['source', x.position.source, y.position.source],
+    ])
+  })
+  pair('point', from.points, to.points, (x, y, item) => {
+    const distance = apart(x.at, y.at)
+    if (distance > 1e-4) moved.push({ ...item, from: x.at, to: y.at, metres: metres(distance) })
+    note(item, [
+      ['label', x.label, y.label],
+      ['status', x.status, y.status],
+      ['source', x.source, y.source],
+    ])
+  })
+  pair('path', from.paths, to.paths, (x, y, item) => {
+    const before = a.paths.find((p) => p.id === x.id) as (typeof a.paths)[number]
+    const after = b.paths.find((p) => p.id === y.id) as (typeof b.paths)[number]
+    const same = before.vertices.length === after.vertices.length
+    const most = same ? Math.max(...before.vertices.map((v, i) => apart(v.at, after.vertices[i].at))) : null
+    if (most === null || most > 1e-4)
+      moved.push({
+        ...item,
+        metres: most === null ? null : metres(most),
+        vertices: { from: before.vertices.length, to: after.vertices.length },
+        lengthMetres: {
+          from: before.lengthMetres,
+          to: after.lengthMetres,
+          change: metres(after.lengthMetres - before.lengthMetres),
+        },
+      })
+    note(item, [
+      ['name', x.name, y.name],
+      ['kind', x.kind, y.kind],
+      ['route', JSON.parse(content({ ...empty, paths: [x] })), JSON.parse(content({ ...empty, paths: [y] }))],
+    ])
+  })
+  const same = [added, removed, moved, resized, turned, changed].every((all) => !all.length)
+  return { same, added, removed, moved, resized, turned, changed }
+}
+
+export function edited(document: Document, edits: unknown): Document {
+  const next: Record<keyof Document, Record<string, unknown>[]> = structuredClone(document) as never
+  const collections = { equipment: 'equipment', point: 'points', path: 'paths' } as const
+  const find = (id: unknown, among: (keyof Document)[]) => {
+    for (const key of among) {
+      const at = next[key].findIndex((item) => item.id === id)
+      if (at >= 0) return { key, at, item: next[key][at] }
+    }
+    throw refuse(
+      'unknown_reference',
+      `There is no "${id}" in ${among.join(' or ')}. Read the alternative to see its ids.`,
+      { id },
+    )
+  }
+  for (const [i, value] of list(edits, 'edits', proposalLimits.items).entries()) {
+    const where = `edit ${i}`
+    const e = (value ?? {}) as Record<string, unknown>
+    if (e.move !== undefined) {
+      record(e, where, ['move', 'to', 'yawDegrees', 'rotation'])
+      const { key, item } = find(e.move, ['equipment', 'points'])
+      const turns = e.yawDegrees !== undefined || e.rotation !== undefined
+      if (e.to === undefined && !turns) throw invalid(`${where} needs to, yawDegrees or rotation.`)
+      if (key === 'points') {
+        if (turns) throw invalid(`${where}: a point has no orientation.`)
+        const { at: _, status: __, source: ___, checked: ____, ...rest } = item
+        next.points[next.points.indexOf(item)] = { ...rest, ...readAnchor(e.to, where) }
+        continue
+      }
+      if (e.to !== undefined) item.position = e.to
+      if (turns) {
+        delete item.yawDegrees
+        delete item.rotation
+        Object.assign(item, readRotation(e, where))
+      }
+    } else if (e.path !== undefined) {
+      record(e, where, ['path', 'vertex', 'to'])
+      const vertices = find(e.path, ['paths']).item.vertices as unknown[]
+      if (!Number.isSafeInteger(e.vertex) || !vertices[e.vertex as number])
+        throw invalid(`${where}: give vertex from 0 to ${vertices.length - 1}.`)
+      vertices[e.vertex as number] = e.to
+    } else if (e.put !== undefined) {
+      record(e, where, ['put', 'item'])
+      if (!Object.hasOwn(collections, e.put as string))
+        throw invalid(`${where}: put is equipment, point or path.`)
+      const all = next[collections[e.put as keyof typeof collections]]
+      const item = (e.item ?? {}) as Record<string, unknown>
+      const at = all.findIndex((other) => other.id === item.id)
+      if (at < 0) all.push(item)
+      else all[at] = item
+    } else if (e.remove !== undefined) {
+      record(e, where, ['remove'])
+      const { key, at } = find(e.remove, ['equipment', 'points', 'paths'])
+      next[key].splice(at, 1)
+    } else throw invalid(`${where} needs move, path, put or remove.`)
+  }
+  return readDocument(next)
+}
+
+export function proposalName(value: unknown, what: 'proposal' | 'alternative') {
+  const name = typeof value === 'string' ? value.normalize('NFC').replace(/\s+/g, ' ').trim() : ''
+  if (
+    !name ||
+    [...name].length > proposalLimits.name ||
+    /[\p{C}/\\@]/u.test(name) ||
+    /^([-.~]|proposal-|alt-)/i.test(name)
+  )
+    throw refuse(
+      'invalid_name',
+      `Give the ${what} a name of up to ${proposalLimits.name} characters without slashes or @. It cannot start with . ~ - proposal- or alt-.`,
+    )
+  return name
+}
+
+const named = ({ id, name }: { id: string; name: string }) => ({ id, name })
+const matches = (query: string) => (item: { id: string; name: string }) =>
+  item.id === query || fold(item.name) === fold(query)
+
+export function sameCopy(proposal: Header, recording: Recording) {
+  if (proposal.recording.recordingId !== recording.recordingId)
+    throw refuse(
+      'wrong_recording',
+      `"${proposal.name}" belongs to another recording. Open it with the scan it was made on.`,
+      { expected: proposal.recording.recordingId, actual: recording.recordingId },
+    )
+  if (proposal.recording.sha256 !== recording.sha256)
+    throw refuse(
+      'changed_copy',
+      `This is a different copy of the recording "${proposal.name}" was made on: its bytes differ. Open the original copy, or make a new proposal under another name.`,
+      { expected: proposal.recording, actual: recording },
+    )
+}
+
+export function matchProposal<P extends Header>(all: P[], query: string, recording: Recording) {
+  const found = all.filter(matches(query))
+  const here = found.filter((p) => p.recording.recordingId === recording.recordingId)
+  return here[0] ?? found[0] ?? null
+}
+
+export function findProposal<P extends Header>(
+  all: P[],
+  query: string,
+  recording: Recording,
+  deleted = false,
+) {
+  const found = matchProposal(all, query, recording)
+  if (!found)
+    throw refuse(
+      'proposal_not_found',
+      `No proposal is called "${query}". Run ./kumo proposal list to see them, or create one.`,
+      { proposals: all.filter((p) => !p.deletedAt).map(named) },
+    )
+  sameCopy(found, recording)
+  if (found.deletedAt && !deleted)
+    throw refuse(
+      'proposal_deleted',
+      `"${found.name}" was deleted. Bring it back with ./kumo proposal restore SCAN "${found.name}".`,
+    )
+  return found
+}
+
+export function findAlternative(proposal: Proposal, query: string, deleted = false) {
+  const found = proposal.alternatives.find(matches(query))
+  if (!found)
+    throw refuse(
+      'alternative_not_found',
+      `"${proposal.name}" has no alternative called "${query}". Read the proposal to see them.`,
+      { alternatives: proposal.alternatives.filter((a) => !a.deletedAt).map(named) },
+    )
+  if (found.deletedAt && !deleted)
+    throw refuse(
+      'alternative_deleted',
+      `"${found.name}" was deleted. Bring it back with ./kumo proposal restore SCAN "${proposal.name}" "${found.name}".`,
+    )
+  return found
+}
+
+export const latest = (alternative: Alternative) => alternative.revisions[alternative.revisions.length - 1]
+
+export function findRevision(alternative: Alternative, revision?: number) {
+  if (revision === undefined) return latest(alternative)
+  const found = alternative.revisions.find((r) => r.revision === revision)
+  if (!found)
+    throw refuse(
+      'revision_not_found',
+      `"${alternative.name}" has revisions 1 to ${latest(alternative).revision}.`,
+      { currentRevision: latest(alternative).revision },
+    )
+  return found
+}
+
+export function stale(alternative: Alternative, base: number) {
+  const current = latest(alternative)
+  const read = alternative.revisions.find((r) => r.revision === base)
+  return refuse(
+    'stale_revision',
+    `"${alternative.name}" is at revision ${current.revision}, not ${base}, so nothing was changed. Read it again and send your change with revision ${current.revision}.`,
+    { currentRevision: current.revision, ...(read ? { changedSince: compare(read, current) } : {}) },
+  )
+}

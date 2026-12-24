@@ -1,0 +1,601 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { type FileHandle, mkdir, open, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+import type { Scan } from '../core/capture.ts'
+import {
+  type Alternative,
+  checkAnchors,
+  compare,
+  content,
+  type Document,
+  edited,
+  empty,
+  findAlternative,
+  findProposal,
+  findRevision,
+  geometryOf,
+  type Header,
+  latest,
+  type Proposal,
+  proposalName,
+  readDocument,
+  type Recording,
+  stale,
+} from '../core/proposal.ts'
+import { type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
+import { fold } from '../core/rooms.ts'
+import { fileRefusal, fileSource, readReference, requireInput } from './files.ts'
+import { resolveInput, settingsFolder, takeLock } from './rooms.ts'
+
+const help =
+  'Use ./kumo proposal list, create, show, revise, move, compare, hide, unhide, delete or restore. See docs/proposals.md.'
+const where = 'the proposals folder in ~/Library/Application Support/Kumo, or in KUMO_HOME when that is set'
+const store = () => join(settingsFolder(), 'proposals')
+const errorCode = (e: unknown) => (e as NodeJS.ErrnoException)?.code
+const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
+
+type Room = { opened: OpenedScan; scan: Scan; recording: Recording }
+
+async function withRoom<T>(input: string, use: (room: Room) => Promise<T>): Promise<T> {
+  const path = await resolveInput(input)
+  const unsupported = () =>
+    new Refusal(
+      'unsupported_format',
+      'Proposals are made on a KUMO/1 scan of the place, not on a folder or continuous recording.',
+      'unsupported',
+    )
+  if (await requireInput(path)) throw unsupported()
+  let file: FileHandle
+  try {
+    file = await open(path, constants.O_RDONLY)
+  } catch (e) {
+    throw fileRefusal(e, 'input')
+  }
+  try {
+    const source = fileSource(file, (await file.stat()).size)
+    const opened = await openRecording(source, { video: true, continuous: true })
+    if ('continuous' in opened) throw unsupported()
+    if (opened.format !== 'KUMO')
+      throw new Refusal(
+        'missing_scale',
+        'This clip has no depth or scale, so positions in metres would mean nothing. Make the proposal on a KUMO/1 scan of the place.',
+        'unavailable',
+        { recordingId: opened.recordingId, format: opened.format },
+      )
+    const hash = createHash('sha256')
+    for (let at = 0; at < source.size; at += 1 << 23)
+      hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
+    const recording = { recordingId: opened.recordingId, sha256: hash.digest('hex'), bytes: source.size }
+    return await use({ opened, scan: { ...opened.index, source }, recording })
+  } finally {
+    await file.close()
+  }
+}
+
+async function readJson<T>(path: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8')) as T
+  } catch (e) {
+    if (errorCode(e) === 'ENOENT') return null
+    throw e
+  }
+}
+
+async function names(path: string) {
+  try {
+    return await readdir(path)
+  } catch (e) {
+    if (errorCode(e) === 'ENOENT') return []
+    throw new Refusal(
+      'proposals_unreadable',
+      `Kumo cannot read its proposals (${errorCode(e)}). Check the permissions of ${where}.`,
+      'request',
+    )
+  }
+}
+
+async function readProposal(id: string): Promise<Proposal | null> {
+  const folder = join(store(), id)
+  const header = await readJson<Header>(join(folder, 'proposal.json'))
+  if (!header) return null
+  if (header.version !== 1 || header.id !== id || !header.name || !header.recording?.sha256)
+    throw new Error('damaged')
+  const alternatives: Alternative[] = []
+  for (const name of await names(folder)) {
+    if (!/^alt-[0-9a-f]{8}\.json$/.test(name)) continue
+    const alternative = (await readJson<Alternative>(join(folder, name))) as Alternative
+    if (alternative.version !== 1 || `${alternative.id}.json` !== name || !alternative.revisions.length)
+      throw new Error('damaged')
+    for (const revision of alternative.revisions) readDocument(revision as Document)
+    alternatives.push(alternative)
+  }
+  alternatives.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
+  return { ...header, alternatives }
+}
+
+async function load() {
+  const proposals: Proposal[] = []
+  const damaged: string[] = []
+  for (const id of await names(store())) {
+    if (!/^proposal-[0-9a-f]{8}$/.test(id)) continue
+    try {
+      const proposal = await readProposal(id)
+      if (proposal) proposals.push(proposal)
+    } catch (e) {
+      if (e instanceof Refusal) {
+        if (e.issue.code === 'proposals_unreadable') throw e
+      }
+      damaged.push(id)
+    }
+  }
+  proposals.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name))
+  return { proposals, damaged }
+}
+
+async function stored(query: string) {
+  const { proposals, damaged } = await load()
+  if (damaged.includes(query))
+    throw new Refusal(
+      'proposals_invalid',
+      `The files of ${query} are damaged and were left untouched. Fix them or move the folder aside: ${where}. Recordings are unaffected.`,
+      'invalid',
+    )
+  return proposals
+}
+
+type Save = (proposal: string, name: string, value: unknown) => Promise<void>
+
+async function write(proposal: string, name: string, value: unknown) {
+  const folder = join(store(), proposal)
+  const path = join(folder, `${name}.json`)
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+    await rename(temporary, path)
+  } finally {
+    await unlink(temporary).catch(() => undefined)
+  }
+}
+
+async function change<T extends { changed: boolean }>(
+  dryRun: boolean,
+  work: (save: Save) => Promise<T>,
+): Promise<T & { dryRun?: true }> {
+  if (dryRun) return { ...(await work(async () => undefined)), dryRun: true }
+  let lock: FileHandle | undefined
+  try {
+    await mkdir(store(), { recursive: true, mode: 0o700 })
+    lock = await takeLock(join(store(), 'proposals.lock'))
+    return await work(write)
+  } catch (e) {
+    if (e instanceof RecordingError || !errorCode(e)) throw e
+    throw new Refusal(
+      'proposals_unwritable',
+      `Kumo cannot save the proposal (${errorCode(e)}). Check ${where}.`,
+      'request',
+    )
+  } finally {
+    await lock?.close()
+  }
+}
+
+const header = ({ alternatives: _, ...rest }: Proposal): Header => rest
+const named = ({ id, name }: { id: string; name: string }) => ({ id, name })
+const newId = (kind: 'proposal' | 'alt') => `${kind}-${randomBytes(4).toString('hex')}`
+const referenceTo = (proposal: Header, alternative: Alternative, revision: number) => ({
+  kind: 'proposal' as const,
+  recordingId: proposal.recording.recordingId,
+  proposal: proposal.id,
+  alternative: alternative.id,
+  revision,
+})
+
+export async function listProposals(input?: string, deleted = false) {
+  const room = input === undefined ? null : await withRoom(input, async ({ recording }) => recording)
+  const { proposals, damaged } = await load()
+  return {
+    proposals: proposals
+      .filter((p) => (deleted || !p.deletedAt) && (!room || p.recording.recordingId === room.recordingId))
+      .map((p) => ({
+        ...named(p),
+        recording: p.recording,
+        ...(room ? { copy: p.recording.sha256 === room.sha256 ? 'same' : 'different' } : {}),
+        createdAt: p.createdAt,
+        ...(p.deletedAt ? { deletedAt: p.deletedAt } : {}),
+        alternatives: p.alternatives
+          .filter((a) => deleted || !a.deletedAt)
+          .map((a) => ({
+            ...named(a),
+            revision: latest(a).revision,
+            hidden: a.hidden,
+            ...(a.deletedAt ? { deletedAt: a.deletedAt } : {}),
+          })),
+      })),
+    ...(damaged.length ? { damaged } : {}),
+  }
+}
+
+function wantedAlternatives(value: unknown) {
+  if (!Array.isArray(value) || !value.length || value.length > 20)
+    throw invalid('Give 1 to 20 alternatives, each with a name.')
+  const taken = new Set<string>()
+  return value.map((entry) => {
+    const e = (entry ?? {}) as Record<string, unknown>
+    const extra = Object.keys(e).find((k) => !['name', 'from', 'equipment', 'points', 'paths'].includes(k))
+    if (extra !== undefined)
+      throw new Refusal(
+        'invalid_document',
+        `An alternative has an unknown field "${extra}". Use name, from, equipment, points, paths.`,
+        'request',
+      )
+    const name = proposalName(e.name, 'alternative')
+    if (taken.has(fold(name)))
+      throw new Refusal('duplicate_id', `Two alternatives are called "${name}". Name each once.`, 'request')
+    taken.add(fold(name))
+    if (e.from !== undefined && typeof e.from !== 'string')
+      throw invalid('Give from as the name or id of another alternative.')
+    return { name, from: e.from as string | undefined, lists: e }
+  })
+}
+
+export async function createProposal(input: string, query: string, alternatives: unknown, dryRun = false) {
+  const byId = query.startsWith('proposal-')
+  const name = byId ? query : proposalName(query, 'proposal')
+  const wanted = wantedAlternatives(alternatives)
+  return withRoom(input, ({ opened, scan, recording }) =>
+    change(dryRun, async (save) => {
+      const all = await stored(query)
+      const here = byId ? all : all.filter((p) => p.recording.recordingId === recording.recordingId)
+      const known = byId || here.some((p) => fold(p.name) === fold(name))
+      const now = new Date().toISOString()
+      const proposal: Proposal = known
+        ? findProposal(here, name, recording)
+        : {
+            version: 1,
+            id: newId('proposal'),
+            name,
+            recording,
+            createdAt: now,
+            deletedAt: null,
+            alternatives: [],
+          }
+      const added = new Set<Alternative>()
+      const results: Alternative[] = []
+      for (const { name, from, lists } of wanted) {
+        const base = from === undefined ? empty : latest(findAlternative(proposal, from))
+        const document = await checkAnchors(readDocument(lists, base), opened, scan)
+        const existing = proposal.alternatives.find((a) => fold(a.name) === fold(name))
+        if (existing) {
+          findAlternative(proposal, existing.id)
+          const same = [existing.revisions[0], latest(existing)].some((r) => content(r) === content(document))
+          if (!same)
+            throw new Refusal(
+              'name_taken',
+              `"${proposal.name}" already has an alternative called "${existing.name}" with other contents. Revise it, or choose another name.`,
+              'request',
+              { alternative: named(existing), currentRevision: latest(existing).revision },
+            )
+          results.push(existing)
+          continue
+        }
+        const alternative: Alternative = {
+          version: 1,
+          id: newId('alt'),
+          name,
+          createdAt: now,
+          hidden: false,
+          deletedAt: null,
+          revisions: [{ revision: 1, createdAt: now, ...document }],
+        }
+        proposal.alternatives.push(alternative)
+        added.add(alternative)
+        results.push(alternative)
+      }
+      for (const alternative of added) await save(proposal.id, alternative.id, alternative)
+      if (!known) await save(proposal.id, 'proposal', header(proposal))
+      const unsaved = (isNew: boolean) => dryRun && isNew
+      return {
+        changed: added.size > 0,
+        proposal: { id: unsaved(!known) ? null : proposal.id, name: proposal.name },
+        recording,
+        alternatives: results.map((a) => ({
+          id: unsaved(added.has(a)) ? null : a.id,
+          name: a.name,
+          changed: added.has(a),
+          revision: latest(a).revision,
+          hidden: a.hidden,
+          ...(unsaved(added.has(a)) ? {} : { reference: referenceTo(proposal, a, latest(a).revision) }),
+        })),
+      }
+    }),
+  )
+}
+
+export type Revising = {
+  revision?: number
+  equipment?: unknown
+  points?: unknown
+  paths?: unknown
+  edits?: unknown
+}
+
+export async function reviseProposal(
+  input: string,
+  query: string,
+  wanted: string,
+  { revision: base, edits, ...lists }: Revising,
+  dryRun = false,
+) {
+  const whole = Object.values(lists).some((v) => v !== undefined)
+  if (whole === (edits !== undefined))
+    throw invalid('Give either edits, or one or more of equipment, points and paths to replace.')
+  return withRoom(input, ({ opened, scan, recording }) =>
+    change(dryRun, async (save) => {
+      const proposal = findProposal(await stored(query), query, recording)
+      const alternative = findAlternative(proposal, wanted)
+      const current = latest(alternative)
+      if (!Number.isSafeInteger(base))
+        throw invalid(
+          `Give the revision you read, so a newer change is not overwritten. "${alternative.name}" is at revision ${current.revision}.`,
+        )
+      let document: Document
+      try {
+        const next = edits === undefined ? readDocument(lists, current) : edited(current, edits)
+        document = await checkAnchors(next, opened, scan)
+      } catch (e) {
+        if (base !== current.revision) throw stale(alternative, base as number)
+        throw e
+      }
+      const changed = content(document) !== content(current)
+      if (changed && base !== current.revision) throw stale(alternative, base as number)
+      const revision = current.revision + (changed ? 1 : 0)
+      if (changed) {
+        alternative.revisions.push({ revision, createdAt: new Date().toISOString(), ...document })
+        await save(proposal.id, alternative.id, alternative)
+      }
+      const { equipment, points, paths } = changed ? document : current
+      return {
+        changed,
+        proposal: named(proposal),
+        alternative: { ...named(alternative), hidden: alternative.hidden },
+        previousRevision: current.revision,
+        revision,
+        differences: compare(current, document),
+        equipment,
+        points,
+        paths,
+        ...(dryRun && changed ? {} : { reference: referenceTo(proposal, alternative, revision) }),
+      }
+    }),
+  )
+}
+
+export async function setProposalState(
+  input: string,
+  query: string,
+  wanted: string | undefined,
+  state: { hidden: boolean } | { deleted: boolean },
+  dryRun = false,
+) {
+  return withRoom(input, ({ recording }) =>
+    change(dryRun, async (save) => {
+      const binning = 'deleted' in state
+      const proposal = findProposal(await stored(query), query, recording, binning && wanted === undefined)
+      const alternative = wanted === undefined ? null : findAlternative(proposal, wanted, binning)
+      const target = alternative ?? proposal
+      let changed: boolean
+      if (binning) {
+        changed = !!target.deletedAt !== state.deleted
+        if (changed) target.deletedAt = state.deleted ? new Date().toISOString() : null
+      } else {
+        if (!alternative) throw invalid('Name the alternative to hide or show.')
+        changed = alternative.hidden !== state.hidden
+        alternative.hidden = state.hidden
+      }
+      if (changed) {
+        if (alternative) await save(proposal.id, alternative.id, alternative)
+        else await save(proposal.id, 'proposal', header(proposal))
+      }
+      return {
+        changed,
+        proposal: named(proposal),
+        ...(alternative ? { alternative: named(alternative) } : {}),
+        ...state,
+      }
+    }),
+  )
+}
+
+export async function showProposal(
+  input: string,
+  query: string,
+  { alternative: wanted, revision }: { alternative?: string; revision?: number } = {},
+) {
+  if (revision !== undefined && wanted === undefined) throw invalid('Name the alternative of that revision.')
+  return withRoom(input, async ({ recording }) => {
+    const proposal = findProposal(await stored(query), query, recording)
+    const live = proposal.alternatives.filter((a) => !a.deletedAt)
+    const shown = wanted === undefined ? live.filter((a) => !a.hidden) : [findAlternative(proposal, wanted)]
+    return {
+      proposal: named(proposal),
+      recording: proposal.recording,
+      units: 'metres' as const,
+      up: '+y' as const,
+      alternatives: shown.map((a) => {
+        const r = findRevision(a, revision)
+        return {
+          ...named(a),
+          hidden: a.hidden,
+          revision: r.revision,
+          latestRevision: latest(a).revision,
+          revisions: a.revisions.map(({ revision, createdAt }) => ({ revision, createdAt })),
+          equipment: r.equipment,
+          points: r.points,
+          paths: r.paths,
+          geometry: geometryOf(r),
+          reference: referenceTo(proposal, a, r.revision),
+        }
+      }),
+      hidden:
+        wanted === undefined
+          ? live.filter((a) => a.hidden).map((a) => ({ ...named(a), revision: latest(a).revision }))
+          : [],
+    }
+  })
+}
+
+export async function compareProposals(input: string, query: string, from: string, to: string) {
+  return withRoom(input, async ({ recording }) => {
+    const proposal = findProposal(await stored(query), query, recording)
+    const side = (text: string) => {
+      const [, wanted, number] = /^(.*?)(?:@(\d+))?$/s.exec(text) as RegExpExecArray
+      const alternative = findAlternative(proposal, wanted)
+      const revision = findRevision(alternative, number === undefined ? undefined : Number(number))
+      return { side: { ...named(alternative), revision: revision.revision }, document: revision }
+    }
+    const a = side(from),
+      b = side(to)
+    return {
+      proposal: named(proposal),
+      units: 'metres' as const,
+      from: a.side,
+      to: b.side,
+      ...compare(a.document, b.document),
+    }
+  })
+}
+
+const text = { type: 'string' as const }
+const flag = { type: 'boolean' as const }
+const options = {
+  file: text,
+  alternative: text,
+  from: text,
+  revision: text,
+  to: text,
+  seen: text,
+  yaw: text,
+  vertex: text,
+  deleted: flag,
+  'dry-run': flag,
+}
+const actions: Record<string, { names: [number, number]; flags: string[] }> = {
+  list: { names: [0, 1], flags: ['deleted'] },
+  create: { names: [2, 2], flags: ['file', 'alternative', 'from', 'dry-run'] },
+  show: { names: [2, 3], flags: ['revision'] },
+  revise: { names: [3, 3], flags: ['revision', 'file', 'dry-run'] },
+  move: { names: [4, 4], flags: ['revision', 'to', 'seen', 'yaw', 'vertex', 'dry-run'] },
+  compare: { names: [4, 4], flags: [] },
+  hide: { names: [3, 3], flags: ['dry-run'] },
+  unhide: { names: [3, 3], flags: ['dry-run'] },
+  delete: { names: [2, 3], flags: ['dry-run'] },
+  restore: { names: [2, 3], flags: ['dry-run'] },
+}
+
+function parse(argv: string[]) {
+  const joined: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const next = argv[i + 1]
+    if (/^--(to|yaw|seen|revision|vertex)$/.test(argv[i]) && next !== undefined && /^-[\d.IN]/.test(next)) {
+      joined.push(`${argv[i]}=${next}`)
+      i++
+    } else joined.push(argv[i])
+  }
+  try {
+    return parseArgs({ args: joined, options, allowPositionals: true })
+  } catch (e) {
+    throw invalid(
+      `${String((e as Error).message)
+        .split('\n')[0]
+        .replace(/\.?$/, '.')} ${help}`,
+    )
+  }
+}
+
+function whole(input: string | undefined, option: string) {
+  if (input === undefined) return undefined
+  if (!/^\d+$/.test(input)) throw invalid(`Give --${option} as a whole number.`)
+  return Number(input)
+}
+const triple = (input: string, option: string) => {
+  const parts = input.split(',')
+  if (parts.length !== 3) throw invalid(`Give --${option} as three comma-separated numbers.`)
+  return parts.map((part) => (part.trim() ? Number(part) : Number.NaN))
+}
+
+async function document(input: string) {
+  const value = await readReference(input, 'a proposal document')
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    throw invalid('Give --file as a JSON object, or a file holding one. See docs/proposals.md.')
+  return value as Record<string, unknown>
+}
+
+function only(value: Record<string, unknown>, keys: string[]) {
+  const extra = Object.keys(value).find((key) => !keys.includes(key))
+  if (extra !== undefined)
+    throw new Refusal(
+      'invalid_document',
+      `The document has an unknown field "${extra}". Use ${keys.join(', ')}.`,
+      'request',
+    )
+  return value
+}
+
+export async function proposal(argv: string[]) {
+  const { values, positionals } = parse(argv)
+  const [action = 'list', ...given] = positionals
+  const rule = Object.hasOwn(actions, action) ? actions[action] : null
+  if (!rule || given.length < rule.names[0] || given.length > rule.names[1]) throw invalid(help)
+  for (const key of Object.keys(values))
+    if (!rule.flags.includes(key)) throw invalid(`Unsupported option for proposal ${action} --${key}`)
+  const dryRun = !!values['dry-run']
+  const [scan, name, first, second] = given
+  const revision = whole(values.revision, 'revision')
+  if (action === 'list') return listProposals(scan, !!values.deleted)
+  if (action === 'create') {
+    const { alternative, from, file } = values
+    if (alternative === undefined) {
+      if (file === undefined || from !== undefined)
+        throw invalid('Give --file with alternatives, or --alternative NAME with --from ALT or --file.')
+      return createProposal(scan, name, only(await document(file), ['alternatives']).alternatives, dryRun)
+    }
+    if (file === undefined && from === undefined)
+      throw invalid('Give what the alternative holds with --file, or copy one with --from ALT.')
+    const lists = file === undefined ? {} : only(await document(file), ['equipment', 'points', 'paths'])
+    return createProposal(scan, name, [{ ...lists, name: alternative, from }], dryRun)
+  }
+  if (action === 'show') return showProposal(scan, name, { alternative: first, revision })
+  if (action === 'compare') return compareProposals(scan, name, first, second)
+  if (action === 'revise') {
+    if (values.file === undefined) throw invalid('Give the change with --file JSON_OR_FILE.')
+    const lists = only(await document(values.file), ['equipment', 'points', 'paths', 'edits'])
+    return reviseProposal(scan, name, first, { ...lists, revision }, dryRun)
+  }
+  if (action === 'move') {
+    const { to, seen, yaw } = values
+    const vertex = whole(values.vertex, 'vertex')
+    if (to !== undefined && seen !== undefined) throw invalid('Give --to or --seen, not both.')
+    let target: unknown = to === undefined ? undefined : triple(to, 'to')
+    if (seen !== undefined) {
+      const [frame, x, y] = triple(seen, 'seen')
+      target = { status: 'observed', source: { kind: 'pixel', frame, x, y } }
+    }
+    const turn = yaw === undefined ? {} : { yawDegrees: yaw.trim() ? Number(yaw) : Number.NaN }
+    if (vertex !== undefined && (target === undefined || yaw !== undefined))
+      throw invalid('Move a path vertex with --to x,y,z or --seen frame,x,y.')
+    if (target === undefined && yaw === undefined) throw invalid('Give --to, --seen or --yaw.')
+    const edit =
+      vertex === undefined
+        ? { move: second, ...(target === undefined ? {} : { to: target }), ...turn }
+        : { path: second, vertex, to: target }
+    return reviseProposal(scan, name, first, { revision, edits: [edit] }, dryRun)
+  }
+  const state =
+    action === 'hide' || action === 'unhide'
+      ? { hidden: action === 'hide' }
+      : { deleted: action === 'delete' }
+  return setProposalState(scan, name, first, state, dryRun)
+}
