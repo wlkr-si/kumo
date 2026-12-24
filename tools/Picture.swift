@@ -79,6 +79,7 @@ struct Drawing: Decodable {
 
 struct Request: Decodable {
   let drawing: Drawing?
+  let photograph: Data?
   let out: String?
   let most: Int?
 }
@@ -516,6 +517,24 @@ func render(_ drawing: Drawing, out: String?, most: Int?) throws -> Output {
   return try encode(context, panels: [whole], out: out, most: most ?? mostBytes)
 }
 
+func pixels(_ data: Data) throws -> Data {
+  guard
+    let source = CGImageSourceCreateWithData(data as CFData, nil),
+    let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+  else { throw PictureFailure("Could not decode the photograph") }
+  let context = try canvas(image.width, image.height, fill: white)
+  context.concatenate(context.ctm.inverted())
+  context.interpolationQuality = .none
+  context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+  guard let bytes = context.data else { throw PictureFailure("Could not read the photograph") }
+  var packed = Data()
+  for side in [UInt32(image.width), UInt32(image.height), UInt32(context.bytesPerRow)] {
+    withUnsafeBytes(of: side.littleEndian) { packed.append(contentsOf: $0) }
+  }
+  packed.append(Data(bytes: bytes, count: context.bytesPerRow * image.height))
+  return packed
+}
+
 let mostBytes = 650_000
 
 func jpeg(_ image: CGImage, _ quality: Double) throws -> Data {
@@ -583,6 +602,10 @@ func encode(
 do {
   let input = FileHandle.standardInput.readDataToEndOfFile()
   let request = try JSONDecoder().decode(Request.self, from: input)
+  if let photograph = request.photograph {
+    FileHandle.standardOutput.write(try pixels(photograph))
+    exit(0)
+  }
   let output =
     if let drawing = request.drawing {
       try render(drawing, out: request.out, most: request.most)

@@ -44,6 +44,7 @@ import { home } from './home.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
+import { inventory } from './inventory.ts'
 import { object } from './object.ts'
 import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { route } from './route.ts'
@@ -123,6 +124,10 @@ const usage = [
   '  ./kumo overlay SCAN PROPOSAL ALTERNATIVE NEW_FOLDER [--revision N] [--only plan|view|photograph]...',
   '          Mark one revision on the plan, a 3D view and an original photograph. --frame N picks the',
   '          photograph and --view JSON_OR_FILE the 3D view. See docs/overlays.md.',
+  '  ./kumo inventory list|show|which|trace|match ROOM  Every separate thing with its size, place and photographs,',
+  '          what it stands on, the distance between two, and where a cable goes with trace --pixel or --thing.',
+  '          name, merge, split, reject, undo and edit correct it with --by person|agent. The scan and its',
+  '          measurements never change. history lists the corrections. See docs/inventory.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -201,6 +206,9 @@ const exitCodes: Record<string, number> = {
   proposals_unreadable: 8,
   proposals_unwritable: 8,
   proposals_busy: 8,
+  corrections_unreadable: 8,
+  corrections_unwritable: 8,
+  corrections_busy: 8,
   decode_failed: 7,
   missing_reference: 7,
   exact_frame_unavailable: 7,
@@ -799,6 +807,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   plan,
   places: (argv) => (argv[0] === 'align' ? align(argv.slice(1)) : places(argv)),
   proposal,
+  inventory,
   object,
   rooms,
   route,
