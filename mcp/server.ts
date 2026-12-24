@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { showObjects } from '../cli/object.ts'
 import { renderPicture } from '../cli/picture.ts'
 import { renderPlan } from '../cli/plan.ts'
 import { listPlaces } from '../cli/places.ts'
@@ -225,6 +226,46 @@ function createServer() {
           unavailableFolders: folders.filter((f) => f.status !== 'ready').length,
           skipped: skipped.length,
           note,
+        })
+      }),
+  )
+  server.registerTool(
+    'read_objects',
+    {
+      description:
+        'List the separate objects in a room, such as table-1 and table-2, or describe one by its ID, a box in metres or a picture pixel: bounds and sizes in metres, what was observed, what is doubtful and which frames saw it. Sizes with atLeast are minimums. Bounds cover only what the scan holds, so an unseen side may reach further.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        object: z.string().optional().describe('Object ID from this tool or from draw_plan.'),
+        box: z.array(z.number()).length(6).optional().describe('[x0, y0, z0, x1, y1, z1] in metres, Y up.'),
+        pixel: z
+          .strictObject({ frame: z.int(), x: z.int(), y: z.int() })
+          .optional()
+          .describe('Upright original pixels, as in look_closer.'),
+      }),
+    },
+    ({ room, object, box, pixel }) =>
+      attempt(async () => {
+        const picks = [
+          ...(object === undefined ? [] : [{ id: object }]),
+          ...(box === undefined ? [] : [{ box }]),
+          ...(pixel === undefined ? [] : [{ pixel }]),
+        ]
+        if (picks.length > 1)
+          throw new Refusal('invalid_argument', 'Pick with one of object, box or pixel.', 'request')
+        const { path } = await findRoom(room)
+        const found = await showObjects(path, picks[0])
+        if (!('selection' in found)) return reply(found)
+        const { reference: _, doubt, leftOut, ...described } = found
+        return reply({
+          ...described,
+          doubt: { ...doubt, reasons: doubt.reasons.map(({ which, ...reason }) => reason) },
+          leftOut: leftOut && {
+            triangles: leftOut.triangles,
+            squareMetres: leftOut.squareMetres,
+            message: leftOut.message,
+          },
         })
       }),
   )

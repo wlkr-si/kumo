@@ -1,6 +1,7 @@
 import { readSizeReference, requireRecording, type SizeReference } from './answer.ts'
 import { classes, type Scan, transform, type XYZ } from './capture.ts'
 import { type Surface, surface } from './geometry.ts'
+import { nearestOnTriangle, readObjects } from './object.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { fold } from './rooms.ts'
 import { pickEnd } from './size.ts'
@@ -45,7 +46,9 @@ export type Equipment = {
   position: Anchor
   yawDegrees?: number
   rotation?: Quaternion
+  moves?: Moves
 }
+export type Moves = { object: string; at: XYZ; yawDegrees?: number }
 export type Point = { id: string; label: string } & Anchor
 export type Vertex = Anchor | { point: string } | { equipment: string; anchor: string }
 export type Path = { id: string; name: string; kind: string; vertices: Vertex[] }
@@ -235,6 +238,7 @@ function readEquipment(value: unknown, at: number): Equipment {
     'position',
     'yawDegrees',
     'rotation',
+    'moves',
   ])
   const id = identifier(e.id, `equipment ${at}`)
   const where = `equipment "${id}"`
@@ -250,7 +254,20 @@ function readEquipment(value: unknown, at: number): Equipment {
     dimensionsFrom: e.dimensionsFrom as Equipment['dimensionsFrom'],
     anchor: anchorName(e.anchor, where),
     position: readAnchor(e.position, `The position of ${where}`),
+    ...(e.moves === undefined ? {} : { moves: readMoves(e.moves, where) }),
     ...readRotation(e, where),
+  }
+}
+
+function readMoves(value: unknown, where: string): Moves {
+  const m = record(value, `${where} moves`, ['object', 'at', 'yawDegrees'])
+  const yaw = m.yawDegrees ?? 0
+  if (typeof yaw !== 'number' || !Number.isFinite(yaw))
+    throw invalid(`${where}: give moves.yawDegrees as a finite number.`)
+  return {
+    object: identifier(m.object, `${where} moves`),
+    at: coordinates(m.at, `${where} moves`),
+    yawDegrees: tidy(yaw),
   }
 }
 
@@ -296,6 +313,13 @@ export function readDocument(value: Record<string, unknown>, base: Document = em
     equipment: given('equipment', readEquipment) as Equipment[],
     points: given('points', readPoint) as Point[],
     paths: given('paths', readPath) as Path[],
+  }
+  const moved = new Set<string>()
+  for (const { moves } of document.equipment) {
+    if (!moves) continue
+    if (moved.has(moves.object))
+      throw invalid(`Observed object "${moves.object}" is moved twice. One alternative puts it in one place.`)
+    moved.add(moves.object)
   }
   const seen = new Set<string>()
   for (const { id } of [...document.equipment, ...document.points, ...document.paths]) {
@@ -352,38 +376,6 @@ export function sameDocument(before: Document, after: Document) {
   return ordered(before) === ordered({ ...after, equipment })
 }
 
-function nearestOnTriangle(p: XYZ, a: XYZ, b: XYZ, c: XYZ): XYZ {
-  const sub = (u: XYZ, v: XYZ): XYZ => [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
-  const dot = (u: XYZ, v: XYZ) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
-  const along = (u: XYZ, v: XYZ, s: number, w: XYZ = [0, 0, 0], t = 0): XYZ => [
-    u[0] + v[0] * s + w[0] * t,
-    u[1] + v[1] * s + w[1] * t,
-    u[2] + v[2] * s + w[2] * t,
-  ]
-  const ab = sub(b, a),
-    ac = sub(c, a),
-    ap = sub(p, a)
-  const d1 = dot(ab, ap),
-    d2 = dot(ac, ap)
-  if (d1 <= 0 && d2 <= 0) return a
-  const bp = sub(p, b),
-    d3 = dot(ab, bp),
-    d4 = dot(ac, bp)
-  if (d3 >= 0 && d4 <= d3) return b
-  const vc = d1 * d4 - d3 * d2
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) return along(a, ab, d1 / (d1 - d3))
-  const cp = sub(p, c),
-    d5 = dot(ab, cp),
-    d6 = dot(ac, cp)
-  if (d6 >= 0 && d5 <= d6) return c
-  const vb = d5 * d2 - d1 * d6
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) return along(a, ac, d2 / (d2 - d6))
-  const va = d3 * d6 - d5 * d4
-  if (va <= 0 && d4 >= d3 && d5 >= d6) return along(b, sub(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)))
-  const sum = va + vb + vc
-  return along(a, ab, vb / sum, ac, vc / sum)
-}
-
 function solidTriangles(mesh: Surface) {
   const vertex = (i: number): XYZ => [
     mesh.positions[3 * i],
@@ -419,6 +411,29 @@ function nearestSurface(triangles: ReturnType<typeof solidTriangles>, p: XYZ) {
   return best
 }
 
+async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Scan) {
+  const claims = equipment.flatMap((e) => (e.moves ? [{ id: e.id, moves: e.moves }] : []))
+  if (!claims.length) return
+  const { objects } = await readObjects(opened, scan)
+  for (const { id, moves } of claims) {
+    const found = objects.find((object) => object.id === moves.object)
+    if (!found)
+      throw refuse(
+        'unknown_object',
+        `Equipment "${id}" moves "${moves.object}", which is not an object in this recording. Run ./kumo object list, or leave moves out.`,
+        { objects: objects.map((object) => object.id) },
+      )
+    const off = Math.hypot(...found.box.base.map((v, k) => v - moves.at[k]))
+    const most = proposalLimits.observedToleranceMetres
+    if (!(off <= most))
+      throw refuse(
+        'unsupported_observation',
+        `Equipment "${id}" says "${moves.object}" stood at ${JSON.stringify(moves.at)}, ${metres(off)} m from where it was scanned, ${JSON.stringify(found.box.base)}. Use that place.`,
+        { claimed: moves.at, supported: found.box.base, offMetres: metres(off), toleranceMetres: most },
+      )
+  }
+}
+
 export async function checkAnchors(document: Document, opened: OpenedScan, scan: Scan): Promise<Document> {
   const result = structuredClone(document)
   const claims: [Anchor, string][] = [
@@ -430,6 +445,7 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
       ),
     ),
   ]
+  await checkMoves(result, opened, scan)
   let triangles: ReturnType<typeof solidTriangles> | undefined
   for (const [anchor, where] of claims) {
     const { source } = anchor
@@ -505,6 +521,16 @@ function weakness({ status, checked }: Anchor): Weakness[] {
   return weak
 }
 
+const cornersOf = (size: XYZ, place: (local: XYZ) => XYZ) =>
+  Array.from({ length: 8 }, (_, i) =>
+    place([0, 1, 2].map((k) => (i & (1 << k) ? 0.5 : -0.5) * size[k]) as XYZ),
+  )
+
+function freedBy({ rotation: _, ...e }: Equipment, { at, yawDegrees }: Moves) {
+  const { size, place } = boxOf({ ...e, anchor: 'bottom', yawDegrees, position: { at, status: 'observed' } })
+  return cornersOf(size, place)
+}
+
 export function geometryOf(document: Document) {
   const boxes = document.equipment.map((e) => {
     const { size, pose, place } = boxOf(e)
@@ -525,9 +551,8 @@ export function geometryOf(document: Document) {
       rotation: q.map(tidy) as Quaternion,
       yawDegrees: upright ? tidy(((((yaw + 180) % 360) + 360) % 360) - 180) : null,
       pose,
-      corners: Array.from({ length: 8 }, (_, i) =>
-        place([0, 1, 2].map((k) => (i & (1 << k) ? 0.5 : -0.5) * size[k]) as XYZ),
-      ),
+      corners: cornersOf(size, place),
+      ...(e.moves ? { moves: { ...e.moves, corners: freedBy(e, e.moves) } } : {}),
     }
   })
   const points = document.points.map((point) => {
@@ -612,6 +637,7 @@ export function compare(from: Document, to: Document) {
       ['anchor', x.anchor, y.anchor],
       ['status', x.position.status, y.position.status],
       ['source', x.position.source, y.position.source],
+      ['moves', x.moves, y.moves],
     ])
   })
   pair('point', from.points, to.points, (x, y, item) => {
