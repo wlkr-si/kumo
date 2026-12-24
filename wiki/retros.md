@@ -124,3 +124,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** agents compared two cable runs to one place, not two places. A damaged scan stopped three tools, and my first fix left them silent about it.
 - **Fix:** one line of server instructions, and a reviewer who tried a scan with every section damaged. The demonstration gained a request with a bad idea in it, because nothing in the plain one had to change the plan.
 - **Keep:** judge the reply against the calls that were made, not by how it reads.
+
+## #67 things and visible connections (closed 2026-12-24, #88)
+
+- **Human step-in:** none.
+- **Wrong:** the first two rounds were tuned on generated scenes whose cables were thick enough for the depth sensor. On a real scan eight of eight visible cables could not be followed. The crash on a long scan was also found only there.
+- **Fix:** generated scenes now carry a full photograph beside the small depth picture. The private run comes before the review, not after it.
+- **Slow:** four rounds. The last two chased real cables. A stated stop, "a help for the eye", ended it.
+- **Keep:** false connections are counted first in every sweep, and the reviewer writes new traps each time.
