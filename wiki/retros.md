@@ -93,3 +93,34 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** the first agent gave good numbers and no pictures, because pictures in a tool result do not reach the person. Points for finding a thing in each picture mixed heights above the floor with coordinates. That worked only where the floor is at zero, which is true of the office and of no phone scan.
 - **Fix:** Kumo keeps each picture as a file the reply can link. Checks of geometry now include a scene with its floor off zero, and the private scans.
 - **Keep:** read a fresh agent's whole transcript. Tool text was the fault more often than the agent.
+
+## #63 one proposal on three pictures (closed 2026-12-23, #81)
+
+- **Human step-in:** none.
+- **Slow:** three review rounds. Speeding it up introduced a false "Not scanned" area, so the last round was spent undoing part of the second.
+- **Wrong:** I looked at a private picture with that fault and took the hatching for real gaps.
+- **Fix:** the private check now draws the same camera with `./kumo view` and compares the two pictures by pixel. A change made for speed has to show identical output first, as #80 did.
+
+## #11 one editable object (closed 2026-12-23, #82)
+
+- **Human step-in:** none. Blender ran headless through Baku, and the viewer in headless Chromium on brewbox.
+- **Faster:** the proof is two scripts that run on any checkout, so main was proven in under three minutes.
+- **Wrong:** the first proof used a room whose desk had no hidden faces, so nobody saw that moving a desk left its underside behind. The fix then took wall that had no label.
+- **Fix:** the orchestrator measured both faults on the private scans before deciding how much to change. The effect there was at most 3 percent of an object, so the last fix stayed narrow.
+- **Keep:** choose a proof scene with the hard part in it, not the clean one.
+
+## #62 cable routes (closed 2026-12-24, #84)
+
+- **Human step-in:** none. An expired login cost about eight hours overnight.
+- **Slow:** three review rounds. Each fix for a false clear changed the rule for resting on a surface, and the next review found what the new rule excused.
+- **Wrong:** the builder waited over an hour on sweeps with its code already committed.
+- **Fix:** start the reviewer on the commit while long sweeps still run. Give a rule its edge cases before tuning: past the edge, leaving, too deep.
+- **Keep:** count misses and false alarms on the same paths before and after every change.
+
+## #64 router plan (closed 2026-12-24, #85)
+
+- **Human step-in:** none.
+- **Faster:** rehearsing on the unmerged branch showed what agents got wrong hours before the merge.
+- **Wrong:** agents compared two cable runs to one place, not two places. A damaged scan stopped three tools, and my first fix left them silent about it.
+- **Fix:** one line of server instructions, and a reviewer who tried a scan with every section damaged. The demonstration gained a request with a bad idea in it, because nothing in the plain one had to change the plan.
+- **Keep:** judge the reply against the calls that were made, not by how it reads.
