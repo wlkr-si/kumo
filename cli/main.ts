@@ -41,6 +41,7 @@ import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
+import { proposal } from './proposal.ts'
 import { resolveInput, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
@@ -75,7 +76,7 @@ const usage = [
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
-  '  ./kumo mcp  Serve read-only room tools to an AI app over stdio. See docs/connect.md.',
+  '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
   '          One contact sheet of upright thumbnails evenly spread in time. First and last frames',
@@ -99,6 +100,9 @@ const usage = [
   '          where that place lands and whether something is in front of it. Grey hatching means no scanned surface.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
+  '  ./kumo proposal list|create|show|revise|move|compare|hide|unhide|delete|restore SCAN PROPOSAL',
+  '          Proposed equipment and paths in metres, Y up, kept beside the settings. The scan is never',
+  '          changed. Changes take --dry-run, revise and move take --revision N. See docs/proposals.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -171,6 +175,12 @@ const exitCodes: Record<string, number> = {
   settings_unwritable: 8,
   settings_busy: 8,
   file_error: 8,
+  proposal_not_found: 8,
+  alternative_not_found: 8,
+  revision_not_found: 8,
+  proposals_unreadable: 8,
+  proposals_unwritable: 8,
+  proposals_busy: 8,
   decode_failed: 7,
   missing_reference: 7,
   exact_frame_unavailable: 7,
@@ -869,6 +879,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   picture,
   plan,
   places,
+  proposal,
   rooms,
   sheet,
   size,
