@@ -35,11 +35,13 @@ const settings = {
   supportArea: 0.1,
   supportSlab: 0.018,
   flatAbove: 0.008,
+  topOff: 0.09,
   leastPoints: 12,
   least: [0.05, 0.03],
   strandLong: 0.3,
   strandThick: 0.15,
-  samples: 1.5e6,
+  samples: 1.2e6,
+  cloudFrames: 130,
   building: [1, 3, 6, 7],
   ownChroma: 0.1,
   ownLight: 1.35,
@@ -54,6 +56,11 @@ const settings = {
   touches: 0.04,
   mostGap: 0.5,
   crumb: 0.15,
+  seatLabel: 5,
+  seatWide: 1.1,
+  seatSpare: 0.3,
+  seatOver: 0.4,
+  seatDrop: 0.5,
   smallBox: 0.4,
   largest: 4,
 }
@@ -70,40 +77,10 @@ const structure = -2
 const flatCell = (x: number, z: number, size: number) =>
   (Math.floor(x / size) + 65536) * 131072 + Math.floor(z / size) + 65536
 
-function joined(cloud: Cloud, ids: number[], size: number) {
-  const cells = new Map<number, number[]>()
-  const p = cloud.positions
-  const key = (x: number, y: number, z: number) => ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
-  const cell = (v: number) => Math.floor(v / size)
-  for (const i of ids) {
-    const k = key(cell(p[3 * i]), cell(p[3 * i + 1]), cell(p[3 * i + 2]))
-    const held = cells.get(k)
-    if (held) held.push(i)
-    else cells.set(k, [i])
-  }
-  const seen = new Set<number>()
-  const groups: number[][] = []
-  for (const [first] of cells) {
-    if (seen.has(first)) continue
-    seen.add(first)
-    const queue = [first]
-    const members: number[] = []
-    for (const at of queue) {
-      append(members, cells.get(at) as number[])
-      const rest = Math.floor(at / 131072)
-      const [x, y, z] = [Math.floor(rest / 131072) - 65536, (rest % 131072) - 65536, (at % 131072) - 65536]
-      for (let dx = -1; dx <= 1; dx++)
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dz = -1; dz <= 1; dz++) {
-            const next = key(x + dx, y + dy, z + dz)
-            if (seen.has(next) || !cells.has(next)) continue
-            seen.add(next)
-            queue.push(next)
-          }
-    }
-    groups.push(members)
-  }
-  return groups
+function joined({ positions }: Cloud, ids: number[], size: number) {
+  const grid = new Near(size)
+  for (const i of ids) grid.add(positions.subarray(3 * i, 3 * i + 3), i)
+  return grid.groups()
 }
 
 const append = (into: number[], from: number[]) => {
@@ -141,6 +118,7 @@ export type Part = {
   from: 'furniture' | 'cluster' | 'wall'
   planned: RoomThing | null
   wall: string | null
+  seat?: boolean
 }
 
 const cellsNear = (cells: Set<number>, x: number, z: number, size: number, reach: number) => {
@@ -285,7 +263,12 @@ function mountedParts(
   return parts
 }
 
-type Building = { own: (ids: number[]) => number; is: (part: Part) => boolean; left: number }
+type Building = {
+  own: (ids: number[]) => number
+  is: (part: Part) => boolean
+  said: (ids: number[], labels: number[]) => number
+  left: number
+}
 
 async function buildingOf(scan: Scan, cloud: Cloud, plan: Plan, owner: Int32Array): Promise<Building> {
   const { positions: p, normals: n, colors } = cloud
@@ -325,22 +308,29 @@ async function buildingOf(scan: Scan, cloud: Cloud, plan: Plan, owner: Int32Arra
       marks[3 * t + k] = [0, 1, 2].reduce((sum, j) => sum + positions[3 * indices[3 * t + j] + k] / 3, 0)
     labelled.add(marks.subarray(3 * t, 3 * t + 3), t)
   }
+  const said = (ids: number[], wanted: number[]) => {
+    const few = evenly(ids, 200)
+    const like = few.filter((i) => {
+      const t = labelled.closest(p.subarray(3 * i, 3 * i + 3), marks, 0.1)
+      return t >= 0 && wanted.includes(mesh?.categories[t] ?? 0)
+    })
+    return like.length / (few.length || 1)
+  }
+  const ceiling = plan.heights.ceiling ?? Infinity
   const is = ({ points }: Part) => {
     const few = evenly(points, 200)
     const share = (test: (i: number) => boolean) => few.filter(test).length / few.length
     if (own(points) < 0.6) return false
     const at = (i: number) => p.subarray(3 * i, 3 * i + 3)
-    const said = share((i) => {
-      const t = labelled.closest(at(i), marks, 0.1)
-      return t >= 0 && settings.building.includes(mesh?.categories[t] ?? 0)
-    })
-    const { base, width, depth } = placedBox(cloud, points, yawOf(cloud, points, 0), true)
+    const named = said(points, settings.building) > 0.5
+    const { base, width, height, depth } = placedBox(cloud, points, yawOf(cloud, points, 0), true)
+    const thin = settings.flatPiece + 4 * cloud.noise
     const high = base[1] > lowest + settings.overhead
-    if (high && (said > 0.5 || Math.max(width, depth) > 0.6)) return true
+    if (high && (named || Math.max(width, depth) > 0.6 || height < thin)) return true
+    if (base[1] < lowest + 0.6 && base[1] + height > ceiling - 0.3 && own(points) > 0.8) return true
     const upright = share((i) => Math.abs(n[3 * i + 1]) < 70)
-    if (upright < 0.7 || Math.min(width, depth) > settings.flatPiece + 4 * cloud.noise) return false
-    if (said > 0.5) return true
-    const { height } = placedBox(cloud, points, 0, true)
+    if (upright < 0.7 || Math.min(width, depth) > thin) return false
+    if (named) return true
     if (Math.max(width, depth, height) < settings.smallBox) {
       const raised = plan.walls.some(({ from, to, facing }) => {
         const off = (base[0] - from.at[0]) * facing[0] + (base[2] - from.at[1]) * facing[1]
@@ -352,7 +342,7 @@ async function buildingOf(scan: Scan, cloud: Cloud, plan: Plan, owner: Int32Arra
     }
     return share((i) => wall.closest(at(i), p, settings.besideWall) >= 0) > 0.4
   }
-  return { own, is, left: 0 }
+  return { own, is, said, left: 0 }
 }
 
 function withoutBuilding(cloud: Cloud, parts: Part[], building: Building) {
@@ -369,6 +359,81 @@ function withoutBuilding(cloud: Cloud, parts: Part[], building: Building) {
       joined(cloud, ids, 1.5 * cloud.voxel).map((points) => ({ ...part, points })),
     )
   })
+}
+
+function joinSeats(cloud: Cloud, parts: Part[], building: Building) {
+  const p = cloud.positions
+  type Seat = { part: Part; plan: boolean; said: boolean; colour: Colour; box: Placed }
+  const seatOf = (part: Part): Seat => ({
+    part,
+    plan: part.from === 'furniture',
+    said: part.from === 'furniture' || building.said(part.points, [settings.seatLabel]) >= 0.5,
+    colour: medianColour(cloud, part.points),
+    box: placedBox(cloud, part.points, yawOf(cloud, part.points, 0), true),
+  })
+  const spans = ({ part }: Seat, yaw: number) => {
+    const [u, v] = turnOf(yaw)
+    const few = evenly(part.points, 1200)
+    const along = (axis: Flat) => extentOf(few.map((i) => p[3 * i] * axis[0] + p[3 * i + 2] * axis[1]), true)
+    return [along(u), extentOf(few.map((i) => p[3 * i + 1]), true), along(v)]
+  }
+  const isSeat = (part: Part) => part.from === 'furniture' && part.planned?.kind === 'seat'
+  const seats: Seat[] = []
+  const others: Part[] = []
+  for (const part of parts) {
+    const near = isSeat(part) || (part.from === 'cluster' && part.points.length >= settings.leastPoints)
+    if (near) seats.push(seatOf(part))
+    else others.push(part)
+  }
+  const broad = ({ box }: Seat) => Math.max(box.width, box.depth)
+  const one = (a: Seat, b: Seat) => {
+    if (!a.said || (!a.plan && b.plan)) return false
+    const [m, n] = [spans(a, a.box.yawDegrees), spans(b, a.box.yawDegrees)]
+    const touch = () => touching(cloud, a.part.points, b.part.points)
+    const within = m.every(([low, high], k) => n[k][0] > low - 0.03 && n[k][1] < high + 0.03)
+    if (!b.plan && within && broad(b) < 0.2 && n[1][1] < (m[1][0] + m[1][1]) / 2) return touch()
+    const alike = chromaGap(a.colour, b.colour) < 0.08 && lightRatio(a.colour, b.colour) < 1.8
+    if (!b.said && !alike) return false
+    if (broad(b) > broad(a) + settings.seatSpare) return false
+    const gap = Math.max(m[1][0] - n[1][1], n[1][0] - m[1][1])
+    if (gap > (b.said ? settings.seatDrop : settings.touches)) return false
+    const most = Math.max(settings.seatWide, broad(a) + (b.plan ? 0.1 : settings.seatSpare))
+    if ([0, 2].some((k) => Math.max(m[k][1], n[k][1]) - Math.min(m[k][0], n[k][0]) > most)) return false
+    const over = [0, 2].reduce((share, k) => {
+      const shared = Math.min(m[k][1], n[k][1]) - Math.max(m[k][0], n[k][0]) + 0.04
+      return (share * Math.max(0, shared)) / (Math.min(m[k][1] - m[k][0], n[k][1] - n[k][0]) + 0.04)
+    }, 1)
+    if (over >= (b.plan ? 0.6 : settings.seatOver) && (b.said || touch())) return true
+    return !b.plan && b.said && broad(b) < 0.8 * broad(a) + 0.1 && touch()
+  }
+  seats.sort((a, b) => Number(b.plan) - Number(a.plan) || b.part.points.length - a.part.points.length)
+  const kept: Seat[] = []
+  let left = seats
+  for (let again = true; again; ) {
+    again = false
+    kept.length = 0
+    for (const seat of left) {
+      const at = kept.findIndex((k) => one(k, seat))
+      if (at < 0) {
+        kept.push(seat)
+        continue
+      }
+      const into = kept[at].part
+      kept[at] = { ...seatOf({ ...into, points: [...into.points, ...seat.part.points] }), said: true }
+      again = true
+    }
+    left = [...kept]
+  }
+  return [...left.map(({ part, said }) => ({ ...part, seat: said })), ...others]
+}
+
+function touching(cloud: Cloud, a: number[], b: number[]) {
+  const p = cloud.positions
+  const grid = new Near(settings.touches)
+  for (const i of a) grid.add(p.subarray(3 * i, 3 * i + 3), i)
+  return (
+    evenly(b, 3000).filter((i) => grid.closest(p.subarray(3 * i, 3 * i + 3), p, settings.touches) >= 0).length >= 5
+  )
 }
 
 type Sheet = { part: Part; colour: Colour; low: number[]; high: number[]; tall: number; thick: number; way: Flat }
@@ -623,7 +688,11 @@ export async function segment(opened: OpenedScan, scan: Scan) {
     )
   const plan = await observePlan(opened, scan)
   const planned = await roomThings(scan)
-  const room = await roomCloud(scan)
+  const room = await roomCloud(
+    scan.frames.length > settings.cloudFrames
+      ? { ...scan, frames: evenly(scan.frames, settings.cloudFrames) }
+      : scan,
+  )
   const strands = await beads(scan)
   const { cables, others } = sortBeads(strands)
   const cloud = withThin(room, strands, others)
@@ -647,6 +716,18 @@ export async function segment(opened: OpenedScan, scan: Scan) {
   for (const support of supports) {
     const votes = support.points.map((i) => furnitureAt(...at(i))).filter((k) => k >= 0)
     if (votes.length > 0.6 * support.points.length) support.owner = middle(votes)
+    else
+      support.owner = furniture.findIndex((t, k) => {
+        const [a, b, , d] = t.corners
+        const area = Math.hypot(b[0] - a[0], b[1] - a[1]) * Math.hypot(d[0] - a[0], d[1] - a[1])
+        const over = support.points.filter((i) => insides[k](p[3 * i], p[3 * i + 2])).length
+        return (
+          t.kind === 'table' &&
+          Math.abs(support.height - t.top) < settings.topOff &&
+          support.cells.size * size * size > 0.5 * area &&
+          over > 0.7 * support.points.length
+        )
+      })
   }
   const free: number[] = []
   const surfaces = supports.map((): number[] => [])
@@ -1153,7 +1234,7 @@ async function findInstances(opened: OpenedScan, scan: Scan) {
   for (const part of parts) if (part.points.length > 40) for (const i of part.points) claimed[i] = 1
   const building = await buildingOf(scan, cloud, plan, owner)
   const onWall = mountedParts(cloud, plan, mounted, (i) => claimed[i] + cable[i] > 0, building)
-  const loose = withoutBuilding(cloud, parts, building)
+  const loose = joinSeats(cloud, withoutBuilding(cloud, parts, building), building)
   const whole = assembled(cloud, plan, planned, loose, onWall).filter((part) => {
     const { points, from } = part
     if (points.length < settings.leastPoints) return false
@@ -1238,12 +1319,7 @@ function overlapping(cloud: Cloud, all: Instance[], boxes: Placed[]) {
       if (Math.hypot(x.base[0] - y.base[0], x.base[2] - y.base[2]) > near) continue
       const share = Math.max(inside(one.part.points, y), inside(other.part.points, x))
       if (share < 0.4) continue
-      const grid = new Near(settings.touches)
-      for (const i of one.part.points) grid.add(p.subarray(3 * i, 3 * i + 3), i)
-      const touching = evenly(other.part.points, 3000).filter(
-        (i) => grid.closest(p.subarray(3 * i, 3 * i + 3), p, settings.touches) >= 0,
-      ).length
-      if (touching < 5) continue
+      if (!touching(cloud, one.part.points, other.part.points)) continue
       found[a].push(other.id)
       found[b].push(one.id)
     }
@@ -1298,13 +1374,15 @@ export async function measured(
   const spare = settings.floorAbove + 2 * noise
   const under = columns(cloud, owned, boxes, floors)
   const overlaps = overlapping(cloud, all, boxes)
+  const sheets = all.map(({ part }) => part.from !== 'furniture' && isSheet(cloud, part))
   const crumb = (k: number) => {
     const { width, height, depth } = boxes[k]
-    if (Math.max(width, height, depth) > settings.crumb) return false
     return overlaps[k].some((id) => {
       const other = all.findIndex((one) => one.id === id)
-      const alike = chromaGap(tints[k], tints[other]) < 0.1 && lightRatio(tints[k], tints[other]) < 2
-      return alike && all[other].part.points.length > 20 * all[k].part.points.length
+      if (all[other].part.points.length < 20 * all[k].part.points.length) return false
+      if (Math.max(width, height, depth) > (sheets[other] ? 2 : 1) * settings.crumb) return false
+      const [chroma, ratio] = [chromaGap(tints[k], tints[other]), lightRatio(tints[k], tints[other])]
+      return sheets[other] ? chroma < 0.2 : chroma < 0.1 && ratio < 2
     })
   }
   const faint = all.map(({ part }, k) => {
@@ -1346,7 +1424,7 @@ export async function measured(
     return {
       id,
       from,
-      standing: !!part.planned?.standing,
+      standing: !!part.planned?.standing || !!part.seat,
       under: under[k],
       overlaps: overlaps[k],
       kind: part.planned && part.from === 'furniture' ? part.planned.kind : 'object',
@@ -1356,7 +1434,7 @@ export async function measured(
       box: boxes[k],
       open: part.wall
         ? open[k].filter((side) => side !== 'back')
-        : ground === undefined && under[k].gap > 0 && (under[k].filled || part.planned?.standing)
+        : ground === undefined && under[k].gap > 0 && (under[k].filled || part.planned?.standing || part.seat)
           ? [...open[k], 'bottom']
           : open[k],
       slack: part.wall ? {} : toWalls(plan, boxes[k]),

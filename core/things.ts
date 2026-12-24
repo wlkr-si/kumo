@@ -159,7 +159,7 @@ export function supportOf(inventory: Inventory, k: number): Support {
       how: 'stands on',
       known: 'worked out',
       gapMetres: tidy(ground.gap),
-      evidence: `Worked out, not seen: what was seen of it stops ${Math.round(ground.gap * 100)} cm above the floor, and ${below.filled ? 'other parts under it reach down to the floor' : 'the plan found it standing there with nothing between'}.`,
+      evidence: `Worked out, not seen: what was seen of it stops ${Math.round(ground.gap * 100)} cm above the floor, and ${below.filled ? 'other parts under it reach down to the floor' : 'nothing was seen between, and the plan or the phone says it is something that stands on the floor'}.`,
     }
   const [side] = Object.entries(slack).filter(([, gap]) => gap <= settings.floor)
   const back = side && plan.walls.find((w) => touchesWall(things[k], w))

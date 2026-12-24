@@ -37,7 +37,7 @@ const settings = {
   mostCrossing: 0.45,
   armLong: 0.25,
   mostEdge: 0.4,
-  beadFrames: 170,
+  beadFrames: 115,
   endFrames: 80,
   throughFrames: 160,
   coloursHere: 3,
@@ -225,6 +225,10 @@ function thinPixels(seen: Seen, like?: Colour) {
   return all
 }
 
+const around = [-1, 0, 1]
+  .flatMap((x) => [-1, 0, 1].flatMap((y) => [-1, 0, 1].map((z) => [x, y, z])))
+  .sort((a, b) => Math.hypot(...a) - Math.hypot(...b))
+
 export class Near {
   private size: number
   private keys = new Float64Array(1 << 10)
@@ -292,23 +296,48 @@ export class Near {
     return found
   }
   closest(p: ArrayLike<number>, positions: ArrayLike<number>, within: number) {
+    const { size, heads, ids, next } = this
     const middle = this.keyOf(p)
+    const into = [0, 1, 2].map((k) => p[k] - size * Math.floor(p[k] / size))
     let best = -1
     let least = within * within
-    for (let dx = -1; dx <= 1; dx++)
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dz = -1; dz <= 1; dz++) {
-          const slot = this.slot(middle + (dx * 131072 + dy) * 131072 + dz)
-          for (let at = this.heads[slot]; at >= 0; at = this.next[at]) {
-            const i = this.ids[at]
-            const [x, y, z] = [positions[3 * i] - p[0], positions[3 * i + 1] - p[1], positions[3 * i + 2] - p[2]]
-            const away = x * x + y * y + z * z
-            if (away >= least) continue
-            least = away
-            best = i
-          }
-        }
+    for (const [dx, dy, dz] of around) {
+      const x = dx ? (dx < 0 ? into[0] : size - into[0]) : 0,
+        y = dy ? (dy < 0 ? into[1] : size - into[1]) : 0,
+        z = dz ? (dz < 0 ? into[2] : size - into[2]) : 0
+      if (x * x + y * y + z * z >= least) continue
+      for (let at = heads[this.slot(middle + (dx * 131072 + dy) * 131072 + dz)]; at >= 0; at = next[at]) {
+        const i = ids[at]
+        const [a, b, c] = [positions[3 * i] - p[0], positions[3 * i + 1] - p[1], positions[3 * i + 2] - p[2]]
+        const away = a * a + b * b + c * c
+        if (away >= least) continue
+        least = away
+        best = i
+      }
+    }
     return best
+  }
+  groups() {
+    const { keys, heads, ids, next } = this
+    const done = new Uint8Array(keys.length)
+    const found: number[][] = []
+    for (let first = 0; first < keys.length; first++) {
+      if (heads[first] < 0 || done[first]) continue
+      done[first] = 1
+      const queue = [first]
+      const members: number[] = []
+      for (const h of queue) {
+        for (let at = heads[h]; at >= 0; at = next[at]) members.push(ids[at])
+        for (const [dx, dy, dz] of around) {
+          const to = this.slot(keys[h] + (dx * 131072 + dy) * 131072 + dz)
+          if (heads[to] < 0 || done[to]) continue
+          done[to] = 1
+          queue.push(to)
+        }
+      }
+      found.push(members.sort((a, b) => a - b))
+    }
+    return found.sort((a, b) => a[0] - b[0])
   }
   here(p: ArrayLike<number>) {
     const found: number[] = []
@@ -318,8 +347,9 @@ export class Near {
 }
 
 export function evenly<T>(all: T[], most: number) {
-  const every = Math.max(1, Math.ceil(all.length / most))
-  return all.filter((_, n) => n % every === 0)
+  if (all.length <= most) return all
+  const place = (n: number) => Math.floor((n * most) / all.length)
+  return all.filter((_, n) => !n || place(n) !== place(n - 1))
 }
 
 export type Bead = { at: XYZ; colour: Colour; hits: number; frames: number; last: number }
@@ -352,7 +382,7 @@ async function readBeads(scan: Scan, like?: Colour) {
       bead.last = n
     }
   }
-  const least = frames.length < 60 ? 1 : frames.length < 120 ? 2 : 3
+  const least = frames.length < 60 ? 1 : frames.length < 100 ? 2 : 3
   return least > 1 ? all.filter((b) => b.frames >= least) : all
 }
 
