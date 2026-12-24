@@ -157,7 +157,7 @@ function proposalTools(server: McpServer) {
       annotations: writes,
       inputSchema: z.strictObject({
         room,
-        proposal: z.string().describe('Name of the proposal.'),
+        proposal: z.string().describe('Name of the proposal, or the ID of one that exists.'),
         alternatives: z.array(z.strictObject({ name: z.string(), from: z.string().optional(), ...lists })),
         dryRun: z.boolean().optional(),
       }),

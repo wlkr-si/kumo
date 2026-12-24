@@ -814,10 +814,37 @@ export function sameCopy(proposal: Header, recording: Recording) {
     )
 }
 
-export function matchProposal<P extends Header>(all: P[], query: string, recording: Recording) {
+export function matchProposal<P extends Header>(
+  all: P[],
+  query: string,
+  recording: Recording,
+  deleted = false,
+) {
   const found = all.filter(matches(query))
   const here = found.filter((p) => p.recording.recordingId === recording.recordingId)
-  return here[0] ?? found[0] ?? null
+  const live = deleted ? [] : here.filter((p) => !p.deletedAt)
+  const candidates = live.length ? live : here
+  if (candidates.length > 1)
+    throw refuse(
+      'ambiguous_proposal',
+      `"${query}" names ${candidates.length} proposals on this recording: ${candidates.map((p) => p.id).join(', ')}. Use one of those IDs.`,
+      { proposals: candidates.map(({ id, name, createdAt }) => ({ id, name, createdAt })) },
+    )
+  return candidates[0] ?? found[0] ?? null
+}
+
+const couldBe = (d: Damaged, name: string, recording: Recording) =>
+  (d.recordingId === undefined || d.recordingId === recording.recordingId) &&
+  (d.name === undefined || fold(d.name) === fold(name))
+const identified = (d: Damaged) => d.name !== undefined && d.recordingId !== undefined
+
+export function unreadRecords(damaged: Damaged[], name: string, recording: Recording) {
+  return damaged.filter((d) => !identified(d) && couldBe(d, name, recording))
+}
+
+export function unreadWarning(name: string, records: Damaged[]) {
+  const ids = records.map((d) => d.id).join(', ')
+  return `Kumo cannot tell whether a damaged record is also "${name}": ${ids}. Its files were left untouched. If one is repaired under that name, say which proposal you mean by its ID.`
 }
 
 export function refuseDamaged(
@@ -830,20 +857,12 @@ export function refuseDamaged(
   const byId = query.startsWith('proposal-')
   const here = (p: Header) => matches(query)(p) && p.recording.recordingId === recording.recordingId
   if (!byId && proposals.some(here)) return
-  const hits = damaged.filter((d) =>
-    byId
-      ? d.id === query
-      : (d.recordingId ?? recording.recordingId) === recording.recordingId &&
-        (d.name === undefined || fold(d.name) === fold(query)),
-  )
+  const hits = damaged.filter((d) => (byId ? d.id === query : identified(d) && couldBe(d, query, recording)))
   if (!hits.length) return
-  const records = hits.map(
-    (d) => `${d.id} (${d.name === undefined ? 'name unreadable' : `"${d.name}"`}): ${d.reason}`,
-  )
-  const unsure = !byId && hits.some((d) => d.name === undefined)
+  const records = hits.map((d) => `${d.id}: ${d.reason}`)
   throw new Refusal(
     'proposals_invalid',
-    `"${query}" cannot be used, because ${unsure ? 'a damaged record may be it' : 'its record is damaged'}. ${records.join(' ')} Nothing was changed. Repair it or move its folder out of ${where}.`,
+    `"${query}" cannot be used, because its record is damaged. ${records.join(' ')} Nothing was changed. Repair it or move its folder out of ${where}. Other names still work.`,
     'invalid',
     { damaged: hits },
   )
@@ -855,7 +874,7 @@ export function findProposal<P extends Header>(
   recording: Recording,
   deleted = false,
 ) {
-  const found = matchProposal(all, query, recording)
+  const found = matchProposal(all, query, recording, deleted)
   if (!found)
     throw refuse(
       'proposal_not_found',
