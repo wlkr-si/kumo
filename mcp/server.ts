@@ -329,7 +329,7 @@ function thingTools(server: McpServer) {
     'list_things',
     {
       description:
-        'List every separate thing Kumo found, with one labelled crop each on a sheet. Kumo does not know what they are: look at the crops, check with look_closer when unsure, and save names with correct_things. Give things with one ID or name for all its details, or two for the distance between them; with frame, also which is in front in that photograph. Give pixel to learn which listed thing a photograph shows. Say sizes as say words them. where is what it stands on or hangs on. leftOut counts what was too poorly seen. A thing missing here may still be in the room.',
+        'List every separate thing Kumo found, with one labelled crop each on a sheet. Kumo does not know what they are: look at the crops, check with look_closer when unsure, and save names with correct_things. Give things with one ID or name for all its details, or two for the distance between them; with frame, also which is in front in that photograph. Give pixel to learn which listed thing a photograph shows. Say sizes as say words them. where is what it stands on or hangs on. mayBeOneWith and why say when an entry may be part of another, or more than one thing: look before you count it. leftOut counts what was too poorly seen or is wall or ceiling. A thing missing here may still be in the room.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -364,7 +364,7 @@ function thingTools(server: McpServer) {
     'trace_cable',
     {
       description:
-        'Follow a cable through every photograph, from a thing or from a pixel on the cable. Each end is contact seen, disappears (hiddenBy says behind what) or lost. Only connection: verified means a connection was seen from end to end. Report unproven ones as unproven, with why. notJoined lists cables that look the same with a gap Kumo could not follow: never call them one cable or guess where they go. An end that disappears behind a thing is not known to touch it or to come from it. If nothing is found from a thing, find the cable with look_closer and try a pixel in its middle. Blue lines are cables that were seen. A filled dot is a contact, a ring is where it goes out of sight, a cross is where it was lost.',
+        'Follow a cable through every photograph, from a thing or from a pixel on the cable. Each end is contact seen, disappears (hiddenBy says behind what) or lost. A contact with join: lies on it only touches the thing and is not a connection. Only connection: verified means a connection was seen from end to end. Report unproven ones as unproven, with why. notJoined lists cables that look the same with a gap Kumo could not follow: never call them one cable or guess where they go. An end that disappears behind a thing is not known to touch it or to come from it. If nothing is found from a thing, or Kumo refuses with cables_too_tangled, find the cable with look_closer and try a pixel in its middle where it runs alone. Blue lines are cables that were seen. A filled dot is an end at the side of a thing, a ring is where it goes out of sight, a cross is where it was lost or only lies on something.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -386,7 +386,7 @@ function thingTools(server: McpServer) {
     'match_things',
     {
       description:
-        'Match the things of a later scan to those of an earlier one of the same place: same, moved, uncertain or not listed before, each with its evidence, and what is missing. Position decides first, so both scans must be aligned in one place (list_places). Two things that only look alike are never matched. Pass on uncertain, not seen and why. Give pair as [earlier ID, later ID] to check one match.',
+        'Match the things of a later scan to those of an earlier one of the same place: same, moved, uncertain or not listed before, each with its evidence, and what is missing. Position decides first, so both scans must be aligned in one place (list_places). Two things that only look alike are never matched, and one earlier thing never matches two later ones. Pass on uncertain, not seen and why. Give pair as [earlier ID, later ID] to check one match.',
       annotations,
       inputSchema: z.strictObject({
         earlier: room,

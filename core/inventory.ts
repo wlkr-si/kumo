@@ -70,6 +70,8 @@ const settings = {
   apartWide: 0.06,
   apartOver: 0.25,
   stepShare: 0.18,
+  filled: 0.5,
+  sameSpace: 0.6,
 }
 
 export type Cloud = Pick<RoomCloud, 'positions' | 'normals' | 'colors'> & {
@@ -644,18 +646,21 @@ function byColour(cloud: Cloud, points: number[], u: Flat, most = 4): number[][]
 }
 
 function stepped(cloud: Cloud, points: number[], { base, width, height, depth, yawDegrees }: Placed) {
-  if (height < 0.12 || Math.min(width, depth) < settings.apartWide) return false
-  const p = cloud.positions
+  if (Math.min(width, depth) < settings.apartWide) return false
+  const { positions: p, normals: n } = cloud
   const [u, v] = turnOf(yawDegrees)
   const cell = Math.max(0.02, 2 * cloud.voxel)
   const tops = new Map<number, number>()
+  const facing = new Set<number>()
   for (const i of points) {
     const [dx, dz] = [p[3 * i] - base[0], p[3 * i + 2] - base[2]]
     const at = flatCell(dx * u[0] + dz * u[1], dx * v[0] + dz * v[1], cell)
     tops.set(at, Math.max(tops.get(at) ?? -Infinity, p[3 * i + 1]))
+    if (n[3 * i + 1] > 90) facing.add(at)
   }
   const low = [...tops.values()].filter((y) => y < base[1] + 0.6 * height).length
-  return low * cell * cell > settings.stepShare * width * depth
+  if (height >= 0.12 && low * cell * cell > settings.stepShare * width * depth) return true
+  return facing.size > 0.5 * tops.size && tops.size * cell * cell < settings.filled * width * depth
 }
 
 function stacked(cloud: Cloud, points: number[], along: Flat): number[][] {
@@ -1380,7 +1385,7 @@ async function findInstances(opened: OpenedScan, scan: Scan) {
   const building = await buildingOf(scan, cloud, plan, owner)
   const onWall = mountedParts(cloud, plan, mounted, (i) => claimed[i] + cable[i] > 0, building)
   const loose = joinSeats(cloud, withoutBuilding(cloud, parts, building), building)
-  const whole = assembled(cloud, plan, planned, loose, onWall).filter((part) => {
+  const whole = sameSpace(cloud, assembled(cloud, plan, planned, loose, onWall)).filter((part) => {
     const { points, from } = part
     if (points.length < settings.leastPoints) return false
     if (from === 'cluster' && building.is(part)) {
@@ -1412,6 +1417,34 @@ async function findInstances(opened: OpenedScan, scan: Scan) {
     return { id, part, from: [id] }
   })
   return { plan, planned, cloud, all, supports, owner, building: building.left, own: building.own }
+}
+
+function sameSpace(cloud: Cloud, parts: Part[]) {
+  const kept: { part: Part; box: Placed }[] = []
+  for (const part of [...parts].sort((a, b) => b.points.length - a.points.length)) {
+    const box = placedBox(cloud, part.points, yawOf(cloud, part.points, 0), true)
+    const into = part.from === 'cluster' && kept.find((k) => k.part.from === 'cluster' && fills(k.box, box))
+    if (into && touching(cloud, into.part.points, part.points))
+      into.part = { ...into.part, points: [...into.part.points, ...part.points] }
+    else kept.push({ part, box })
+  }
+  return kept.map(({ part }) => part)
+}
+
+function fills(a: Placed, b: Placed) {
+  const [u, v] = turnOf(a.yawDegrees)
+  const [dx, dz] = [b.base[0] - a.base[0], b.base[2] - a.base[2]]
+  const turned = Math.round(Math.abs(a.yawDegrees - b.yawDegrees) / 90) % 2 === 1
+  const [wide, deep] = turned ? [b.depth, b.width] : [b.width, b.depth]
+  const shared = (off: number, m: number, n: number) =>
+    Math.max(0, Math.min(m / 2, off + n / 2) - Math.max(-m / 2, off - n / 2)) / Math.max(m, n)
+  const tall = Math.min(a.base[1] + a.height, b.base[1] + b.height) - Math.max(a.base[1], b.base[1])
+  return (
+    shared(dx * u[0] + dz * u[1], a.width, wide) *
+      shared(dx * v[0] + dz * v[1], a.depth, deep) *
+      Math.max(0, tall / Math.max(a.height, b.height)) >
+    settings.sameSpace
+  )
 }
 
 function columns(cloud: Cloud, owned: Int32Array, boxes: Placed[], floors: number[]) {
