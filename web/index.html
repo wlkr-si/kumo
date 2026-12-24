@@ -97,6 +97,15 @@
         </div>
       </section>
       <aside aria-label="Answers and recording">
+        <section id="object" aria-label="Selected object" hidden>
+          <div class="row">
+            <h2>Object</h2>
+            <button type="button" id="object-close" aria-label="Clear the selection">Close</button>
+          </div>
+          <dl></dl>
+          <p></p>
+          <button type="button" id="object-copy" class="full">Copy reference</button>
+        </section>
         <section id="answers" aria-label="Answers" hidden>
           <ol id="answer-list"></ol>
         </section>
@@ -194,12 +203,14 @@
         <dd><kbd>T</kbd></dd>
         <dt>Measure two points</dt>
         <dd><kbd>M</kbd></dd>
-        <dt>Close an answer</dt>
+        <dt>Pick an object</dt>
+        <dd>Click or tap it</dd>
+        <dt>Close an answer or object</dt>
         <dd><kbd>Esc</kbd></dd>
       </dl>
       <p>
-        Drop a <code>.kumo</code> scan, a saved size answer, a place record or an H.264 clip on the page to open
-        it. Files stay on this computer. Check important sizes with a tape.
+        Drop a <code>.kumo</code> scan, a saved size answer, a place record or an H.264 clip on the page to
+        open it. Files stay on this computer. Check important sizes with a tape.
       </p>
       <button type="button" id="sample">Open the sample office</button>
     </dialog>
