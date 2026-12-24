@@ -2056,11 +2056,11 @@ export const alignMethod = 'kumo-align/3'
 const leastEvidence = 45
 const leastPlaces = 2
 const leastFound = 0.3
-const enoughHeld = 3
+const enoughHeld = 5
 const speck = 0.04
 const mostPatch = { seenThrough: 0.2, changedWall: 0.15, changedWalls: 0.25 }
-const allowed = { share: 0.3, first: 0.1, always: 0.25, piece: 1, pieceShare: 0.2 }
-const leastAgreeing = 0.2
+const allowed = { share: 0.35, first: 0.1, always: 0.25, piece: 1, pieceShare: 0.2 }
+const leastAgreeing = 0.15
 const mostDoubt = 0.09
 const mostHeldMetres = 0.04
 const mostPlaceMetres = 0.06
@@ -2159,10 +2159,11 @@ const largest = (patches: Seen[], size: (p: Patch) => number) =>
     .sort((p, q) => size(q) - size(p))
     .slice(0, 8)
 
-function weighContents({ patches, nudged }: Survey): Contents {
+function weighContents({ patches, nudged, sides }: Survey): Contents {
   const all = seenPatches(patches)
   const left = all.filter((p) => !p.elsewhere)
-  const agreeing = Math.min(patches.from.agreed, patches.to.agreed) + nudged
+  const pushed = sides > leastSides ? nudged : 0
+  const agreeing = Math.sqrt((patches.from.agreed + pushed) * (patches.to.agreed + pushed))
   return {
     agreeingSquareMetres: round(agreeing, 2),
     disagreeingSquareMetres: round(total(left, loose) + total(all, onWall), 2),
