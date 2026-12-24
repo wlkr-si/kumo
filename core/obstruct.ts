@@ -45,7 +45,8 @@ const work = {
 const shares = { real: 0.2, stray: 0.125 }
 
 export type State = 'clear' | 'touching' | 'blocked' | 'unknown'
-export type Reason = 'outside_view' | 'no_depth' | 'hidden' | 'too_close' | 'uncertain'
+export type Reason =
+  'outside_view' | 'no_depth' | 'hidden' | 'too_close' | 'leaving' | 'sampled' | 'uncertain'
 
 type Element = {
   from: 'mesh' | 'depth'
@@ -88,6 +89,7 @@ export type Piece = {
   contact: boolean
   near: Element | null
   gap: number
+  leaving: boolean
   views: number
 }
 export type Span = {
@@ -99,6 +101,7 @@ export type Span = {
   shown: boolean
   image: boolean
   depth: boolean
+  skipped: boolean
   hidden: Sight | null
 }
 
@@ -230,7 +233,7 @@ function eachNear(
               normal: [normals[i], normals[i + 1], normals[i + 2]],
               corners,
               centre: corners[0],
-              reach: 0,
+              reach: Math.max(size(minus(corners[1], corners[0])), size(minus(corners[2], corners[0]))),
               label: mesh.categories[i / 3],
               count: routeLimits.readings,
               thin: false,
@@ -577,9 +580,23 @@ function projector(f: Frame) {
 const fromMiddle = (f: Frame, x: number, y: number) =>
   Math.hypot(x / f.imageWidth - 0.5, y / f.imageHeight - 0.5)
 
-async function look(scan: Scan, spans: Span[], cells: (Element & { frames: number })[], facing: number[]) {
+function viewsOf(scan: Scan, spans: Span[]) {
+  return scan.frames.flatMap((f, index) => {
+    const project = projector(f)
+    let any = false
+    for (const s of spans) if (project(s.points[0])) any = s.image = true
+    return any ? [index] : []
+  })
+}
+
+async function look(
+  scan: Scan,
+  spans: Span[],
+  cells: (Element & { frames: number })[],
+  facing: number[],
+  viewing: number[],
+) {
   const through = new Uint16Array(cells.length)
-  const total = scan.frames.length
   const doubtful = [...cells.keys()].filter((i) => cells[i].frames < shares.real * facing.length)
   const looks = Math.min(
     work.carvingFrames[1],
@@ -588,10 +605,10 @@ async function look(scan: Scan, spans: Span[], cells: (Element & { frames: numbe
   const every = Math.max(1, facing.length / looks)
   const carvers = new Set(facing.filter((_, i) => Math.floor(i / every) !== Math.floor((i - 1) / every)))
   const points = spans.reduce((n, s) => n + s.points.length, 0)
-  const watch = Math.max(1, (total * points) / work.samples)
-  let turn = 0
+  const watch = Math.max(1, (viewing.length * points) / work.samples)
+  const watched = new Set(viewing.filter((_, i) => Math.floor(i / watch) !== Math.floor((i - 1) / watch)))
   for (const [index, f] of scan.frames.entries()) {
-    const [carve, sample] = [carvers.has(index), index >= turn]
+    const [carve, sample] = [carvers.has(index), watched.has(index)]
     if (!carve && !sample) continue
     const data = await depthsOf(scan, f)
     const project = projector(f)
@@ -602,7 +619,6 @@ async function look(scan: Scan, spans: Span[], cells: (Element & { frames: numbe
       }
     }
     if (!sample) continue
-    turn += watch
     for (const s of spans)
       for (let k = 0; k < s.points.length; k++) {
         if (k && s.open[k] === 2) continue
@@ -617,7 +633,6 @@ async function look(scan: Scan, spans: Span[], cells: (Element & { frames: numbe
           if (!k) s.passed++
         } else if (past >= -2) s.open[k] = Math.max(1, s.open[k])
         if (k) continue
-        s.image = true
         const d = trusted(data, seen.at)
         if (!d) continue
         s.depth = true
@@ -635,6 +650,7 @@ async function look(scan: Scan, spans: Span[], cells: (Element & { frames: numbe
         }
       }
   }
+  if (watched.size < viewing.length) for (const s of spans) s.skipped = true
   return cells.flatMap((cell, i) => {
     const share = (cell.frames * carvers.size) / Math.max(1, through[i] * facing.length)
     if (share < shares.stray && through[i] >= routeLimits.readings) return []
@@ -967,6 +983,115 @@ function around(u: XYZ, radius: number) {
   ]
 }
 
+type Ground = Face & { rough: number; usual: number }
+type Lie = { standing: Ground[]; left: Ground[] }
+
+const footOn = (f: Plane, p: XYZ) => along(p, f.normal, -dot(minus(p, f.on), f.normal))
+
+function belongs(f: Face, e: Element, p: XYZ, sided: boolean) {
+  const { normal: n, on } = f
+  const turn = dot(e.normal, n)
+  if ((sided || e.from === 'depth' ? turn : Math.abs(turn)) <= matching) return false
+  const [low, high] = [-routeLimits.surfaceMetres, routeLimits.bumpMetres]
+  const base = dot(on, n)
+  if (e.corners) {
+    let above = 0,
+      under = 0
+    for (const q of e.corners) {
+      const height = dot(q, n) - base
+      if (height > high) above++
+      else if (height < low) under++
+    }
+    if (!above && !under) return true
+    if (above === 3 || under === 3) return false
+  } else if (Math.abs(dot(e.centre, n) - base) > 2 * e.reach + routeLimits.surfaceMetres) return false
+  const height = dot(closestOn(e, p), n) - base
+  return height >= low && height <= high
+}
+
+function reaches(own: Element[], f: Face, p: XYZ, within: number) {
+  const foot = footOn(f, p)
+  return own.some((e) => {
+    const far = minus(e.centre, foot)
+    const limit = within + e.reach + routeLimits.surfaceMetres
+    if (dot(far, far) > limit * limit) return false
+    const off = minus(closestOn(e, foot), foot)
+    const height = dot(off, f.normal)
+    return dot(off, off) - height * height <= within * within
+  })
+}
+
+function levelled(f: Face, own: Element[], p: XYZ): Ground {
+  const parts = own.filter((e) => e.from === f.from)
+  const meshed = own.filter((e) => e.from === 'mesh')
+  const guide = meshed.length ? meshed : parts
+  const facing = (e: Element, normal: XYZ) => Math.abs(dot(e.normal, normal))
+  let normal = f.normal,
+    most = 0
+  const every = Math.max(1, Math.floor(guide.length / 12))
+  const voters = guide.filter((_, i) => i % Math.ceil(guide.length / 240) === 0)
+  for (let i = 0; i < guide.length; i += every) {
+    const shared = voters.reduce((n, e) => (facing(e, guide[i].normal) > 0.97 ? n + e.count : n), 0)
+    if (shared <= most) continue
+    most = shared
+    normal = guide[i].normal
+  }
+  if (dot(normal, f.normal) < 0) normal = along([0, 0, 0], normal, -1)
+  for (const least of [0.97, 0.99]) {
+    const sum = guide.reduce(
+      (n, e) =>
+        facing(e, normal) > least ? along(n, e.normal, e.count * Math.sign(dot(e.normal, normal))) : n,
+      [0, 0, 0] as XYZ,
+    )
+    if (size(sum)) normal = unit(sum)
+  }
+  let height = 0,
+    weight = 0,
+    square = 0
+  const flat = parts.filter((e) => facing(e, normal) > 0.9)
+  for (const e of flat) {
+    const off = minus(p, closestOn(e, p))
+    const up = dot(off, normal)
+    const share = e.count * Math.exp((up * up - dot(off, off)) / routeLimits.runMetres ** 2)
+    height += share * up
+    weight += share
+  }
+  height = weight < routeLimits.readings ? f.height : height / weight
+  const plane = { ...f, normal, height, on: along(p, normal, -height) }
+  const readings = own.filter((e) => e.from === 'depth' && facing(e, normal) > 0.9)
+  const usual = readings.reduce((n, e) => n + e.count, 0) / Math.max(1, readings.length)
+  for (const e of readings) square += dot(minus(e.centre, plane.on), normal) ** 2
+  return { ...plane, usual, rough: Math.sqrt(square / Math.max(1, readings.length)) }
+}
+
+function standsOn(own: Element[], f: Face, p: XYZ) {
+  const foot = footOn(f, p)
+  if (
+    reaches(
+      own.filter((e) => e.from === 'mesh'),
+      f,
+      p,
+      stepMetres / 2,
+    )
+  )
+    return true
+  const around = own.flatMap((e) => {
+    if (e.from === 'mesh') return []
+    const off = minus(e.centre, foot)
+    const flat = along(off, f.normal, -dot(off, f.normal))
+    return size(flat) <= 3.4 * e.reach ? [{ flat, count: e.count, cell: e.reach / 0.75 }] : []
+  })
+  if (around.length < routeLimits.readings) return false
+  const inward = unit(around.reduce((sum, { flat }) => along(sum, flat, 1), [0, 0, 0] as XYZ))
+  const usual = around.reduce((n, { count }) => n + count, 0) / around.length
+  return around.some(({ flat, count, cell }) => {
+    const back = dot(flat, inward)
+    return (
+      back <= -0.4 * cell && count >= shares.real * usual && size(along(flat, inward, -back)) <= 1.5 * cell
+    )
+  })
+}
+
 export type Spent = { pairs: number; readings: number }
 
 export async function inspect(
@@ -1006,6 +1131,7 @@ export async function inspect(
         shown: false,
         image: false,
         depth: false,
+        skipped: false,
         hidden: null,
       })
     piece.span = spans.length - 1
@@ -1015,16 +1141,15 @@ export async function inspect(
     s.points = around(directions[s.a], wide).map((off) => along(middle, off, 1))
     s.open = new Uint8Array(s.points.length)
   }
-  const least = Math.min(work.sampleFrames, scan.frames.length)
+  const viewing = viewsOf(scan, spans)
+  const least = Math.min(work.sampleFrames, viewing.length)
   if (spans.reduce((n, s) => n + s.points.length, 0) * least > work.samples)
-    throw tooMuch(
-      `Checking this much space against ${scan.frames.length} frames would take too long. ${reduce}`,
-    )
+    throw tooMuch(`Checking this much space against ${viewing.length} frames would take too long. ${reduce}`)
 
   const fine = radius + 2 * surfaceMetres
   const read = await readingsNear(scan, nodes, Math.max(fine, wide), wide <= 0.05 ? 0.01 : 0.02, spent)
   if (!ready && !read.usable) throw nothingScanned(damaged)
-  const cells = await look(scan, spans, read.cells, read.facing)
+  const cells = await look(scan, spans, read.cells, read.facing, viewing)
 
   const near: Element[][] = pieces.map(() => [])
   const lines = pieces.map((p): [XYZ, XYZ] => [nodes[p.a], nodes[p.b]])
@@ -1067,19 +1192,109 @@ export async function inspect(
       const ahead = dot(minus(point, nodes[node]), out) * (k ? 1 : -1)
       return toEnd(i, k) <= radius && ahead >= -contactMetres
     })
-  const lying = (a: number, b: number) => {
-    const found: Face[] = []
-    const reach = wide + surfaceMetres
-    for (let j = a; j >= 0 && arc[a] - arc[j] <= reach; j--) found.push(...supports[j])
-    for (let j = a + 1; j <= last && arc[j] - arc[Math.min(b, j)] <= reach; j++) found.push(...supports[j])
-    return found
-  }
-  const lain = pieces.map((p) => lying(p.a, p.b))
-  const restsOn = (faces: Face[], point: XYZ, e: Element) =>
-    faces.some((f) => {
-      const faint = e.from === 'depth' && f.from === 'depth' && 3 * e.count <= f.element.count
-      return dot(minus(point, f.on), f.normal) <= (faint ? surfaceMetres : bumpMetres)
+  const middles = pieces.map((p) => along(nodes[p.a], minus(nodes[p.b], nodes[p.a]), 0.5))
+  const grounds: Ground[][] = []
+  const groundAt = (j: number) => {
+    grounds[j] ??= supports[j].map((f) => {
+      const seen = [...(near[j - 1] ?? []), ...(near[j] ?? [])].filter(
+        (e) => !e.thin && belongs(f, e, nodes[j], sided),
+      )
+      return levelled(f, [...new Set(seen)], nodes[j])
     })
+    return grounds[j]
+  }
+  const same = (f: Face, g: Face) =>
+    f.from === g.from &&
+    dot(f.normal, g.normal) > 0.97 &&
+    Math.abs(dot(minus(f.on, g.on), g.normal)) <= errorMetres
+  const lies = pieces.map(({ a, b }, i): Lie => {
+    if (wide <= errorMetres) return { standing: [], left: [] }
+    const found: Ground[] = []
+    for (const way of [-1, 1]) {
+      const from = way < 0 ? a : b
+      const kept: Ground[] = []
+      for (
+        let j = from;
+        j >= 0 && j <= last && Math.abs(arc[j] - arc[from]) <= 1.5 * wide + 2 * surfaceMetres;
+        j += way
+      )
+        if (supports[j].some((f) => !kept.some((g) => g.from === f.from && alike(g.normal, f.normal))))
+          for (const f of groundAt(j))
+            if (!kept.some((g) => g.from === f.from && alike(g.normal, f.normal))) kept.push(f)
+      for (const f of kept) if (!found.some((g) => same(f, g))) found.push(f)
+    }
+    const standing: Ground[] = [],
+      left: Ground[] = []
+    for (const f of found) {
+      const height = dot(minus(middles[i], f.on), f.normal)
+      const rests =
+        height >= Math.max(radius - surfaceMetres, -errorMetres) && height <= radius + surfaceMetres
+      const own = rests ? near[i].filter((e) => !e.thin && belongs(f, e, middles[i], sided)) : []
+      if (rests && standsOn(own, f, middles[i])) standing.push(f)
+      else left.push(f)
+    }
+    return { standing, left }
+  })
+  const sat = pieces.map((_, i) =>
+    ends.flatMap(({ face, k }) => (face && toEnd(i, k) <= wide + surfaceMetres ? [face] : [])),
+  )
+  const planesOf = (i: number) => [...lies[i].standing, ...lies[i].left, ...sat[i]]
+  const spanLines = spans.map((s): [XYZ, XYZ] => [nodes[s.a], nodes[s.b]])
+  const ground: Element[][] = spans.map(() => [])
+  if (wide > fine) {
+    const planes = spans.map((s) => pieces.slice(s.a, s.b).flatMap((_, k) => planesOf(s.a + k)))
+    eachNear(ready, cells, spanLines, wide + surfaceMetres, spend, (n, e) => {
+      if (!e.thin && planes[n].some((f) => belongs(f, e, middles[spans[n].a], sided))) ground[n].push(e)
+    })
+  }
+  const owned = new Map<Face, Element[]>()
+  let owner = -1
+  const ownOf = (i: number, f: Face) => {
+    if (owner !== i) owned.clear()
+    owner = i
+    let own = owned.get(f)
+    if (!own) {
+      const all = wide > fine ? ground[pieces[i].span] : near[i]
+      own = all.filter((e) => !e.thin && belongs(f, e, middles[i], sided))
+      owned.set(f, own)
+    }
+    return own
+  }
+  const behind = (i: number, f: Face, point: XYZ) => {
+    const from = dot(minus(middles[i], f.on), f.normal),
+      to = dot(minus(point, f.on), f.normal)
+    if (to >= 0) return reaches(ownOf(i, f), f, point, surfaceMetres)
+    if (from <= 0) return true
+    const through = along(middles[i], minus(point, middles[i]), from / (from - to))
+    return reaches(ownOf(i, f), f, through, stepMetres)
+  }
+  const excused = (i: number, point: XYZ, e: Element): 'standing' | 'leaving' | 'unsure' | null => {
+    const { standing, left } = lies[i]
+    let unsure = false
+    for (const f of standing) {
+      const faint = e.from === 'depth' && 3 * e.count <= f.usual
+      const height = dot(minus(point, f.on), f.normal)
+      const aside = size(minus(footOn(f, point), footOn(f, middles[i])))
+      const top = faint
+        ? surfaceMetres
+        : Math.min(surfaceMetres, Math.max(bumpMetres, 2.5 * f.rough) + 0.04 * aside)
+      if (height > top) {
+        if (faint && f.rough > errorMetres / 2 && height <= 2 * surfaceMetres) unsure = true
+        continue
+      }
+      if (aside <= surfaceMetres || belongs(f, e, point, sided) || behind(i, f, point)) return 'standing'
+    }
+    for (const f of left) {
+      const height = dot(minus(point, f.on), f.normal)
+      if (height > surfaceMetres) continue
+      if (
+        belongs(f, e, point, sided) ||
+        reaches(ownOf(i, f), f, point, 2.5 * stepMetres - 0.15 * Math.min(0, height))
+      )
+        return 'leaving'
+    }
+    return unsure ? 'unsure' : null
+  }
   const better = (old: Collision | null, next: Collision) =>
     !old ||
     (old.kind === next.kind
@@ -1119,15 +1334,32 @@ export async function inspect(
       const end = onEndFace(point, e)
       if (end && toEnd(i, end.k) < reachEnd) piece.end = true
       else if (pastEnd(i, point)) piece.end = true
-      else if (radius - gap > errorMetres && !restsOn(lain[i], point, e) && !noise(i, e, radius)) {
+      else if (radius - gap > errorMetres && !noise(i, e, radius)) {
+        const known = excused(i, point, e)
+        if (known === 'standing') continue
+        if (known === 'unsure') {
+          piece.reason ??= 'uncertain'
+          continue
+        }
+        if (known === 'leaving' && e.from === 'depth') {
+          const core = { ...e, reach: (2 * e.reach) / 3 }
+          const slight = lies[i].left.some(
+            (f) =>
+              3 * e.count <= f.usual ||
+              (dot(minus(point, f.on), f.normal) > 0 &&
+                radius - size(minus(middles[i], footOn(f, point))) <= errorMetres),
+          )
+          if (slight || radius - approach(core, nodes[i], nodes[i + 1]).gap <= errorMetres) {
+            piece.leaving = true
+            continue
+          }
+        }
         const hit: Collision = { kind: 'passes_through', element: e, point, gap }
         if (better(piece.collision, hit)) piece.collision = hit
       }
     }
   }
   if (clearance > 0) {
-    const planes = spans.map((s) => lying(s.a, s.b))
-    const spanLines = spans.map((s): [XYZ, XYZ] => [nodes[s.a], nodes[s.b]])
     eachNear(ready, cells, spanLines, wide, spend, (n, e) => {
       const s = spans[n]
       const from = nodes[s.a],
@@ -1140,10 +1372,14 @@ export async function inspect(
         if (gap >= wide + stepMetres / 4) continue
         piece.contact = true
         if (e.thin) {
-          if (!restsOn(planes[n], point, e)) piece.reason ??= 'uncertain'
+          if (!excused(i, point, e)) piece.reason ??= 'uncertain'
           continue
         }
-        if (gap < radius || gap >= wide || restsOn(planes[n], point, e) || noise(i, e, wide)) continue
+        if (gap < radius || gap >= wide || noise(i, e, wide)) continue
+        const known = excused(i, point, e)
+        if (known === 'leaving') piece.leaving = true
+        if (known === 'unsure') piece.reason ??= 'uncertain'
+        if (known) continue
         const end = onEndFace(point, e)
         if (end && toEnd(i, end.k) < reachEnd) {
           piece.end = true
@@ -1170,14 +1406,13 @@ export async function inspect(
       continue
     }
     if (piece.reason) continue
-    const sat = ends.flatMap(({ face, k }) => (face && toEnd(i, k) <= wide + surfaceMetres ? [face] : []))
-    const planes = [...lain[i], ...sat]
+    const planes = [...lies[i].standing, ...sat[i], ...(piece.leaving ? lies[i].left : [])]
     const free = s.open.every((v) => v === 2)
     const rest = s.points.every(
       (p, k) =>
         !k ||
         s.open[k] >= (planes.length ? 1 : 2) ||
-        planes.some((plane) => dot(minus(p, plane.on), plane.normal) <= surfaceMetres),
+        planes.some((f) => dot(minus(p, f.on), f.normal) <= surfaceMetres && behind(i, f, p)),
     )
     const fronts = [...faces[i], ...faces[i + 1]].filter((f) => f.covered && infront(f))
     const seen =
@@ -1194,8 +1429,11 @@ export async function inspect(
       )
     const contact = piece.contact || piece.gap <= radius + surfaceMetres
     if (!contact && free) piece.state = 'clear'
+    else if (rest && piece.leaving) piece.reason = 'leaving'
     else if (rest && (seen || (contact && s.passed)) && (contact || piece.near)) piece.state = 'touching'
-    else piece.reason = !s.image ? 'outside_view' : !s.depth ? 'no_depth' : !s.shown ? 'hidden' : 'uncertain'
+    else if (!s.image) piece.reason = 'outside_view'
+    else if (s.skipped && !s.shown) piece.reason = 'sampled'
+    else piece.reason = !s.depth ? 'no_depth' : !s.shown ? 'hidden' : 'uncertain'
   }
   join(pieces, arc)
   return { spans, depth: read.usable }
@@ -1223,6 +1461,15 @@ function join(pieces: Piece[], arc: Float64Array) {
       continue
     set(gap, { state: 'blocked', reason: null })
   }
+  const rounds = runs()
+  for (const [k, r] of rounds.entries())
+    if (
+      long(r) <= 2 * routeLimits.surfaceMetres &&
+      pieces.slice(r.from, r.to + 1).every((p) => p.reason === 'leaving') &&
+      rounds[k - 1]?.state === 'touching' &&
+      rounds[k + 1]?.state === 'touching'
+    )
+      set(r, { state: 'touching', reason: null })
   const list = runs()
   for (const [k, r] of list.entries())
     if (
