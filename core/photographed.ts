@@ -1097,7 +1097,7 @@ async function endAt(
       ...base,
       state: 'disappears',
       hiddenBy: by,
-      why: `It goes out of sight behind ${by ?? 'something Kumo did not list'}. No photograph shows where it goes from there.`,
+      why: `In photograph ${frame} it goes out of sight behind ${by ?? 'something Kumo did not list'}. Another photograph may show where it goes from there.`,
     }
   }
   if (touching === undefined) return lost(stopWords(stop))

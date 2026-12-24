@@ -1692,7 +1692,9 @@ export async function measured(
         `It is a seat that seems to stand on ${all[seatOnTable[k]].id}, so part of it may be listed there.`,
       )
     if (overlaps[k].length)
-      why.push(`It touches ${overlaps[k].join(' and ')} closely, so they may be one thing.`)
+      why.push(
+        `It touches ${overlaps[k].join(' and ')} or stands within a few centimetres, so they may be one thing.`,
+      )
     const tall =
       boxes[k].height > 2 ||
       (plan.heights.ceiling !== null && base[1] + boxes[k].height > plan.heights.ceiling - 0.3)
