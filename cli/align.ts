@@ -1,5 +1,12 @@
 import { parseArgs } from 'node:util'
-import { type Alignment, alignRecordings, inPlace, readForAlignment, requirePlaced } from '../core/align.ts'
+import {
+  type Alignment,
+  alignRecordings,
+  inPlace,
+  readForAlignment,
+  requirePlaced,
+  requireUncircular,
+} from '../core/align.ts'
 import type { mapSpace } from '../core/places.ts'
 import { Refusal } from '../core/recording.ts'
 import { withScan } from './files.ts'
@@ -9,6 +16,7 @@ const help =
   'Use ./kumo places align PLACE RECORDING --to RECORDING [--save [--dry-run] [--mapping ID]]. See docs/align.md.'
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 
+type History = { recordings: Parameters<typeof requireUncircular>[2] }
 type Linked = {
   recordingId: string
   file: { path: string; present: boolean; reason?: string }
@@ -91,7 +99,11 @@ export async function align(argv: string[]) {
     throw invalid('Give --dry-run and --mapping with --save. Without --save nothing is written.')
   const from = await linked(place, recording)
   const to = await linked(place, values.to)
-  if (values.save) requirePlaced(to.space)
+  if (values.save) {
+    requirePlaced(to.space)
+    const { recordings } = (await places(['history', place])) as unknown as History
+    requireUncircular(from.recordingId, to.recordingId, recordings)
+  }
   const started = performance.now()
   const found = alignRecordings(await read(from.file.path), await read(to.file.path))
   const cost = {
