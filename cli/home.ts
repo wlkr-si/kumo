@@ -15,6 +15,7 @@ import {
   describeHome,
   distanceBetween,
   findSpot,
+  type HomeRoute,
   type HomeSource,
   joinRecordings,
   type Member,
@@ -394,12 +395,13 @@ export async function renderHome(
   const home = await buildHome(groups, joins, read)
   const answer = describeHome(home)
   let distance: ReturnType<typeof distanceBetween> = null
-  let route: { found: ReturnType<typeof routeBetween>; storey: ReturnType<typeof findSpot>['storey'] } | null = null
+  let route: { found: HomeRoute; storey: ReturnType<typeof findSpot>['storey'] } | null = null
   if (from !== undefined && to !== undefined) {
     const [a, b] = [findSpot(home, from), findSpot(home, to)]
     distance = distanceBetween(home, a, b)
     try {
-      route = { found: routeBetween(home, a, b), storey: a.storey }
+      const found: HomeRoute = routeBetween(home, a, b)
+      route = { found, storey: a.storey }
     } catch (e) {
       if (e instanceof Refusal && distance)
         throw new Refusal(e.issue.code, e.issue.message, e.issue.kind, { ...e.details, distance })
@@ -481,7 +483,7 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
       const named = (id: string | null) => rooms.find((r) => r.id === id)?.name ?? 'not recorded'
       for (const o of openings)
         lines.push(
-          `  ${o.id}  ${o.joins.map(named).join(' to ')}  ${o.say}${o.walked ? ', walked through' : ''}`,
+          `  ${o.id}  ${o.joins.map(named).join(' to ')}  ${o.say}${o.walked ? ', walked through' : ''}${o.door ? `. ${o.door}` : ''}`,
         )
       for (const d of disagreements) lines.push(`  Differs at ${d.at.join(', ')}: ${d.message}`)
     }
@@ -490,6 +492,9 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
   if (home.distance) lines.push('', `Distance: ${home.distance.say}. ${home.distance.measures}.`)
   if (home.route) {
     lines.push('', `Route: ${home.route.say}, ${home.route.bends} bends.`)
+    if (home.route.usedOnly)
+      lines.push(`  Uses only ${home.route.usedOnly.join(', ')}, because the walls disagree across a join.`)
+    for (const { id, door } of home.route.through) if (door) lines.push(`  Through ${id}. ${door}`)
     for (const leg of home.route.legs)
       lines.push(
         `  ${leg.from.join(', ')} to ${leg.to.join(', ')}  ${leg.metres.toFixed(2)} m  floor seen in ${leg.floorSeenIn.map((s) => `${s.recording} ${Math.round(s.share * 100)}%`).join(', ')}`,
