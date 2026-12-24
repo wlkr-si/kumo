@@ -1,4 +1,4 @@
-import { type OpenedScan, Refusal, sha256 } from './recording.ts'
+import { type Opened, Refusal, sha256 } from './recording.ts'
 
 export type Room = {
   id: string
@@ -7,7 +7,7 @@ export type Room = {
   recordedAt: string | null
   seconds: number
   frames: number
-  source: 'arkit' | 'synthetic'
+  source: 'arkit' | 'synthetic' | 'video'
   status: 'complete' | 'partial' | 'missing'
   path: string
 }
@@ -23,7 +23,7 @@ export const longestName = 80
 
 const roomKey = (r: { recordingId: string; mark: string }) => `${r.recordingId}/${r.mark}`
 const roomId = (recordingId: string) => recordingId.slice('kumo1-'.length, 'kumo1-'.length + 8)
-const looksLikeId = (text: string) => /^([0-9a-f]{8}|kumo1-[0-9a-f]{64})$/i.test(text)
+const looksLikeId = (text: string) => /^([0-9a-f]{8}|(kumo1|video)-[0-9a-f]{64})$/i.test(text)
 const tidy = (text: string) => text.normalize('NFC').replace(/\s+/g, ' ').trim()
 const recording = /\.(kumoc?|mcap|mp4|mov|m4v)$/i
 const machineName = /^\d{4}-\d{2}-\d{2}T\d{6}(\.\d+)?Z-[0-9a-f]{6}( ?\(\d+\)| \d+| copy( \d+)?)?$/i
@@ -41,7 +41,19 @@ export const fold = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim()
 
-export async function sighting(opened: OpenedScan, path: string, modified: number): Promise<Seen> {
+export async function sighting(opened: Opened, path: string, modified: number): Promise<Seen> {
+  if ('video' in opened)
+    return {
+      recordingId: opened.recordingId,
+      mark: opened.recordingId.slice(-16),
+      recordedAt: null,
+      seconds: Number((opened.span?.[1] ?? 0).toFixed(3)),
+      frames: opened.frameTimes.length,
+      source: 'video',
+      status: opened.status,
+      path,
+      modified,
+    }
   const { info, frames, meshes, end } = opened.index
   const first = frames[0]
   const evidence = first
@@ -145,6 +157,15 @@ export function assemble(seen: Seen[], kept: Kept[]): Entry[] {
   return entries.sort(
     (a, b) =>
       when(b.room) - when(a.room) || a.room.name.localeCompare(b.room.name) || a.key.localeCompare(b.key),
+  )
+}
+
+export function unscaledRoom({ id, name, seconds }: Room) {
+  return new Refusal(
+    'missing_metric_reference',
+    `"${name}" is an ordinary video. It has no scale, depth or camera positions, so a plan, a 3D view, a size or a proposal would be made up. Show its pictures with look_closer, giving time in seconds below ${seconds}, and say what is missing. To get a plan, scan the same place with Kumo on iPhone.`,
+    'unavailable',
+    { room: { id, name, seconds }, missing: ['scale', 'depth', 'camera positions'] },
   )
 }
 

@@ -22,6 +22,8 @@ Every command that reads a scan takes a path, a name, part of a name or an ID. A
 
 It looks each time you ask, in `~/Downloads` and the folders one level inside it. Nothing runs in the background.
 
+An ordinary video (`.mp4`, `.mov` or `.m4v`) is a room only in a folder you add yourself. Videos in `~/Downloads` are never listed or offered to an AI app. A video has `source: video` and no scale, so it has pictures but no plan, 3D view or sizes.
+
 ```sh
 ./kumo rooms folder add ~/Documents/Scans
 ./kumo rooms folder remove ~/Downloads
