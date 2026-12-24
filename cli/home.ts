@@ -90,18 +90,29 @@ async function fromPlace(query: string) {
 async function fromRooms(rooms: string[]) {
   const names = await namesOf()
   const inputs: Input[] = []
+  const leftOut: LeftOut[] = []
   for (const room of rooms) {
-    const path = (await exists(room)) ? resolve(room) : (await findScan(room)).path
-    const seen = await withScan(path, async ({ opened, scan }) => ({
-      recordingId: opened.recordingId,
-      recordedAt: scan.info.created,
-    }))
+    let path: string
+    let seen: { recordingId: string; recordedAt: string }
+    try {
+      path = (await exists(room)) ? resolve(room) : (await findScan(room)).path
+      seen = await withScan(path, async ({ opened, scan }) => ({
+        recordingId: opened.recordingId,
+        recordedAt: scan.info.created,
+      }))
+    } catch (e) {
+      const issue = e instanceof RecordingError ? e.issue : null
+      if (rooms.length === 1 || !issue || !['unsupported_format', 'missing_metric_reference'].includes(issue.code)) throw e
+      const message = 'This is not a scan. It has no scale or camera positions, so it has no place on a plan.'
+      leftOut.push({ recording: basename(room), recordingId: null, code: issue.code, message })
+      continue
+    }
     if (inputs.some((i) => i.recordingId === seen.recordingId)) continue
     const name = names.get(seen.recordingId) ?? basename(path).replace(/\.[^.]+$/, '')
     inputs.push({ ...seen, name, path, mark: null, space: nowhere })
   }
   inputs.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.recordingId.localeCompare(b.recordingId))
-  return { place: null, inputs, leftOut: [] as LeftOut[] }
+  return { place: null, inputs, leftOut }
 }
 
 const sources = new Map<string, HomeSource>()

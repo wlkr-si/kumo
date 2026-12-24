@@ -1020,6 +1020,9 @@ function seenThrough(thing: ThingReading, part: Part) {
   )
 }
 
+const joinDoubt = (...parts: Part[]) =>
+  parts.reduce((sum, { placement }) => sum + Math.min(0.05, placement.uncertainty.metresAtPivot ?? 0.05), 0)
+
 function findShiftedCorners(walls: HomeWall[]) {
   for (const wall of walls) {
     const [main, ...others] = wall.readings
@@ -1036,11 +1039,8 @@ function findShiftedCorners(walls: HomeWall[]) {
         if (mine.is !== 'corner' || theirs.is !== 'corner') continue
         const spot = point(main, mine.at)
         const metres = Math.abs(at - mine.at)
-        const doubt = [main, other].reduce(
-          (sum, { part }) => sum + Math.min(0.05, part.placement.uncertainty.metresAtPivot ?? 0.05),
-          0,
-        )
-        if (metres > settings.cornerApart + doubt && metres < settings.cornerFar) wall.shifted.push({ part: other.part, metres, at: spot })
+        if (metres > settings.cornerApart + joinDoubt(main.part, other.part) && metres < settings.cornerFar)
+          wall.shifted.push({ part: other.part, metres, at: spot })
       }
     }
   }
@@ -1334,6 +1334,16 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
           message: `${thing.part.name} makes the ${what} of this ${thing.kind} ${a.metres.toFixed(2)} m and ${other.part.name} makes it ${b.metres.toFixed(2)} m. The first is drawn.`,
         })
       }
+    for (const other of thing.readings) {
+      if (other.part === thing.part || [thing, other].some((r) => wholeness(r) % 10 < 4)) continue
+      const metres = gap(middle, between(other.corners[0], other.corners[2]))
+      if (metres < settings.cornerApart + joinDoubt(thing.part, other.part)) continue
+      out.push({
+        about: [thing.id],
+        at: middle,
+        message: `${other.part.name} puts this ${thing.kind} ${metres.toFixed(2)} m from where ${thing.part.name} does. It may have been moved between the recordings. The second is drawn.`,
+      })
+    }
     for (const part of thing.missingIn) {
       if (out.some((d) => d.about.length > 1 && d.about[1] === thing.id)) continue
       const alike = things.find(
