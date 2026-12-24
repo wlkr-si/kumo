@@ -25,6 +25,7 @@ import {
   wallLength,
   wallPieces,
   wallRoom,
+  worstDoubt,
 } from './home.ts'
 import { cellState, centreOf, type Flat, mix, outlines } from './plan.ts'
 import { Refusal } from './select.ts'
@@ -40,13 +41,14 @@ const page = {
   mostScale: 170,
   leastScale: 14,
   mostHeight: 1500,
+  mostCaption: 560,
   wall: 7,
   text: 20,
 }
 const differ = '#2b5fa8'
 type Text = Extract<Mark, { kind: 'text' }>
 type Box = { x0: number; x1: number; z0: number; z1: number }
-type Panel = { storey: Storey; group: number; box: Box; caption: string; x: number; y: number }
+type Panel = { storey: Storey; group: number; box: Box; caption: [string, string]; x: number; y: number; wide: number }
 export type HomePicture = { group: number; storey: number; camera: PlanCamera }
 
 function boxOf({ grid, walls, things }: Storey): Box {
@@ -79,9 +81,12 @@ function wrapped(text: string, size: number, width: number) {
   return lines
 }
 
-function captionOf(home: Home, group: number, storey: Storey, storeys: number) {
+const captionIn = ([names, note]: [string, string], width: number) =>
+  `${clipped(names, 19, Math.max(60, width - textWidth(note, 19, true)))}${note}`
+
+function captionOf(home: Home, group: number, storey: Storey, storeys: number): [string, string] {
   const names = storey.parts.map((p) => p.name)
-  const shown = names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(' and ')
+  const shown = names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1')
   const level = storeys > 1 ? `, storey ${home.groups[group].storeys.indexOf(storey) + 1}` : ''
   const apart = home.joins.find((j) => j.apart && storey.parts.some((p) => p.recordingId === j.recordingId))
   const why: Record<string, string> = {
@@ -92,14 +97,14 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number) {
     weak_overlap: 'too little is shared',
     conflicting_alignment: 'two joins disagree',
   }
-  if (apart?.apart) return `${shown}${level}  ·  not joined, ${why[apart.apart.code] ?? 'so drawn apart'}`
-  const doubts = home.joins.flatMap((j) =>
-    j.found && storey.parts.some((p) => p.recordingId === j.recordingId) ? [j.found.uncertainty.metresAtPivot] : [],
-  )
+  if (apart?.apart) return [shown, `${level}  ·  not joined, ${why[apart.apart.code] ?? 'so drawn apart'}`]
+  const doubts = storey.parts.map(worstDoubt)
   if (names.length > 1 && storey.walls.some((w) => w.missing.length || w.shifted.length))
-    return `${shown}${level}  ·  joined, but the walls disagree`
-  const joined = doubts.length ? `  ·  joined within ${Math.max(0.01, ...doubts).toFixed(2)} m` : '  ·  joined'
-  return `${shown}${level}${names.length > 1 ? joined : ''}`
+    return [shown, `${level}  ·  joined, but the walls disagree`]
+  const joined = doubts.includes(null)
+    ? '  ·  joined, with an unknown error'
+    : `  ·  joined within ${Math.max(0.01, ...doubts.map((d) => d ?? 0)).toFixed(2)} m`
+  return [shown, `${level}${names.length > 1 ? joined : ''}`]
 }
 
 function arrange(home: Home, footer: number) {
@@ -118,30 +123,38 @@ function arrange(home: Home, footer: number) {
       'Nothing in these recordings is large enough or seen well enough to draw. Record the rooms again.',
       'unavailable',
     )
-  for (let scale = page.mostScale; scale >= page.leastScale; scale -= 1) {
+  const joined = drawn[0].storey.parts.length > 1
+  const lay = (scale: number, mostHeight: number) => {
     const placed: Panel[] = []
     let [x, y, tall] = [page.left / 2, page.header, 0]
-    let fits = true
     for (const [n, panel] of drawn.entries()) {
       const { box } = panel
       const wide = Math.max(
         (box.x1 - box.x0) * scale + 2 * page.around,
-        Math.min(page.width - page.left, textWidth(panel.caption, 19, true) + 60),
+        Math.min(page.mostCaption, textWidth(panel.caption.join(''), 19, true) + 60),
       )
       const high = (box.z1 - box.z0) * scale + 2 * page.around + page.caption
-      if (n && (x + wide > page.width || n === 1)) {
+      if (n && (x + wide > page.width || (n === 1 && joined))) {
         x = page.left / 2
         y += tall
         tall = 0
       }
-      if (x + wide > page.width) fits = false
-      placed.push({ ...panel, x, y })
+      if (x + wide > page.width) return null
+      placed.push({ ...panel, x, y, wide })
       x += wide
       tall = Math.max(tall, high)
     }
     const height = y + tall + footer
-    if (fits && height <= page.mostHeight + footer) return { panels: placed, scale, height: Math.ceil(height) }
+    return height <= mostHeight + footer ? { panels: placed, scale, height: Math.ceil(height) } : null
   }
+  for (const [most, least, mostHeight] of [
+    [page.mostScale, 60, page.mostHeight],
+    [60, page.leastScale, 2 * page.mostHeight],
+  ])
+    for (let scale = most; scale >= least; scale -= 1) {
+      const found = lay(scale, mostHeight)
+      if (found) return found
+    }
   throw new Refusal(
     'home_too_large',
     'These recordings spread too far to draw on one page. Name fewer of them.',
@@ -232,7 +245,7 @@ function scaleMarks(y: number, scale: number): Mark[] {
 }
 
 function drawStorey(
-  { storey, box, group, caption, x, y }: Panel,
+  { storey, box, group, caption, x, y, wide }: Panel,
   camera: PlanCamera,
   route: HomeRoute | null,
   views: BetterView[],
@@ -464,7 +477,10 @@ function drawStorey(
         'arrow' | 'tick',
         'arrow' | 'tick',
       ]
-      const text = `${size.atLeast ? 'at least ' : ''}${(size.atLeast ? size.low : size.metres).toFixed(2)} m`
+      const text =
+        size.low === null
+          ? `about ${size.metres.toFixed(2)} m`
+          : `${size.atLeast ? 'at least ' : ''}${(size.atLeast ? size.low : size.metres).toFixed(2)} m`
       const [a, b] = [at(onWall(wall, wall.low.at)), at(onWall(wall, wall.high.at))]
       const options = [-34, 24, 40].flatMap((d) => {
         const [mx, mz] = onWall(wall, (wall.low.at + wall.high.at) / 2)
@@ -516,7 +532,7 @@ function drawStorey(
       [...others, ...wallSlabs, ...paths],
     )
   }
-  marks.push(write(clipped(caption, 19, page.width - x - page.left), [x + page.left / 2, y + 16], 19, { anchor: 'start', bold: true, color: ink.quiet }))
+  marks.push(write(captionIn(caption, x + wide > page.width - page.left ? page.width - x - page.left : wide - 24), [x + page.left / 2, y + 16], 19, { anchor: 'start', bold: true, color: ink.quiet }))
   return marks
 }
 

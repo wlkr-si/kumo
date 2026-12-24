@@ -15,10 +15,17 @@ import {
 import { type OpenedScan, Refusal, sha256 } from './recording.ts'
 
 const settings = {
-  views: 60,
+  views: 120,
   viewColumns: 80,
   storey: 1.6,
   sameWall: 0.12,
+  meetingWall: 0.06,
+  strayWall: 0.2,
+  coveredWall: 0.25,
+  stride: 1,
+  past: 0.15,
+  doorHalf: 0.45,
+  shut: 0.25,
   cornerApart: 0.06,
   cornerFar: 0.6,
   wallApart: 0.45,
@@ -303,7 +310,7 @@ type OpeningReading = Span & {
 }
 export type HomeWall = Omit<WallReading, 'part' | 'openings' | 'pieces' | 'length'> & {
   readings: WallReading[]
-  missing: { part: Part; metres: number; at: Flat }[]
+  missing: { part: Part; by: Part; metres: number; at: Flat }[]
   shifted: { part: Part; metres: number; at: Flat }[]
   seen: Span[]
   openings: HomeOpening[]
@@ -317,6 +324,8 @@ export type HomeOpening = Span & {
   readings: OpeningReading[]
   walked: Part[]
   other: HomeOpening | null
+  shut: { part: Part; metres: number }[]
+  closed: boolean
 }
 type ThingReading = {
   part: Part
@@ -409,9 +418,12 @@ function without(spans: Span[], holes: Span[]) {
     .filter(({ from, to }) => to - from > 0.02)
 }
 
+const isOpen = ({ kind, walked, closed }: HomeOpening) =>
+  !closed && (kind === 'opening' || (kind === 'door' && walked.length > 0))
+
 export function wallPieces({ low, high, seen, openings }: HomeWall) {
   const whole = [{ from: low.at, to: high.at }]
-  const holes = openings.filter((o) => o.kind === 'opening')
+  const holes = openings.filter(isOpen)
   const observed = without(seen, holes)
   return [
     ...observed.map((span) => ({ ...span, status: 'observed' as const })),
@@ -460,31 +472,40 @@ function along(wall: Pick<HomeWall, 'along' | 'normal' | 'offset'>, other: WallR
   return spanOf(ends[0], ends[1])
 }
 
+const reachOf = ({ low, high }: Pick<WallReading, 'low' | 'high'>): Span => ({ from: low.at, to: high.at })
+
 function sameWall(wall: WallReading[], other: WallReading) {
+  if (wall.some((mine) => mine.part === other.part && shared(reachOf(mine), along(mine, other)) > 0.1))
+    return -Infinity
   let most = -Infinity
   for (const mine of wall) {
     if (mine.part === other.part || dot(mine.normal, other.normal) < 0.994) continue
     const over = along(mine, other)
-    const both = shared({ from: mine.low.at, to: mine.high.at }, over)
-    const middle = (Math.max(mine.low.at, over.from) + Math.min(mine.high.at, over.to)) / 2
-    const near = point(mine, middle)
-    const apart = Math.abs(dot(near, other.normal) - other.offset)
-    const doubts = [mine, other].map(({ part }) => doubtAt(part.placement, [near[0], 0, near[1]]) ?? 0)
-    if (apart > settings.sameWall + Math.min(0.1, doubts[0] + doubts[1])) continue
+    const both = shared(reachOf(mine), over)
+    const apart = (at: number) => Math.abs(dot(point(mine, at), other.normal) - other.offset)
+    const near = (Math.max(mine.low.at, over.from) + Math.min(mine.high.at, over.to)) / 2
+    const doubt = joinDoubt(mine.part, other.part)
+    if (apart(near) > (both < 1 ? settings.meetingWall : settings.sameWall) + doubt) continue
+    const strays = Math.max(...[over.from, over.to, mine.low.at, mine.high.at].map(apart))
+    if (strays > settings.strayWall + doubt) continue
     const long = Math.min(mine.high.at - mine.low.at, over.to - over.from)
     if (both < Math.min(0.3, long / 2) && !(both > -settings.touching && openEnds(mine) && openEnds(other)))
       continue
     most = Math.max(most, both)
   }
-  if (wall.some((mine) => mine.part === other.part && shared({ from: mine.low.at, to: mine.high.at }, along(mine, other)) > 0.1))
-    return -Infinity
   return most
 }
 
 function joinWalls(parts: Part[]) {
   const groups: WallReading[][] = []
-  for (const part of parts)
-    for (const reading of readWalls(part)) {
+  for (const part of parts) {
+    const readings = readWalls(part)
+    const alone = readings.map((reading) => settleWall([reading]))
+    endPassages(alone, [part])
+    for (const [n, reading] of readings.entries()) {
+      for (const opening of alone[n].openings)
+        for (const own of opening.readings)
+          if (!reading.openings.some((o) => o.id === own.id)) reading.openings.push(own)
       let best: WallReading[] | null = null
       let most = -Infinity
       for (const group of groups) {
@@ -497,21 +518,43 @@ function joinWalls(parts: Part[]) {
       if (best) best.push(reading)
       else groups.push([reading])
     }
-  return groups.map(settleWall)
+  }
+  return groups.flatMap(settleWalls)
+}
+
+const longest = (readings: WallReading[]) =>
+  readings.reduce((a, b) => (b.high.at - b.low.at > a.high.at - a.low.at + 0.05 ? b : a))
+
+function settleWalls(readings: WallReading[]): HomeWall[] {
+  const main = longest(readings)
+  const strays = readings.filter((reading) => {
+    const { from, to } = along(main, reading)
+    return [from, to].some(
+      (at) => Math.abs(dot(point(main, at), reading.normal) - reading.offset) > settings.coveredWall,
+    )
+  })
+  const kept = readings.filter((reading) => !strays.includes(reading))
+  return [settleWall(kept), ...(strays.length ? settleWalls(strays) : [])]
+}
+
+function onLine(wall: Pick<HomeWall, 'along'>, reading: WallReading, span: Span) {
+  const ends = [span.from, span.to].map((at) => dot(point(reading, at), wall.along))
+  return spanOf(ends[0], ends[1])
 }
 
 function settleWall(readings: WallReading[]): HomeWall {
-  const length = ({ low, high }: WallReading) => high.at - low.at
-  const [main] = [...readings].sort((a, b) => openEnds(a) - openEnds(b) || length(b) - length(a))
+  const main = longest(readings)
   let { low, high } = main
   for (const reading of readings) {
     if (reading === main) continue
     const { from, to } = along(main, reading)
     const turned = dot(main.along, reading.along) < 0
     const [first, last] = turned ? [reading.high, reading.low] : [reading.low, reading.high]
-    const reaches = (mine: End, theirs: End, at: number, sign: number) =>
-      mine.is !== 'corner' &&
-      ((at - mine.at) * sign > 0.05 || (theirs.is === 'corner' && Math.abs(at - mine.at) < 0.15))
+    const reaches = (mine: End, theirs: End, at: number, sign: number) => {
+      const past = (at - mine.at) * sign
+      if (mine.is === 'corner') return past > settings.cornerApart + joinDoubt(mine.part, theirs.part)
+      return past > 0.05 || (theirs.is === 'corner' && Math.abs(past) < 0.15)
+    }
     if (reaches(low, first, from, -1)) low = { ...first, at: from }
     if (reaches(high, last, to, 1)) high = { ...last, at: to }
   }
@@ -530,20 +573,16 @@ function settleWall(readings: WallReading[]): HomeWall {
     seen: [],
     openings: [],
   }
-  const on = (reading: WallReading, span: Span) => {
-    const ends = [span.from, span.to].map((at) => dot(point(reading, at), main.along))
-    return spanOf(ends[0], ends[1])
-  }
   const clip = ({ from, to }: Span) => ({ from: Math.max(from, low.at), to: Math.min(to, high.at) })
   wall.seen = united(
     readings
-      .flatMap((r) => r.pieces.filter((p) => p.status === 'observed').map((p) => clip(on(r, p))))
+      .flatMap((r) => r.pieces.filter((p) => p.status === 'observed').map((p) => clip(onLine(wall, r, p))))
       .filter((s) => s.to > s.from),
   )
   const groups: OpeningReading[][] = []
   for (const reading of readings)
     for (const opening of reading.openings) {
-      const placed = { ...opening, ...on(reading, opening) }
+      const placed = { ...opening, ...onLine(wall, reading, opening) }
       const same = groups.find((group) =>
         group.some(
           (o) =>
@@ -556,6 +595,174 @@ function settleWall(readings: WallReading[]): HomeWall {
     }
   wall.openings = groups.map((group) => openingOf(wall, group))
   return wall
+}
+
+function keepLeftWalls(walls: HomeWall[]) {
+  const readings = [...new Set(walls.flatMap((wall) => wall.readings))]
+  for (const reading of readings)
+    for (const piece of reading.pieces) {
+      if (piece.status !== 'observed') continue
+      const lost: Span[] = []
+      const count = Math.max(1, Math.round((piece.to - piece.from) / 0.05))
+      for (let n = 0; n < count; n++) {
+        const at = piece.from + ((n + 0.5) / count) * (piece.to - piece.from)
+        const spot = point(reading, at)
+        const kept = walls.some(
+          (wall) =>
+            dot(wall.normal, reading.normal) > 0.9 &&
+            Math.abs(dot(spot, wall.normal) - wall.offset) <= settings.coveredWall &&
+            dot(spot, wall.along) > wall.low.at - 0.1 &&
+            dot(spot, wall.along) < wall.high.at + 0.1,
+        )
+        if (!kept) lost.push({ from: at - 0.025, to: at + 0.025 })
+      }
+      for (const { from, to } of united(lost)) {
+        if (to - from < 0.1) continue
+        const { part } = reading
+        walls.push(
+          settleWall([
+            {
+              ...reading,
+              id: `${reading.id}-rest`,
+              low: { at: from, is: 'open', part },
+              high: { at: to, is: 'open', part },
+              pieces: [{ status: 'observed', from, to }],
+              openings: [],
+              length: undefined,
+            },
+          ]),
+        )
+      }
+    }
+}
+
+const floorOf = ({ placement, ground }: Part) => apply(placement.transform, 0, ground, 0)[1]
+
+function stands(part: Part, [x, z]: Flat) {
+  const ground = floorOf(part)
+  return [0.4, 0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8].some((y) => throughAt(part, [x, ground + y, z], 0.1) === 'met')
+}
+
+function nearWalls(walls: HomeWall[], { wall, ends }: HomeOpening) {
+  const middle = between(...ends)
+  return walls.filter(
+    (other) =>
+      Math.abs(dot(other.normal, wall.normal)) > 0.95 &&
+      Math.abs(dot(middle, other.normal) - other.offset) < settings.wallThickness,
+  )
+}
+
+function crossingOf(wall: HomeWall, a: Flat, b: Flat) {
+  const [from, to] = [a, b].map((p) => dot(p, wall.normal) - wall.offset)
+  if (from * to > 0 || from === to) return null
+  return dot(between(a, b, from / (from - to)), wall.along)
+}
+
+function wentPast(wall: HomeWall, path: Flat[], n: number, spare: number) {
+  const side = (at: Flat) => dot(at, wall.normal) - wall.offset
+  const farthest = (from: number, step: 1 | -1) => {
+    const sign = Math.sign(side(path[from]))
+    let most = 0
+    for (let k = from, walked = 0; k >= 0 && k < path.length && walked < 2; k += step) {
+      if (Math.sign(side(path[k])) !== sign) break
+      most = Math.max(most, Math.abs(side(path[k])))
+      if (path[k + step]) walked += gap(path[k], path[k + step])
+    }
+    return most
+  }
+  return farthest(n - 1, -1) > spare && farthest(n, 1) > spare
+}
+
+function openWalked(walls: HomeWall[], parts: Part[]) {
+  for (const part of parts) {
+    const path = pathOf(part)
+    let count = 0
+    for (let n = 1; n < path.length; n++) {
+      const step = gap(path[n - 1], path[n])
+      if (step > 4) continue
+      for (const wall of walls) {
+        const at = crossingOf(wall, path[n - 1], path[n])
+        if (at === null || !wallPieces(wall).some((p) => at > p.from && at < p.to)) continue
+        const spare = settings.past + joinDoubt(part)
+        if (!wentPast(wall, path, n, spare)) continue
+        const known = walls
+          .flatMap((w) => w.openings)
+          .find(
+            (o) =>
+              isOpen(o) &&
+              Math.abs(dot(o.wall.normal, wall.normal)) > 0.95 &&
+              Math.abs(dot(between(...o.ends), wall.normal) - wall.offset) < settings.wallThickness &&
+              Math.abs(dot(between(...o.ends), wall.along) - at) < (o.to - o.from) / 2 + 0.1,
+          )
+        if (step > settings.stride && !known) continue
+        const span = known
+          ? spanOf(dot(known.ends[0], wall.along), dot(known.ends[1], wall.along))
+          : walkedSpan(wall, walls, part, parts, at)
+        const how = `The camera of ${part.name} went through here.`
+        const id = `walked-${++count}`
+        const opening = openingOf(wall, [{ part, id, kind: 'opening', ...span, how }])
+        opening.walked.push(part)
+        wall.openings.push(opening)
+      }
+    }
+  }
+}
+
+function walkedSpan(wall: HomeWall, walls: HomeWall[], part: Part, parts: Part[], at: number): Span {
+  const crossing = walls.flatMap((other) => {
+    if (Math.abs(dot(other.normal, wall.normal)) > 0.3) return []
+    const [a, b] = [point(other, other.low.at), point(other, other.high.at)]
+    const [from, to] = [a, b].map((p) => dot(p, wall.normal) - wall.offset)
+    if (Math.min(from, to) > 0.15 || Math.max(from, to) < -0.15) return []
+    return [dot(between(a, b, from === to ? 0.5 : Math.min(1, Math.max(0, from / (from - to)))), wall.along)]
+  })
+  const reach = (sign: 1 | -1) => {
+    let far = 0
+    while (far < settings.doorHalf) {
+      const next = at + sign * (far + 0.05)
+      const spot = point(wall, next)
+      if (crossing.some((t) => (t - at) * sign > 0 && (t - next) * sign < 0)) break
+      if (parts.some((p) => stands(p, spot))) break
+      const own = wall.readings.some(
+        (r) =>
+          r.part === part &&
+          r.pieces.some((p) => {
+            const { from, to } = onLine(wall, r, p)
+            return p.status === 'observed' && next > from && next < to
+          }),
+      )
+      if (own && far > 0.2) break
+      far += 0.05
+    }
+    return Math.max(far, 0.1)
+  }
+  return { from: at - reach(-1), to: at + reach(1) }
+}
+
+function shutOpenings(walls: HomeWall[], openings: HomeOpening[]) {
+  for (const opening of openings) {
+    if (opening.kind !== 'opening') continue
+    const saw = [...opening.readings, ...(opening.other?.readings ?? [])].map((o) => o.part)
+    const metres = new Map<Part, number>()
+    for (const wall of nearWalls(walls, opening))
+      for (const reading of wall.readings) {
+        if (saw.includes(reading.part)) continue
+        const span = spanOf(dot(opening.ends[0], wall.along), dot(opening.ends[1], wall.along))
+        let solid = 0
+        for (const piece of reading.pieces) {
+          if (piece.status !== 'observed') continue
+          const { from, to } = onLine(wall, reading, piece)
+          for (let at = Math.max(from, span.from) + 0.05; at < Math.min(to, span.to); at += 0.1)
+            if (stands(reading.part, point(wall, at))) solid += 0.1
+        }
+        metres.set(reading.part, Math.max(solid, metres.get(reading.part) ?? 0))
+      }
+    opening.shut = [...metres].flatMap(([part, m]) => (m >= settings.shut ? [{ part, metres: m }] : []))
+  }
+  for (const opening of openings) {
+    const both = opening.other ? [opening, opening.other] : [opening]
+    opening.closed = both.some((o) => o.shut.length > 0) && !both.some((o) => o.walked.length > 0)
+  }
 }
 
 const looseness = ({ width, kind }: OpeningReading) =>
@@ -583,6 +790,8 @@ function openingOf(wall: HomeWall, readings: OpeningReading[]): HomeOpening {
     readings,
     walked: [],
     other: null,
+    shut: [],
+    closed: false,
   }
 }
 
@@ -602,16 +811,28 @@ function pairOpenings(openings: HomeOpening[]) {
       other.other = opening
     }
   }
+}
+
+function settleOpenings(openings: HomeOpening[], parts: Part[]) {
   for (const opening of openings) {
-    const all = [...opening.readings, ...(opening.other?.readings ?? [])]
-    const alike = (reading: OpeningReading) =>
-      all.filter((o) => !o.width?.atMost && Math.abs(openingMetres(o) - openingMetres(reading)) < 0.03).length
-    const rank = (o: OpeningReading) => (o.kind === 'door' ? 2 : 0) + (o.width?.atLeast || o.width?.atMost ? 1 : 0)
-    const [best] = [...opening.readings].sort(
-      (a, b) => rank(a) - rank(b) || alike(b) - alike(a) || looseness(a) - looseness(b),
+    if (opening.kind === 'window') continue
+    const { wall, readings } = opening
+    const worth = (reading: OpeningReading) => {
+      let clear = 0
+      for (let at = reading.from + 0.1; at < reading.to - 0.05; at += 0.05)
+        clear += parts.some((part) => stands(part, point(wall, at))) ? -2 : 1
+      return Math.round(clear / 2)
+    }
+    const votes = ({ from, to }: OpeningReading) =>
+      readings.filter((o) => Math.abs(o.from - from) < 0.06 && Math.abs(o.to - to) < 0.06).length
+    const values = new Map(readings.map((reading) => [reading, worth(reading) + 2 * votes(reading)]))
+    const value = (reading: OpeningReading) => values.get(reading) ?? 0
+    const rank = (reading: OpeningReading) => (reading.kind === 'door' ? 1 : 0)
+    const [best] = [...readings].sort(
+      (a, b) => rank(a) - rank(b) || value(b) - value(a) || looseness(a) - looseness(b),
     )
     const { from, to } = best
-    Object.assign(opening, { best, from, to, ends: [point(opening.wall, from), point(opening.wall, to)] })
+    Object.assign(opening, { best, from, to, ends: [point(wall, from), point(wall, to)] })
   }
 }
 
@@ -673,8 +894,10 @@ function endPassages(walls: HomeWall[], parts: Part[]) {
       )
       const { part } = end
       if (!walked.length) continue
-      const known = [...wall.openings, ...nearest.other.openings].some(
-        (o) => gap(between(...o.ends), between(...ends)) < 0.4,
+      const known = walls.some(
+        (w) =>
+          Math.abs(dot(w.normal, wall.normal)) > 0.95 &&
+          w.openings.some((o) => gap(between(...o.ends), between(...ends)) < 0.4),
       )
       if (known) continue
       const id = `gap-${wall.readings.find((r) => r.part === part)?.id ?? 'wall'}${sign < 0 ? 'a' : 'b'}`
@@ -684,12 +907,34 @@ function endPassages(walls: HomeWall[], parts: Part[]) {
     }
 }
 
+function spansPassage(walls: HomeWall[], { kind, wall, ends }: HomeOpening) {
+  if (kind !== 'opening') return false
+  return ends.every((end, n) => {
+    const way = n ? -1 : 1
+    return walls.some((other) => {
+      if (dot(other.normal, wall.along) * way < 0.9) return false
+      if (Math.abs(dot(end, other.normal) - other.offset) > 0.15) return false
+      const at = dot(end, other.along)
+      return other.low.at < at - 0.4 && other.high.at > at + 0.4
+    })
+  })
+}
+
 export function layOut(parts: Part[]): Space {
   const walls = joinWalls(parts)
+  keepLeftWalls(walls)
   endPassages(walls, parts)
-  const openings = walls.flatMap((wall) => wall.openings)
-  pairOpenings(openings)
-  findWalked(openings, parts)
+  findWalked(
+    walls.flatMap((wall) => wall.openings),
+    parts,
+  )
+  openWalked(walls, parts)
+  const all = walls.flatMap((wall) => wall.openings)
+  settleOpenings(all, parts)
+  pairOpenings(all)
+  findWalked(all, parts)
+  shutOpenings(walls, all)
+  const openings = all.filter((opening) => !spansPassage(walls, opening))
   const { x0, z0, x1, z1 } = extentOf(parts, walls)
   const columns = Math.ceil((x1 - x0 + 1) / planCell)
   const rows = Math.ceil((z1 - z0 + 1) / planCell)
@@ -719,6 +964,11 @@ export function layOut(parts: Part[]): Space {
   }
   const right = new Int16Array(size)
   const down = new Int16Array(size)
+  for (const [n, opening] of openings.entries())
+    if (isOpen(opening)) {
+      const { wall, from, to } = opening
+      fence(grid, right, down, point(wall, from - 0.08), point(wall, to + 0.08), n + 1)
+    }
   for (const wall of walls) {
     const ends = [wall.low, wall.high]
     for (const { from, to } of wallPieces(wall)) {
@@ -729,8 +979,6 @@ export function layOut(parts: Part[]): Space {
       fence(grid, right, down, point(wall, stretch[0]), point(wall, stretch[1]), wallMark)
     }
   }
-  for (const [n, { kind, ends, walked }] of openings.entries())
-    if (kind === 'opening' || (kind === 'door' && walked.length)) fence(grid, right, down, ...ends, n + 1)
   const lines = walls
     .flatMap((wall) => wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]))
     .concat(openings.filter((o) => o.kind !== 'window').map((o) => o.ends))
@@ -919,9 +1167,13 @@ function splitRooms({ grid, right, down }: Fences, paths: Flat[][], lines: [Flat
   return { room, sizes: order.map(([, cells]) => cells) }
 }
 
-export type Size = Pick<PlanMeasurement, 'metres' | 'low' | 'high' | 'atLeast' | 'atMost'>
+export type Size = Pick<PlanMeasurement, 'metres' | 'high' | 'atLeast' | 'atMost'> & { low: number | null }
+
+const unknownError = 'with an unknown error because a join has none stated'
 
 export function say(size: Size) {
+  if (size.low === null)
+    return `about ${size.metres.toFixed(2)} m${size.atLeast ? ' or more' : ''}, ${unknownError}`
   const { words, size: metres, range } = spoken(size as Parameters<typeof spoken>[0])
   return `${words} ${metres} m${range ? `, likely ${range} m` : ''}`.trim()
 }
@@ -933,11 +1185,13 @@ export function wallLength(wall: HomeWall): Size & { joins: boolean } {
     (r) => r.part === low.part && r.part === high.part && Math.abs(r.high.at - r.low.at - metres) < 0.03,
   )
   if (one?.length) return { ...one.length, joins: false }
-  const doubt = [low, high].reduce((sum, end) => {
-    const [x, z] = point(wall, end.at)
-    return sum + (doubtAt(end.part.placement, [x, 0, z]) ?? 0.1)
-  }, 0.02 * metres + 0.04)
   const atLeast = openEndsOf(wall) > 0
+  const doubts = [low, high].map((end) => {
+    const [x, z] = point(wall, end.at)
+    return doubtAt(end.part.placement, [x, 0, z])
+  })
+  if (doubts.includes(null)) return { metres, low: null, high: null, atLeast, joins: true }
+  const doubt = doubts.reduce<number>((sum, d) => sum + (d ?? 0), 0.02 * metres + 0.04)
   return { metres, low: metres - doubt, high: atLeast ? null : metres + doubt, atLeast, joins: true }
 }
 
@@ -955,7 +1209,20 @@ const spreadOver = ([a, b, c, d]: Flat[], count: number, edge = 0) =>
     )
     return between(between(a, b, s), between(d, c, s), t)
   })
-const covers = (a: Flat[], b: Flat[]) => spreadOver(b, 10).filter((p) => inside(a, p)).length / 100
+const grown = (corners: Flat[], by: number): Flat[] => {
+  const [u, v] = [less(corners[1], corners[0]), less(corners[3], corners[0])].map((side): Flat => {
+    const long = Math.hypot(...side) || 1
+    return [(side[0] / long) * by, (side[1] / long) * by]
+  })
+  return corners.map(([x, z], n): Flat => {
+    const [s, t] = [n === 1 || n === 2 ? 1 : -1, n > 1 ? 1 : -1]
+    return [x + s * u[0] + t * v[0], z + s * u[1] + t * v[1]]
+  })
+}
+const covers = (a: Flat[], b: Flat[], by = 0) => {
+  const whole = by ? grown(a, by) : a
+  return spreadOver(b, 10).filter((p) => inside(whole, p)).length / 100
+}
 
 function readThings(part: Part): ThingReading[] {
   const { furniture, items, measurements } = part.source.plan
@@ -964,7 +1231,8 @@ function readThings(part: Part): ThingReading[] {
   return [
     ...furniture.map((thing) => ({ thing, standing: true })),
     ...items.map((thing) => ({ thing, standing: false })),
-  ].map(({ thing, standing }) => {
+  ].map(({ thing, standing: onFloor }) => {
+    const standing = onFloor && (thing.bottom ?? 0) < 1.8
     const ground = floors.find((f) => 'floor' in thing && f.id === thing.floor)?.height ?? part.ground
     const level = (own: number | null) => apply(part.placement.transform, 0, ground + (own ?? 0), 0)[1]
     return {
@@ -991,15 +1259,30 @@ function readThings(part: Part): ThingReading[] {
   })
 }
 
-const wholeness = ({ sides, wallSides, standing }: ThingReading) =>
-  (standing ? 10 : 0) + sides.filter((s, n) => s === 'observed' || wallSides.includes(n)).length
+const isBounded = (size?: PlanMeasurement) => !!size && !size.atLeast && size.high !== null
+const isWhole = ({ size, standing, sides }: ThingReading) =>
+  standing ? isBounded(size.width) && isBounded(size.depth) : sides.every((s) => s === 'observed')
+const wholeness = (thing: ThingReading) =>
+  (thing.standing ? 100 : 0) +
+  (isWhole(thing) ? 10 : 0) +
+  thing.sides.filter((s, n) => s === 'observed' || thing.wallSides.includes(n)).length
 export const areaOf = (corners: Flat[]) => gap(corners[0], corners[1]) * gap(corners[1], corners[2])
 
+const upTo = ({ size }: ThingReading) => size.height?.atLeast === true
+
+function heightsFit(a: ThingReading, b: ThingReading) {
+  if (Math.abs(a.top - b.top) <= settings.topApart) return true
+  if (a.standing !== b.standing) return false
+  const [low, high] = a.top < b.top ? [a, b] : [b, a]
+  return upTo(low) || (upTo(high) && low.top > high.top - settings.topApart)
+}
+
 function sameThing(a: ThingReading, b: ThingReading) {
-  if (a.part === b.part || Math.abs(a.top - b.top) > settings.topApart) return 0
+  if (a.part === b.part || !heightsFit(a, b)) return 0
   if (a.kind !== b.kind && a.kind !== 'object' && b.kind !== 'object') return 0
-  const [ofA, ofB] = [covers(b.corners, a.corners), covers(a.corners, b.corners)]
-  const partial = wholeness(a) % 10 < 4 || wholeness(b) % 10 < 4
+  const by = 0.05 + joinDoubt(a.part, b.part)
+  const [ofA, ofB] = [covers(b.corners, a.corners, by), covers(a.corners, b.corners, by)]
+  const partial = !isWhole(a) || !isWhole(b)
   const fit = partial ? Math.max(ofA, ofB) : Math.min(ofA, ofB)
   return fit >= settings.sameThing ? fit : 0
 }
@@ -1022,15 +1305,22 @@ function joinThings(parts: Part[]): HomeThing[] {
       else groups.push([reading])
     }
   return groups.map((readings) => {
-    const [best] = [...readings].sort(
-      (a, b) => wholeness(b) - wholeness(a) || areaOf(b.corners) - areaOf(a.corners),
-    )
+    const best = readings.reduce((a, b) => {
+      if (wholeness(a) !== wholeness(b)) return wholeness(b) > wholeness(a) ? b : a
+      if (upTo(a) !== upTo(b)) return upTo(a) ? b : a
+      if (upTo(a) && Math.abs(a.top - b.top) > 0.1) return b.top > a.top ? b : a
+      return areaOf(b.corners) > (isWhole(a) ? 0.9 : 1.05) * areaOf(a.corners) ? b : a
+    })
     const missingIn = parts.filter(
-      (part) => readings.every((r) => r.part !== part) && seenThrough(best, part),
+      (part) =>
+        (isWhole(best) || !best.standing) &&
+        best.bottom < floorOf(best.part) + 1.8 &&
+        readings.every((r) => r.part !== part) &&
+        seenThrough(best, part),
     )
     return {
       ...best,
-      id: nameOf(readings[0].part, readings[0].id),
+      id: nameOf(best.part, best.id),
       kind: readings.find((r) => r.kind !== 'object')?.kind ?? 'object',
       readings,
       missingIn,
@@ -1072,8 +1362,27 @@ function seenThrough(thing: ThingReading, part: Part) {
   )
 }
 
+export function worstDoubt(part: Part) {
+  const y = apply(part.placement.transform, 0, part.ground, 0)[1]
+  const doubts = pathOf(part).map(([x, z]) => doubtAt(part.placement, [x, y, z]))
+  return doubts.includes(null) ? null : Math.max(0, ...doubts.map((d) => d ?? 0))
+}
+
 const joinDoubt = (...parts: Part[]) =>
   parts.reduce((sum, { placement }) => sum + Math.min(0.05, placement.uncertainty.metresAtPivot ?? 0.05), 0)
+
+function twoFaces(walls: HomeWall[], line: WallReading, one: number, two: number) {
+  const across = walls.flatMap((wall) => {
+    const facing = dot(wall.normal, line.along)
+    if (Math.abs(facing) < 0.9) return []
+    const spot = point(line, one)
+    const beside = dot(spot, wall.along)
+    if (beside < wall.low.at - 0.4 || beside > wall.high.at + 0.4) return []
+    return [{ facing, at: one + (wall.offset - dot(spot, wall.normal)) / facing }]
+  })
+  const at = (t: number) => across.filter((a) => Math.abs(a.at - t) < 0.08)
+  return at(one).some((a) => at(two).some((b) => a.facing * b.facing < 0))
+}
 
 function findShiftedCorners(walls: HomeWall[]) {
   for (const wall of walls) {
@@ -1091,7 +1400,11 @@ function findShiftedCorners(walls: HomeWall[]) {
         if (mine.is !== 'corner' || theirs.is !== 'corner') continue
         const spot = point(main, mine.at)
         const metres = Math.abs(at - mine.at)
-        if (metres > settings.cornerApart + joinDoubt(main.part, other.part) && metres < settings.cornerFar)
+        if (
+          metres > settings.cornerApart + joinDoubt(main.part, other.part) &&
+          metres < settings.cornerFar &&
+          !twoFaces(walls, main, mine.at, at)
+        )
           wall.shifted.push({ part: other.part, metres, at: spot })
       }
     }
@@ -1101,21 +1414,30 @@ function findShiftedCorners(walls: HomeWall[]) {
 function findMissingWalls(walls: HomeWall[], parts: Part[]) {
   for (const wall of walls)
     for (const part of parts) {
-      const reading = wall.readings[0]
-      if (reading.part === part) continue
-      const ground = apply(reading.part.placement.transform, 0, reading.part.ground, 0)[1]
-      const shown = wall.labelled ? wall.seen : wallPieces(wall)
-      const gone = without(shown, wall.openings).flatMap(({ from, to }) => {
-        const count = Math.floor((to - from) / 0.1)
-        return Array.from({ length: count }, (_, n) => from + (n + 0.5) * 0.1).filter((at) => {
-          const [x, z] = point(wall, at)
-          const spare = spareAt(part, reading.part, [x, ground, z])
-          const seen = [0.7, 1.1, 1.5].map((y) => throughAt(part, [x, ground + y, z], spare))
-          return seen.filter((s) => s === 'through').length >= 2 && !seen.includes('met')
-        })
-      })
+      const others = wall.readings.filter((r) => r.part !== part)
+      if (!others.length) continue
+      const mine = wall.readings
+        .filter((r) => r.part === part)
+        .flatMap((r) => r.pieces.filter((p) => p.status === 'observed').map((p) => onLine(wall, r, p)))
+      const gone = without(wall.labelled ? wall.seen : wallPieces(wall), [...wall.openings, ...mine]).flatMap(
+        ({ from, to }) => {
+          const count = Math.floor((to - from) / 0.1)
+          return Array.from({ length: count }, (_, n) => from + (n + 0.5) * 0.1).filter((at) => {
+            const [x, z] = point(wall, at)
+            const ground = apply(others[0].part.placement.transform, 0, others[0].part.ground, 0)[1]
+            const spare = spareAt(part, others[0].part, [x, ground, z])
+            const seen = [0.7, 1.1, 1.5].map((y) => throughAt(part, [x, ground + y, z], spare))
+            return (
+              seen.filter((s) => s === 'through').length >= 2 &&
+              !seen.includes('met') &&
+              others.some((r) => stands(r.part, [x, z]))
+            )
+          })
+        },
+      )
       const metres = gone.length * 0.1
-      if (metres >= 0.6) wall.missing.push({ part, metres, at: point(wall, gone[gone.length >> 1]) })
+      if (metres >= 0.6)
+        wall.missing.push({ part, by: others[0].part, metres, at: point(wall, gone[gone.length >> 1]) })
     }
 }
 
@@ -1304,6 +1626,20 @@ function nearestRoom({ grid, room }: Space, spots: Flat[]) {
   return [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1
 }
 
+function roomsFaced({ grid, room }: Space, wall: HomeWall) {
+  const metres = new Map<number, number>()
+  for (let at = wall.low.at + 0.05; at < wall.high.at; at += 0.1) {
+    const [x, z] = point(wall, at)
+    for (const d of [0.1, 0.2, 0.3, 0.45, 0.6]) {
+      const k = cellAt(grid, [x + wall.normal[0] * d, z + wall.normal[1] * d])
+      if (k < 0 || room[k] < 0) continue
+      metres.set(room[k], (metres.get(room[k]) ?? 0) + 0.1)
+      break
+    }
+  }
+  return metres
+}
+
 export function wallRoom(space: Space, wall: HomeWall) {
   const spots = [0.2, 0.4, 0.6, 0.8].map((t): Flat => {
     const [x, z] = point(wall, wall.low.at + (wall.high.at - wall.low.at) * t)
@@ -1312,8 +1648,8 @@ export function wallRoom(space: Space, wall: HomeWall) {
   return nearestRoom(space, spots)
 }
 
-const apartBy = (a: PlanMeasurement, b: PlanMeasurement) =>
-  (b.high !== null && a.low > b.high) || (a.high !== null && b.low > a.high)
+const apartBy = (a: PlanMeasurement, b: PlanMeasurement, spare = 0) =>
+  (b.high !== null && a.low > b.high + spare) || (a.high !== null && b.low > a.high + spare)
 
 function movedCorners(walls: HomeWall[]): Disagreement[] {
   const pairs = new Map<string, { wall: HomeWall; metres: number; at: Flat; by: string; of: string }[]>()
@@ -1334,12 +1670,70 @@ function movedCorners(walls: HomeWall[]): Disagreement[] {
   })
 }
 
+function middleOf(wall: HomeWall, other: HomeWall): Flat {
+  const { from, to } = spanOf(
+    dot(point(other, other.low.at), wall.along),
+    dot(point(other, other.high.at), wall.along),
+  )
+  const at = (Math.max(from, wall.low.at) + Math.min(to, wall.high.at)) / 2
+  const [x, z] = point(wall, at)
+  const ahead = dot([x, z], other.along)
+  return point(other, Math.min(other.high.at, Math.max(other.low.at, ahead)))
+}
+
+const sideOn = (thing: ThingReading, what: 'width' | 'depth') =>
+  what === 'width'
+    ? less(thing.corners[1], thing.corners[0])
+    : less(thing.corners[3], thing.corners[0])
+
+function sizeAlong(thing: ThingReading, axis: Flat) {
+  const long = Math.hypot(...axis) || 1
+  for (const what of ['width', 'depth'] as const) {
+    const side = sideOn(thing, what)
+    if (Math.abs(dot(side, axis)) < 0.9 * long * Math.hypot(...side)) continue
+    const size = thing.size[what]
+    const ends = what === 'width' ? [1, 3] : [0, 2]
+    const seen = ends.every((n) => thing.sides[n] === 'observed' || thing.wallSides.includes(n))
+    return size && seen && !size.atLeast && !size.atMost ? size : null
+  }
+  return null
+}
+
+const alikeIn = (a: ThingReading, b: ThingReading) => {
+  if (!isWhole(a) || !isWhole(b) || upTo(a) || upTo(b)) return false
+  const sizes = (t: ThingReading) =>
+    [gap(t.corners[0], t.corners[1]), gap(t.corners[1], t.corners[2])].sort((p, q) => p - q)
+  const [p, q] = [sizes(a), sizes(b)]
+  return p.every((v, n) => Math.abs(v - q[n]) < 0.1 + 0.05 * v) && Math.abs(a.top - a.bottom - b.top + b.bottom) < 0.1
+}
+
+function findDoubles(things: HomeThing[]): Disagreement[] {
+  const out: Disagreement[] = []
+  for (const [n, a] of things.entries())
+    for (const b of things.slice(n + 1)) {
+      if (!a.standing || !b.standing || a.readings.some((r) => b.readings.some((o) => o.part === r.part))) continue
+      const over = Math.max(covers(a.corners, b.corners), covers(b.corners, a.corners))
+      const same = alikeIn(a, b)
+      if (over < (same ? 0.02 : 0.4) || Math.min(a.top, b.top) < Math.max(a.bottom, b.bottom)) continue
+      const metres = gap(between(a.corners[0], a.corners[2]), between(b.corners[0], b.corners[2]))
+      const both = `${a.id} and ${b.id}`
+      out.push({
+        about: [a.id, b.id],
+        at: between(between(a.corners[0], a.corners[2]), between(b.corners[0], b.corners[2])),
+        message: same
+          ? `${both} are about the same size and overlap, ${metres.toFixed(2)} m apart. They may be one thing that was moved between the recordings. Both are drawn.`
+          : `${both} overlap, so they may be one thing seen differently. Both are drawn.`,
+      })
+    }
+  return out
+}
+
 function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[]): Disagreement[] {
   const out: Disagreement[] = walls.flatMap((wall) =>
-    wall.missing.map(({ part, metres, at }) => ({
+    wall.missing.map(({ part, by, metres, at }) => ({
       about: [wall.id],
       at,
-      message: `${wall.readings[0].part.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
+      message: `${by.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
     })),
   )
   out.push(...movedCorners(walls))
@@ -1348,9 +1742,17 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
       if (dot(wall.normal, other.normal) < 0.97) continue
       if (wall.readings.some((r) => other.readings.some((o) => o.part === r.part))) continue
       const over = shared({ from: wall.low.at, to: wall.high.at }, along(wall, other.readings[0]))
-      const middle = point(other, (other.low.at + other.high.at) / 2)
+      const middle = middleOf(wall, other)
       const metres = Math.abs(dot(middle, wall.normal) - wall.offset)
-      if (over < 0.5 || metres > settings.wallApart) continue
+      if (over < -settings.touching || metres > settings.wallApart || metres < 0.03) continue
+      if (over < 0.5) {
+        out.push({
+          about: [wall.id, other.id],
+          at: middleOf(wall, other),
+          message: `The wall seen by ${wall.readings[0].part.name} and the one seen by ${other.readings[0].part.name} are ${metres.toFixed(2)} m out of line where they meet. The wall may step there. Both are drawn.`,
+        })
+        continue
+      }
       out.push({
         about: [wall.id, other.id],
         at: middle,
@@ -1359,46 +1761,53 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
     }
   }
   for (const opening of openings) {
-    const { wall, readings, best, kind } = opening
+    const { readings, best, kind } = opening
     for (const other of readings) {
-      if (other === best || !other.width || !best.width || !apartBy(other.width, best.width)) continue
+      if (other === best || !other.width || !best.width || !apartBy(other.width, best.width, 0.05)) continue
+      const extra = without(
+        [{ from: best.from + 0.1, to: best.to - 0.1 }],
+        [{ from: other.from - 0.08, to: other.to + 0.08 }],
+      )
+      const against = extra.some(
+        ({ from, to }) =>
+          [0.2, 0.5, 0.8].filter((t) => stands(other.part, point(opening.wall, from + (to - from) * t))).length > 1,
+      )
+      if (other.to - other.from < best.to - best.from && !against) continue
       out.push({
         about: [opening.id],
         at: between(...opening.ends),
         message: `${best.part.name} makes this ${kind} ${best.width.metres.toFixed(2)} m wide and ${other.part.name} makes it ${other.width.metres.toFixed(2)} m. The first is drawn.`,
       })
     }
-    if (kind !== 'opening') continue
-    for (const reading of wall.readings) {
-      if (readings.some((o) => o.part === reading.part)) continue
-      const closed = reading.pieces
-        .filter((p) => p.status === 'observed')
-        .reduce((sum, p) => {
-          const ends = [p.from, p.to].map((at) => dot(point(reading, at), wall.along))
-          return sum + Math.max(0, shared(opening, spanOf(ends[0], ends[1])))
-        }, 0)
-      if (closed < Math.max(0.3, (opening.to - opening.from) / 2)) continue
+    const { shut, closed, walked } = opening
+    const taken = opening.other && opening.id > opening.other.id && opening.other.shut.length
+    for (const { part } of taken ? [] : shut)
       out.push({
         about: [opening.id],
         at: between(...opening.ends),
-        message: `${best.part.name} saw through this opening and ${reading.part.name} saw a surface there, such as a closed door. It is drawn open.`,
+        message: `${closed ? best.part.name : walked[0]?.name ?? best.part.name} ${closed ? 'saw through' : 'went through'} this opening and ${part.name} saw a surface there, such as a closed door. ${closed ? 'Nobody walked through it, so it is drawn closed and no route uses it.' : 'It is drawn open.'}`,
       })
-    }
   }
   for (const thing of things) {
     const middle = between(thing.corners[0], thing.corners[2])
-    for (const other of thing.readings)
-      for (const what of ['width', 'depth', 'height'] as const) {
-        const [a, b] = [thing.size[what], other.size[what]]
-        if (!a || !b || a === b || !apartBy(a, b)) continue
-        out.push({
-          about: [thing.id],
-          at: middle,
-          message: `${thing.part.name} makes the ${what} of this ${thing.kind} ${a.metres.toFixed(2)} m and ${other.part.name} makes it ${b.metres.toFixed(2)} m. The first is drawn.`,
-        })
-      }
     for (const other of thing.readings) {
-      if (other.part === thing.part || [thing, other].some((r) => wholeness(r) % 10 < 4)) continue
+      if (other.part === thing.part) continue
+      const heights = [thing.size.height, other.size.height].map((h) => (h?.atLeast ? null : h))
+      const pairs = [
+        ['width', sizeAlong(thing, sideOn(thing, 'width')), sizeAlong(other, sideOn(thing, 'width'))],
+        ['depth', sizeAlong(thing, sideOn(thing, 'depth')), sizeAlong(other, sideOn(thing, 'depth'))],
+        ['height', ...heights],
+      ] as const
+      for (const [what, a, b] of pairs)
+        if (a && b && apartBy(a, b))
+          out.push({
+            about: [thing.id],
+            at: middle,
+            message: `${thing.part.name} makes the ${what} of this ${thing.kind} ${a.metres.toFixed(2)} m and ${other.part.name} makes it ${b.metres.toFixed(2)} m. The first is drawn.`,
+          })
+    }
+    for (const other of thing.readings) {
+      if (other.part === thing.part || !isWhole(thing) || !isWhole(other)) continue
       const metres = gap(middle, between(other.corners[0], other.corners[2]))
       if (metres < settings.cornerApart + joinDoubt(thing.part, other.part)) continue
       out.push({
@@ -1414,8 +1823,7 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
           o !== thing &&
           o.readings.every((r) => r.part === part) &&
           o.missingIn.includes(thing.part) &&
-          Math.abs(o.top - o.bottom - thing.top + thing.bottom) < 0.08 &&
-          Math.abs(areaOf(o.corners) - areaOf(thing.corners)) < 0.35 * areaOf(thing.corners),
+          alikeIn(o, thing),
       )
       out.push({
         about: [thing.id, ...(alike ? [alike.id] : [])],
@@ -1424,6 +1832,7 @@ function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[
       })
     }
   }
+  out.push(...findDoubles(things))
   return parts.length > 1 ? out : []
 }
 
@@ -1516,7 +1925,7 @@ export function findSpot(home: Home, text: string): Spot {
     for (const thing of storey.things) {
       const reading = thing.readings.find((r) => nameOf(r.part, r.id) === wanted)
       if (!reading && thing.id !== wanted) continue
-      const chosen = wanted === thing.id ? (thing.readings.find((r) => nameOf(r.part, r.id) === thing.id) ?? thing) : (reading as ThingReading)
+      const chosen = reading ?? thing
       return { text: wanted, storey, at: between(chosen.corners[0], chosen.corners[2]), room: thing.room, thing: chosen }
     }
     for (const opening of storey.openings)
@@ -1554,57 +1963,78 @@ function requireJoined(home: Home, a: Spot, b: Spot, what: string) {
   return from
 }
 
+function middleDoubt({ walls }: Storey, thing: ThingReading) {
+  const middle = between(thing.corners[0], thing.corners[2])
+  const along = (what: 'width' | 'depth') => {
+    const size = thing.size[what]
+    if (!size) return thing.standing ? null : 0.05
+    if (size.high !== null && !size.atLeast) return ((size.high - size.low) / 2) * (size.atMost ? 1 : 0.7)
+    let slack = size.metres - size.low
+    let open = 0
+    for (const n of what === 'width' ? [1, 3] : [0, 2]) {
+      if (thing.sides[n] === 'observed' || thing.wallSides.includes(n)) continue
+      open++
+      const side = between(thing.corners[n], thing.corners[(n + 1) % 4])
+      const out = less(side, middle)
+      const long = Math.hypot(...out) || 1
+      const far: Flat = [side[0] + (out[0] / long) * 0.6, side[1] + (out[1] / long) * 0.6]
+      const room = walls.flatMap((wall) => {
+        const reach = dot(far, wall.normal) - wall.offset
+        const near = dot(side, wall.normal) - wall.offset
+        const ends: [Flat, Flat] = [point(wall, wall.low.at), point(wall, wall.high.at)]
+        return near > -0.1 && reach < 0 && crosses(middle, far, ...ends) ? [(Math.max(0, near) * 0.6) / (near - reach)] : []
+      })
+      if (!room.length) return null
+      slack += Math.min(...room) / 2
+    }
+    return open ? slack : null
+  }
+  const [width, depth] = [along('width'), along('depth')]
+  return width === null || depth === null ? null : Math.hypot(width, depth)
+}
+
 export function distanceBetween(home: Home, a: Spot, b: Spot) {
   const one = a.thing
   const other = b.thing
   if (!one || !other) return null
   requireJoined(home, a, b, 'distance')
-  const readings = (spot: Spot, thing: ThingReading) => {
-    const whole = spot.storey.things.find((t) => t.readings.includes(thing) || t === thing)
-    const chosen = whole && spot.text === whole.id ? whole.readings : [thing]
-    return chosen
+  const [from, to] = [one, other].map((t) => between(t.corners[0], t.corners[2]))
+  const metres = gap(from, to)
+  const own = [middleDoubt(a.storey, one), middleDoubt(b.storey, other)]
+  const joined = one.part !== other.part
+  const doubts = joined
+    ? [
+        { part: one.part, at: from },
+        { part: other.part, at: to },
+      ].map(({ part, at }) =>
+        doubtAt(part.placement, [at[0], apply(part.placement.transform, 0, part.ground, 0)[1], at[1]]),
+      )
+    : []
+  const unknown = doubts.includes(null)
+  const joinError = doubts.reduce<number>((sum, d) => sum + (d ?? 0), 0)
+  const spare = Math.hypot(...own.map((d) => d ?? 0), 0.02 * metres) + joinError
+  const partly = [one, other].filter((_, n) => own[n] === null).map((t) => nameOf(t.part, t.id))
+  const [low, high] = unknown || partly.length ? [null, null] : [Math.max(0, metres - spare), metres + spare]
+  const why = [
+    ...(unknown ? [unknownError] : []),
+    ...(partly.length ? [`to the middle of the part that was seen of ${partly.join(' and ')}, which may go further`] : []),
+  ]
+  return {
+    metres: round(metres),
+    low: low === null ? null : round(low),
+    high: high === null ? null : round(high),
+    say:
+      low === null || high === null
+        ? `about ${metres.toFixed(2)} m, ${why.join(', and ')}`
+        : `${metres.toFixed(2)} m, likely ${low.toFixed(2)} to ${high.toFixed(2)} m`,
+    measures: `Straight and level, from the middle of ${nameOf(one.part, one.id)} to the middle of ${nameOf(other.part, other.id)}`,
+    from: flat(from),
+    to: flat(to),
+    readIn: [...new Set([one.part.name, other.part.name])],
+    acrossJoin: joined,
+    joinErrorMetres: unknown ? null : round(joinError),
+    ...(partly.length ? { seenOnlyInPart: partly } : {}),
   }
-  const pairs = readings(a, one).flatMap((p) => readings(b, other).map((q) => ({ p, q })))
-  const measure = ({ p, q }: { p: ThingReading; q: ThingReading }) => {
-    const [from, to] = [p, q].map((t) => between(t.corners[0], t.corners[2]))
-    const metres = gap(from, to)
-    const own = [p, q].map(({ size, standing }) => {
-      const spare = (m?: PlanMeasurement) => (m ? m.metres - m.low : standing ? 0.05 : 0.04)
-      return Math.hypot(spare(size.width), spare(size.depth)) / 2
-    })
-    const joined = p.part !== q.part
-    const doubts = joined
-      ? [
-          { part: p.part, at: from },
-          { part: q.part, at: to },
-        ].map(({ part, at }) => ({
-          recording: part.name,
-          metres: doubtAt(part.placement, [at[0], apply(part.placement.transform, 0, part.ground, 0)[1], at[1]]),
-        }))
-      : []
-    const unknown = doubts.some((d) => d.metres === null)
-    const joinError = doubts.reduce((sum, d) => sum + (d.metres ?? 0), 0)
-    const spare = Math.hypot(...own, 0.02 * metres) + joinError
-    const whole = [p, q].every((t) => wholeness(t) % 10 === 4)
-    return {
-      metres: round(metres),
-      low: round(Math.max(0, metres - spare)),
-      high: unknown ? null : round(metres + spare),
-      say: unknown
-        ? `about ${metres.toFixed(2)} m, with an unknown error because a join has none stated`
-        : `${metres.toFixed(2)} m, likely ${(Math.max(0, metres - spare)).toFixed(2)} to ${(metres + spare).toFixed(2)} m`,
-      measures: `Straight and level, from the middle of ${nameOf(p.part, p.id)} to the middle of ${nameOf(q.part, q.id)}${whole ? '' : ', as far as each was seen'}`,
-      from: flat(from),
-      to: flat(to),
-      readIn: [...new Set([p.part.name, q.part.name])],
-      acrossJoin: joined,
-      joinErrorMetres: joined ? (unknown ? null : round(joinError)) : 0,
-      spare: spare + (unknown ? 100 : 0) + (whole ? 0 : 0.5),
-    }
-  }
-  const [best] = pairs.map(measure).sort((x, y) => Number(x.acrossJoin) - Number(y.acrossJoin) || x.spare - y.spare)
-  const { spare: _, ...answer } = best
-  return answer
 }
 
 type Walk = { space: Storey; open: Uint8Array; far: Float32Array }
@@ -1838,9 +2268,9 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
     .sort((p, q) => p.at - q.at)
   return {
     metres: round(metres),
-    low: round(metres - spare),
+    low: missing ? null : round(metres - spare),
     high: missing ? null : round(metres + spare),
-    say: `${metres.toFixed(2)} m along the floor${missing ? ', with an unknown error because a join has none stated' : `, likely ${(metres - spare).toFixed(2)} to ${(metres + spare).toFixed(2)} m`}`,
+    say: `${metres.toFixed(2)} m along the floor${missing ? `, ${unknownError}` : `, likely ${(metres - spare).toFixed(2)} to ${(metres + spare).toFixed(2)} m`}`,
     from: a.text,
     to: b.text,
     line,
@@ -2136,6 +2566,8 @@ function describeStorey(storey: Storey) {
   const { rooms, things, walls, doorways, levels, disagreements, parts } = storey
   const names = (list: Part[]) => list.map((p) => p.name)
   const roomId = (n: number) => rooms[n]?.id ?? null
+  const faced = walls.map((wall) => roomsFaced(storey, wall))
+  const told = new Set<HomeWall>()
   return {
     recordings: names(parts),
     floors: levels.filter((l) => l.cells).map(({ id, y, parts: own }) => ({ id, height: y, seenIn: names(own) })),
@@ -2148,15 +2580,21 @@ function describeStorey(storey: Storey) {
         say: `${room.floor.toFixed(1)} m² of floor seen${room.unseen >= 0.1 ? `, about ${room.unseen.toFixed(1)} m² between things not seen` : ''}`,
         middle: flat(room.middle),
         walls: walls
-          .filter((wall) => wallRoom(storey, wall) === n)
-          .map((wall) => {
+          .map((wall, w) => ({ wall, here: faced[w].get(n) ?? 0 }))
+          .filter(({ wall, here }, w) => here > 0.4 || (here > 0 && faced[w].size === 1) || (!faced[w].size && wallRoom(storey, wall) === n))
+          .map(({ wall, here }) => {
             const size = wallLength(wall)
+            const others = [...(faced[walls.indexOf(wall)] ?? [])].some(([r, m]) => r !== n && m > 0.4)
+            const inThisRoom = `about ${here.toFixed(1)} m`
+            if (told.has(wall)) return { id: wall.id, inThisRoom }
+            told.add(wall)
             return {
               id: wall.id,
               say: say(size),
               ends: [wall.low, wall.high].map((e) => endWords[e.is]),
               seenIn: [...new Set(wall.readings.map((r) => r.part.name))],
               ...(size.joins ? { acrossJoin: true } : {}),
+              ...(others ? { inThisRoom } : {}),
             }
           }),
         things: things.filter((t) => t.room === n).map(describeThing),
@@ -2175,6 +2613,7 @@ function describeStorey(storey: Storey) {
         joins: door.rooms.map(roomId),
         say: best.width ? `${say(best.width)} wide` : `about ${(best.to - best.from).toFixed(2)} m wide`,
         walked: door.walked.length > 0,
+        ...(main.closed ? { drawnClosed: true } : {}),
         ...(door.walked.length ? { walkedIn: names(door.walked) } : {}),
         seenIn: [...new Set(door.openings.flatMap((o) => o.readings.map((r) => r.part.name)))],
         ...(known.length < 2
@@ -2200,6 +2639,7 @@ function describeThing(thing: HomeThing) {
     const { words, size: metres } = spoken(m as Parameters<typeof spoken>[0])
     return [`${words} ${metres} m ${name}`.trim()]
   }
+  const partly = thing.standing ? readings.filter((r) => !isWhole(r)) : []
   const said = [...text('width', 'wide'), ...text('depth', 'deep'), ...text('height', 'high')].join(', ')
   return {
     id,
@@ -2207,6 +2647,10 @@ function describeThing(thing: HomeThing) {
     ...(said ? { say: said } : {}),
     at: flat(between(corners[0], corners[2])),
     seenIn: readings.map((r) => r.part.name),
+    ...(readings.length > 1
+      ? { alsoAs: readings.map((r) => nameOf(r.part, r.id)).filter((other) => other !== id) }
+      : {}),
+    ...(partly.length ? { seenOnlyInPartIn: partly.map((r) => r.part.name) } : {}),
     frames: { recording: part.name, best: frames },
     ...(missingIn.length ? { goneIn: missingIn.map((p) => p.name) } : {}),
   }

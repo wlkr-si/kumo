@@ -475,7 +475,7 @@ function createServer() {
     'draw_home',
     {
       description:
-        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo works out how recordings fit together; nothing is saved. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. Say sizes and errors as say words them. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
+        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo works out how recordings fit together; nothing is saved. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. Say sizes and errors as say words them. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. If it refuses with still_comparing, call it again the same way. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
       annotations,
       inputSchema: z.strictObject({
         place: z.string().optional().describe('Place name or ID from list_places.'),
@@ -486,7 +486,7 @@ function createServer() {
     },
     (request) =>
       attempt(async () => {
-        const { jpeg, path: _, ...home } = await renderHome(request)
+        const { jpeg, path: _, ...home } = await renderHome(request, undefined, 90)
         return show('home', 'drawn', jpeg, home)
       }),
   )
