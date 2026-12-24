@@ -3,6 +3,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderPicture } from '../cli/picture.ts'
+import { renderPlan } from '../cli/plan.ts'
 import { findRoom, listRooms } from '../cli/rooms.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
@@ -192,6 +193,44 @@ function createServer() {
       }),
     },
     ({ reference }) => attempt(() => measure(reference.recordingId, { saved: reference })),
+  )
+  server.registerTool(
+    'draw_plan',
+    {
+      description:
+        'Draw one room from above, to scale, with its measurements. Use it for the shape of a room, wall lengths, where furniture stands and how big it is. Show the picture. Give each size with its low to high range, and say "at least" when atLeast is true. Black walls were seen, orange was worked out and hatching was never seen. An open wall end is where the scan stops, not a corner, so never describe walls that are not listed. The camera maps world metres to picture pixels.',
+      annotations,
+      inputSchema: z.strictObject({ room }),
+    },
+    ({ room }) =>
+      attempt(async () => {
+        const { path } = await findRoom(room)
+        const { jpeg, path: _, ...plan } = await renderPlan(path)
+        const { recordingId, units, walls, furniture, floor, measurements, issues, unlabelled, reference } = plan
+        return reply(plan, jpeg, {
+          recordingId,
+          units,
+          measurements: measurements.map(({ id, metres, low, high, atLeast, how }) => ({
+            id,
+            metres,
+            low,
+            high,
+            atLeast,
+            how,
+          })),
+          walls: walls.map(({ id, from, to, parts }) => ({
+            id,
+            from,
+            to,
+            parts: parts.map((p) => p.status),
+          })),
+          furniture: furniture.map(({ id, corners, sides, top }) => ({ id, corners, sides, top })),
+          floor,
+          issues,
+          unlabelled,
+          reference,
+        })
+      }),
   )
   return server
 }
