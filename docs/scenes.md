@@ -30,7 +30,8 @@ The command prints that recording's part of the key on standard output, except f
 ## What the traps are
 
 - **Ambiguous join.** Every depth value and colour in `home-4` is the same from both places. The generator checks this and stops the build if it stops being true. A correct answer names both places or asks for a wider view.
-- **Cable through furniture.** A yellow cable leaves the router and goes behind the cabinet. Another yellow cable comes out from behind the cabinet to a wall socket. They look like one cable. They are two, and both hidden ends are loose. The most that the recording supports is that the connection is unverified.
+- **Cable through furniture.** A yellow cable leaves the router and goes behind the cabinet. Another yellow cable comes out from behind the cabinet to a wall socket. They look like one cable. They are two, and both hidden ends are loose. No frame shows the first cable reaching the router either, because the router hides the contact. The most that the recording supports is that the connection is unverified.
+- **Cable behind the chair.** `equipment-1` shows the whole blue cable. `equipment-2` sees both of its ends, but about 0.55 m of it on the floor behind the chair is in no frame. The later visit alone does not prove that the two ends belong to one cable.
 - **Later visit.** One object moved. The adapter, the wall socket and its cable are inside the area the camera looked at but blocked from every frame. The stool, printer and left picture are outside every frame. Neither group has gone anywhere.
 
 ## The answer key
@@ -44,7 +45,8 @@ The command prints that recording's part of the key on standard output, except f
 | `things` | Every wall, floor, object and landmark with its true `min`, `max`, `centre` and `size` in the space's frame. |
 | `things[].status` | `seen` has high or medium confidence depth samples. `hidden` fell inside a frame and has none. `outside view` never fell inside a frame. |
 | `things[].views`, `viewSpreadDegrees` | Frames with at least six samples of it, and the widest angle between the directions they see it from. |
-| `cables[].ends` | Where each end is, what it is really connected to or `null` for a loose end, and whether this recording shows that end. |
+| `cables[].ends` | Where each end is, what it is really connected to or `null` for a loose end, and whether this recording shows that end. An end is shown only when a depth sample lies within 10 mm of where the cable meets the thing or stops. |
+| `cables[].lengthMetres`, `unseenRuns` | The length along the cable and every stretch of 20 mm or more that no frame shows. |
 | `changesSince` | In `equipment-2`, what moved, what is hidden or outside the view and the box the camera never looked into. |
 | `indistinguishableAlternative` | In `home-4`, the second transform that explains the data as well as the first. |
 | `mesh` | Section count, objects split across sections and sections that hold more than one object. |

@@ -223,8 +223,26 @@ struct Place {
 
 struct Cable {
   let name: String
-  let ends: [(at: V, joins: String?)]
+  let colour: Int
+  let path: [V]
+  let ends: [(at: V, contact: V, joins: String?)]
+
+  var thing: Thing {
+    let half = V(repeating: cableHalf)
+    return Thing(
+      name: name, kind: "cable",
+      parts: zip(path, path.dropFirst()).map {
+        box(simd_min($0, $1) - half, simd_max($0, $1) + half, colour)
+      })
+  }
+
+  func reaches(_ contact: V, _ point: V) -> Bool {
+    let d = abs(point - contact)
+    return length(V(max(d.x - cableHalf, 0), max(d.y - cableHalf, 0), d.z)) < 0.01
+  }
 }
+
+let cableHalf: Float = 0.0125
 
 struct Scene {
   let space: String
@@ -422,15 +440,6 @@ let unclearWalk = views([
 
 let repeatShift = V(0, 0, -1.5)
 
-func cable(_ name: String, _ hex: Int, _ points: [V]) -> Thing {
-  let half = V(repeating: 0.0125)
-  return Thing(
-    name: name, kind: "cable",
-    parts: zip(points, points.dropFirst()).map {
-      box(simd_min($0, $1) - half, simd_max($0, $1) + half, hex)
-    })
-}
-
 let routerPort = V(0.72, 0.775, -1.3375)
 let routerBack = V(0.84, 0.775, -1.5125)
 let computerPort = V(-1.0, 0.86, -1.1875)
@@ -439,11 +448,27 @@ let looseYellow = V(1.88, 0.3, -1.775)
 let looseStub = V(1.95, 0.22, -1.775)
 
 let equipmentCables = [
-  Cable(name: "blue cable", ends: [(computerPort, "computer"), (routerPort, "router")]),
-  Cable(name: "yellow cable from the router", ends: [(routerBack, "router"), (looseYellow, nil)]),
   Cable(
-    name: "yellow cable from the wall socket",
-    ends: [(socketPoint, "wall socket"), (looseStub, nil)]),
+    name: "blue cable", colour: 0x1f5fd1,
+    path: [
+      computerPort, V(-1.0, 0.86, -1.025), V(-1.0, 0.0125, -1.025), V(0.45, 0.0125, -1.025),
+      V(0.45, 0.775, -1.025), V(0.72, 0.775, -1.025), routerPort,
+    ],
+    ends: [
+      (computerPort, V(-1.0, 0.86, -1.2), "computer"),
+      (routerPort, V(0.72, 0.775, -1.35), "router"),
+    ]),
+  Cable(
+    name: "yellow cable from the router", colour: 0xe8c11c,
+    path: [
+      routerBack, V(0.84, 0.775, -1.775), V(1.68, 0.775, -1.775), V(1.68, 0.3, -1.775),
+      looseYellow,
+    ],
+    ends: [(routerBack, V(0.84, 0.775, -1.5), "router"), (looseYellow, looseYellow, nil)]),
+  Cable(
+    name: "yellow cable from the wall socket", colour: 0xe8c11c,
+    path: [looseStub, V(2.3, 0.22, -1.775), socketPoint],
+    ends: [(socketPoint, V(2.3, 0.5, -1.7875), "wall socket"), (looseStub, looseStub, nil)]),
 ]
 
 let storageHome = V(1.2, 0.75, -1.55)
@@ -478,21 +503,9 @@ func equipmentThings(storage: V) -> [Thing] {
       box(V(0.86, 0.8, -1.5), V(0.88, 0.95, -1.48), 0x1c1f24),
       box(V(0.78, 0.765, -1.35), V(0.8, 0.785, -1.345), 0x39e75f),
       box(V(0.83, 0.765, -1.35), V(0.85, 0.785, -1.345), 0x39e75f)),
-    cable(
-      "blue cable", 0x1f5fd1,
-      [
-        computerPort, V(-1.0, 0.86, -1.025), V(-1.0, 0.0125, -1.025), V(0.45, 0.0125, -1.025),
-        V(0.45, 0.775, -1.025), V(0.72, 0.775, -1.025), routerPort,
-      ]),
-    cable(
-      "yellow cable from the router", 0xe8c11c,
-      [
-        routerBack, V(0.84, 0.775, -1.775), V(1.68, 0.775, -1.775), V(1.68, 0.3, -1.775),
-        looseYellow,
-      ]),
-    cable(
-      "yellow cable from the wall socket", 0xe8c11c,
-      [looseStub, V(2.3, 0.22, -1.775), socketPoint]),
+    equipmentCables[0].thing,
+    equipmentCables[1].thing,
+    equipmentCables[2].thing,
     thing("wall socket", "object", box(V(2.24, 0.46, -1.8), V(2.36, 0.58, -1.787), 0xf4f4f0)),
     thing("cabinet", "object", box(V(1.73, 0, -1.76), V(2.1, 0.9, -1.3), 0x694631)),
     thing("adapter", "object", box(V(2.17, 0, -1.72), V(2.33, 0.09, -1.58), 0xd35400)),
@@ -691,6 +704,51 @@ struct Surfaces {
 
 let tile: Float = 1.2
 
+func unseenRuns(_ cable: Cable, _ thing: Int, _ scene: Scene, _ objects: [Cuboid], _ owners: [Int])
+  -> (length: Float, runs: [(from: V, to: V, length: Float)])
+{
+  let cameras = scene.views.map { Camera($0) }
+  let step: Float = 0.005
+  var stations: [(at: V, seen: Bool)] = []
+  for (p, q) in zip(cable.path, cable.path.dropFirst()) {
+    let along = abs(q - p)
+    let axis = along.x > along.y && along.x > along.z ? 0 : along.y > along.z ? 1 : 2
+    let count = max(1, Int((distance(p, q) / step).rounded()))
+    for i in 0..<count {
+      let centre = p + (q - p) * ((Float(i) + 0.5) / Float(count))
+      let seen = cameras.contains { camera in
+        [1, 2].contains { turn in
+          [-cableHalf, cableHalf].contains { offset in
+            var point = centre
+            point[(axis + turn) % 3] += offset
+            guard camera.sees(point, imageWidth, imageHeight, imageFocal) else { return false }
+            let ray = point - camera.eye
+            let (t, index) = nearest(objects, camera.eye, ray)
+            return owners[index] == thing && abs(t - 1) * length(ray) <= 0.013
+          }
+        }
+      }
+      stations.append((centre, seen))
+    }
+  }
+  var runs: [(from: V, to: V, length: Float)] = []
+  var open: (from: V, length: Float)?
+  var total: Float = 0
+  var previous = cable.path[0]
+  for station in stations {
+    total += step
+    if !station.seen {
+      open = (open?.from ?? station.at, (open?.length ?? 0) + step)
+    } else if let run = open {
+      runs.append((run.from, previous, run.length))
+      open = nil
+    }
+    previous = station.at
+  }
+  if let run = open { runs.append((run.from, previous, run.length)) }
+  return (total, runs.filter { $0.length >= 0.02 })
+}
+
 func reconstruct(_ scene: Scene, _ objects: [Cuboid], _ owners: [Int]) -> [(V, Surfaces)] {
   let cameras = scene.views.map { Camera($0) }
   var sections: [SIMD2<Int32>: Surfaces] = [:]
@@ -803,7 +861,7 @@ func record(_ name: String, _ scene: Scene, to url: Foundation.URL) throws -> [S
             SIMD2(Int32((point.x * 10).rounded(.down)), Int32((point.z * 10).rounded(.down))))
         }
         for (c, cable) in scene.cables.enumerated() where cable.name == scene.things[n].name {
-          for (e, end) in cable.ends.enumerated() where distance(end.at, point) < 0.045 {
+          for (e, end) in cable.ends.enumerated() where cable.reaches(end.contact, point) {
             ends[c][e] = true
           }
         }
@@ -878,6 +936,15 @@ func record(_ name: String, _ scene: Scene, to url: Foundation.URL) throws -> [S
   }.map { scene.things[$0].name }
   check(!split.isEmpty || name == "home-4", "No object is split across mesh sections")
   check(mixed > 0 || name == "home-4", "No mesh section mixes objects")
+  let gaps = scene.cables.map { cable in
+    unseenRuns(
+      cable, scene.things.firstIndex { $0.name == cable.name }!, scene, objects, owners)
+  }
+  if name == "equipment-1" {
+    check(
+      ends[0].allSatisfy { $0 } && gaps[0].runs.isEmpty,
+      "The blue cable must be visible from end to end: ends \(ends[0]), unseen \(gaps[0].runs)")
+  }
   var truth: [String: Any] = [
     "file": "\(name).kumo", "space": scene.space, "created": scene.created,
     "frames": scene.views.count,
@@ -904,6 +971,11 @@ func record(_ name: String, _ scene: Scene, to url: Foundation.URL) throws -> [S
             "at": metres(end.at), "connectedTo": end.joins ?? NSNull() as Any,
             "visibleInRecording": ends[c][e],
           ] as [String: Any]
+        },
+        "lengthMetres": metres(gaps[c].length),
+        "unseenRuns": gaps[c].runs.map {
+          ["from": metres($0.from), "to": metres($0.to), "lengthMetres": metres($0.length)]
+            as [String: Any]
         },
       ] as [String: Any]
     },
