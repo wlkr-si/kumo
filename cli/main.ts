@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process'
 import { constants, copyFileSync } from 'node:fs'
-import { access, type FileHandle, lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises'
+import { type FileHandle, lstat, mkdir, open, stat, writeFile } from 'node:fs/promises'
 import { join, resolve, extname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
 import {
@@ -36,10 +34,14 @@ import {
 } from '../core/recording.ts'
 import { heldFactor, requestTime, selectTime } from '../core/select.ts'
 import { quality } from '../core/quality.ts'
+import { decodeFrame, decodeImage } from './decode.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
-import { resolveInput, rooms } from './rooms.ts'
+import { plan } from './plan.ts'
+import { places } from './places.ts'
+import { proposal } from './proposal.ts'
+import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -50,7 +52,12 @@ const usage = [
   '  ./kumo rooms                             Scans in the watched folders as rooms, newest first',
   '  ./kumo rooms rename ROOM NEW_NAME        ROOM is a name, part of a name or an ID',
   '  ./kumo rooms folder add|remove PATH      Watched folders, ~/Downloads to start. See docs/rooms.md.',
+  '  ./kumo rooms folder add PATH --videos    Also offer the ordinary videos in that folder',
   '          Wherever a command reads a scan, give its path or its room name or ID.',
+  '  ./kumo places [create NAME | show PLACE [RECORDING] | link|unlink PLACE RECORDING',
+  '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
+  '          Recordings of one place, with versioned time and space mappings. map-space takes',
+  '          --pivot X,Y,Z and combine takes --point X,Y,Z for a bound at that point. See docs/places.md.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -67,7 +74,9 @@ const usage = [
   '  ./kumo picture SCAN NEW.png --ref JSON_OR_FILE',
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
-  '  ./kumo mcp  Serve read-only room tools to an AI app over stdio. See docs/connect.md.',
+  '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
+  '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
+  '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
   '          One contact sheet of upright thumbnails evenly spread in time. First and last frames',
@@ -91,6 +100,9 @@ const usage = [
   '          where that place lands and whether something is in front of it. Grey hatching means no scanned surface.',
   '  ./kumo viewer',
   '  ./kumo sample NEW_FILE.kumo',
+  '  ./kumo proposal list|create|show|revise|move|compare|hide|unhide|delete|restore SCAN PROPOSAL',
+  '          Proposed equipment and paths in metres, Y up, kept beside the settings. The scan is never',
+  '          changed. Changes take --dry-run, revise and move take --revision N. See docs/proposals.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -119,6 +131,8 @@ const usage = [
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
   '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
   '          name_taken and invalid_name.',
+  '          Places add exit 8 place_not_found, recording_not_linked, mapping_not_found and version_not_found,',
+  '          exit 1 no_recording_frame and unknown_alignment, exit 2 recording_conflict and exit 4 places_newer.',
 ].join('\n')
 
 const flags = [
@@ -151,10 +165,22 @@ const exitCodes: Record<string, number> = {
   room_not_found: 8,
   room_file_missing: 8,
   folder_not_found: 8,
+  place_not_found: 8,
+  recording_not_linked: 8,
+  mapping_not_found: 8,
+  version_not_found: 8,
+  places_unreadable: 8,
+  places_unwritable: 8,
   settings_unreadable: 8,
   settings_unwritable: 8,
   settings_busy: 8,
   file_error: 8,
+  proposal_not_found: 8,
+  alternative_not_found: 8,
+  revision_not_found: 8,
+  proposals_unreadable: 8,
+  proposals_unwritable: 8,
+  proposals_busy: 8,
   decode_failed: 7,
   missing_reference: 7,
   exact_frame_unavailable: 7,
@@ -226,35 +252,6 @@ function folderInput(path: string, handles: FileHandle[]): Directory {
     },
   }
 }
-const decoder = () => fileURLToPath(new URL('kumo-frame', import.meta.url))
-function runDecoder(args: string[]) {
-  return new Promise<{ code: number | null; stdout: string; missing: boolean }>((done) => {
-    execFile(decoder(), args, { maxBuffer: 1 << 20, timeout: 120000 }, (error, stdout) => {
-      const missing = (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
-      const code = error ? (typeof error.code === 'number' ? error.code : null) : 0
-      done({ code, stdout: String(stdout), missing })
-    })
-  })
-}
-async function decodeFrame(
-  file: string,
-  out: string,
-  target: { value: number; scale: number } | null,
-  type: 'mp4' | 'mov',
-) {
-  if (!target) throw new Refusal('decode_failed', 'This sample has no tick time.', 'invalid')
-  return decodeImage(out, target, [
-    '--input',
-    resolve(file),
-    '--time-value',
-    String(target.value),
-    '--time-scale',
-    String(target.scale),
-    '--type',
-    type,
-  ])
-}
-
 async function decodeContinuous(opened: OpenedContinuous, index: number, out: string) {
   const units = await annexBFrames(opened, index)
   return withTemporaryDirectory('kumo-frame-', async (dir) => {
@@ -275,80 +272,6 @@ async function decodeContinuous(opened: OpenedContinuous, index: number, out: st
   })
 }
 
-async function decodeImage(
-  out: string,
-  target: { value: number; scale: number } | { frame: number },
-  args: string[],
-) {
-  try {
-    await access(decoder())
-  } catch {
-    throw new Refusal(
-      'missing_decoder',
-      'The Mac frame decoder dist/kumo-frame is missing. Run npm run build on macOS with the Swift compiler.',
-      'missing',
-    )
-  }
-  const result = await runDecoder([...args, '--out', resolve(out)])
-  if (result.missing)
-    throw new Refusal('missing_decoder', 'The Mac frame decoder dist/kumo-frame could not start.', 'missing')
-  let reply: {
-    width?: number
-    height?: number
-    rotation?: number
-    transformApplied?: boolean
-    frames?: number
-    actual?: { value: number; scale: number } | { frame: number }
-    error?: { code: string; message: string }
-  }
-  try {
-    reply = JSON.parse(result.stdout)
-  } catch {
-    throw new Refusal('decode_failed', `The frame decoder gave no result (exit ${result.code}).`, 'invalid')
-  }
-  if (result.code !== 0 || reply.error) {
-    const code =
-      reply.error?.code === 'output_exists'
-        ? 'output_exists'
-        : reply.error?.code === 'exact_frame_unavailable' || reply.error?.code === 'missing_reference'
-          ? reply.error.code
-          : 'decode_failed'
-    throw new Refusal(
-      code,
-      reply.error?.message ?? 'The frame decoder failed.',
-      code === 'output_exists' ? 'request' : 'invalid',
-      {
-        decoder: reply.error ?? { exit: result.code },
-      },
-    )
-  }
-  if ('frame' in target && reply.frames !== target.frame + 1)
-    throw new Refusal('missing_reference', 'The decoded pictures do not match the image sequence.', 'invalid')
-  const actual = reply.actual
-  if (
-    !actual ||
-    ('frame' in target
-      ? !('frame' in actual) || actual.frame !== target.frame
-      : !('value' in actual) ||
-        BigInt(actual.value) * BigInt(target.scale) !== BigInt(target.value) * BigInt(actual.scale))
-  ) {
-    await unlink(out).catch(() => undefined)
-    throw new Refusal(
-      'exact_frame_unavailable',
-      'The decoder returned a different frame than the selected sample.',
-      'invalid',
-      { decoder: reply },
-    )
-  }
-  return {
-    format: 'png',
-    width: reply.width,
-    height: reply.height,
-    rotation: reply.rotation,
-    transformApplied: reply.transformApplied,
-    decoderTime: actual,
-  }
-}
 function scalar(input: string | undefined, def: number) {
   if (input === undefined) return def
   requireValue(input.trim() !== '' && Number.isFinite(Number(input)), 'Expected a number.')
@@ -432,7 +355,7 @@ async function run() {
       crop.slice(0, 3).every((v, i) => v < crop[i + 3]),
       'Crop minima must be less than maxima.',
     )
-  const input = await resolveInput(named)
+  const input = await (structured ? resolveInput : resolveScan)(named)
   const folder = structured ? await requireInput(input) : await isFolder(input)
   const handles: FileHandle[] = []
   let file: FileHandle | null = null
@@ -851,6 +774,9 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   picture,
+  plan,
+  places,
+  proposal,
   rooms,
   sheet,
   size,
