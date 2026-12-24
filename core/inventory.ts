@@ -37,11 +37,14 @@ const settings = {
   strandLong: 0.3,
   strandThick: 0.15,
   strandFrames: 150,
-  mostThings: 80,
+  samples: 1.5e6,
   largest: 2.6,
 }
 
-export type Cloud = Pick<RoomCloud, 'positions' | 'normals' | 'colors'> & { voxel: number }
+export type Cloud = Pick<RoomCloud, 'positions' | 'normals' | 'colors'> & {
+  voxel: number
+  noise: number
+}
 export type Placed = { base: XYZ; width: number; height: number; depth: number; yawDegrees: number }
 
 const none = -1
@@ -130,8 +133,20 @@ const cellsNear = (cells: Set<number>, x: number, z: number, size: number, reach
   return false
 }
 
+function noiseOf({ positions: p, normals: n }: Cloud, plan: Plan) {
+  const off: number[] = []
+  const floors = plan.floors.map((f) => f.height)
+  for (let i = 0; i < p.length / 3; i++) {
+    if (n[3 * i + 1] < 90) continue
+    const away = Math.min(...floors.map((f) => Math.abs(p[3 * i + 1] - f)))
+    if (away < 0.08) off.push(away)
+  }
+  return off.length > 200 ? Math.min(0.02, 1.48 * middle(off)) : 0
+}
+
 function markStructure(cloud: Cloud, plan: Plan, owner: Int32Array) {
   const { positions: p, normals: n } = cloud
+  const spare = 2 * cloud.noise
   const floors = plan.floors.map((f) => f.height)
   const lowest = Math.min(...floors)
   const ceiling = plan.heights.ceiling
@@ -145,8 +160,8 @@ function markStructure(cloud: Cloud, plan: Plan, owner: Int32Array) {
     const [x, y, z] = [p[3 * i], p[3 * i + 1], p[3 * i + 2]]
     const level = floors.some(
       (f) =>
-        Math.abs(y - f) < settings.floorAbove ||
-        (Math.abs(y - f) < settings.floorFacing && n[3 * i + 1] > 90),
+        Math.abs(y - f) < settings.floorAbove + spare ||
+        (Math.abs(y - f) < settings.floorFacing + spare && n[3 * i + 1] > 90),
     )
     if (level || y < lowest || (ceiling !== null && y > ceiling - 0.05)) {
       owner[i] = structure
@@ -156,10 +171,10 @@ function markStructure(cloud: Cloud, plan: Plan, owner: Int32Array) {
       const along = (x - a[0]) * u[0] + (z - a[1]) * u[1]
       if (along < -0.1 || along > long + 0.1) continue
       const off = (x - a[0]) * facing[0] + (z - a[1]) * facing[1]
-      if (off > settings.wallMount || off < -settings.wallMount) continue
+      if (Math.abs(off) > settings.wallMount + spare) continue
       const toward = (n[3 * i] * facing[0] + n[3 * i + 2] * facing[1]) / 127
-      if (off < settings.wallMount && toward > 0.6) mounted[k].push(i)
-      if (off < 0.015 || (off < settings.wallNear && toward > 0.7)) {
+      if (toward > 0.6) mounted[k].push(i)
+      if (off < 0.015 + spare || (off < settings.wallNear + spare && toward > 0.7)) {
         owner[i] = structure
         break
       }
@@ -215,7 +230,9 @@ function mountedParts(cloud: Cloud, plan: Plan, mounted: number[][], taken: (i: 
       if (chroma > 0.1 || ratio > 1.45) strong.add(i)
       const off =
         (p[3 * i] - wall.from.at[0]) * wall.facing[0] + (p[3 * i + 2] - wall.from.at[1]) * wall.facing[1]
-      return strong.has(i) || (off > settings.wallRaised && (chroma > 0.04 || ratio > 1.1))
+      return (
+        strong.has(i) || (off > settings.wallRaised + 2.5 * cloud.noise && (chroma > 0.04 || ratio > 1.1))
+      )
     })
     for (const points of joined(cloud, differs, 2 * voxel)) {
       const { width, height, depth } = placedBox(cloud, points, yawOf(cloud, points, 0))
@@ -343,7 +360,7 @@ function withThin(room: RoomCloud, all: Bead[], others: number[]): Cloud {
     positions.set(all[i].at, room.positions.length + 3 * k)
     colors.set(all[i].colour, room.positions.length + 3 * k)
   }
-  return { positions, colors, normals, voxel }
+  return { positions, colors, normals, voxel, noise: 0 }
 }
 
 function cutStrands(cloud: Cloud, all: Bead[], cables: number[], owner: Int32Array) {
@@ -404,6 +421,9 @@ export async function segment(opened: OpenedScan, scan: Scan) {
   const { positions: p, voxel } = cloud
   const count = p.length / 3
   const owner = new Int32Array(count).fill(none)
+  cloud.noise = noiseOf(cloud, plan)
+  const slab = settings.supportSlab + 2 * cloud.noise
+  const flat = settings.flatAbove + 2 * cloud.noise
   const mounted = markStructure(cloud, plan, owner)
   const cable = cutStrands(cloud, strands, cables, owner)
   const supports = findSupports(cloud, plan, owner)
@@ -414,9 +434,7 @@ export async function segment(opened: OpenedScan, scan: Scan) {
   const parts: Part[] = furniture.map((t) => ({ points: [], from: 'furniture', planned: t, wall: null }))
   const insides = furniture.map((t) => inBox(t.corners, settings.beside))
   const furnitureAt = (x: number, y: number, z: number) =>
-    furniture.findIndex(
-      (t, k) => y <= t.top + (t.kind === 'table' ? settings.flatAbove : 0.03) && insides[k](x, z),
-    )
+    furniture.findIndex((t, k) => y <= t.top + (t.kind === 'table' ? flat : 0.03) && insides[k](x, z))
   for (const support of supports) {
     const votes = support.points.map((i) => furnitureAt(...at(i))).filter((k) => k >= 0)
     if (votes.length > 0.6 * support.points.length) support.owner = middle(votes)
@@ -429,9 +447,9 @@ export async function segment(opened: OpenedScan, scan: Scan) {
     const c = cloud.colors.subarray(3 * i, 3 * i + 3)
     const on = supports.findIndex((s) => {
       const above = y - s.height
-      if (Math.abs(above) > settings.supportSlab || !cellsNear(s.cells, x, z, size, 1)) return false
+      if (Math.abs(above) > slab || !cellsNear(s.cells, x, z, size, 1)) return false
       const alike = chromaGap(c, s.colour) < 0.1 && lightRatio(c, s.colour) < 1.7
-      return alike || above < settings.flatAbove
+      return alike || above < flat
     })
     if (on >= 0) {
       surfaces[on].push(i)
@@ -462,10 +480,7 @@ export async function segment(opened: OpenedScan, scan: Scan) {
         const [x, y, z] = at(i)
         return y < s.height && cellsNear(s.cells, x, z, size, 2)
       })
-      return (
-        inside.length > 0.6 * group.length &&
-        inside.some((i) => s.height - p[3 * i + 1] < settings.supportSlab * 2.5)
-      )
+      return inside.length > 0.6 * group.length && inside.some((i) => s.height - p[3 * i + 1] < slab * 2.5)
     })
     if (under >= 0) {
       append(bodies[under].points, group)
@@ -613,15 +628,6 @@ const extentOf = (values: number[], noisy: boolean) => {
   const trim = Math.floor(sorted.length / 200)
   const [low, high] = [sorted[trim], sorted[sorted.length - 1 - trim]]
   return high - low < 0.1 ? [low, high] : [edgeOf(sorted, 1), edgeOf(sorted, -1)]
-}
-
-function noiseOf(cloud: Cloud, supports: Support[]) {
-  const off = supports.flatMap((s) =>
-    s.points.length > 200
-      ? [middle(s.points.map((i) => Math.abs(cloud.positions[3 * i + 1] - s.height)))]
-      : [],
-  )
-  return off.length ? 1.5 * middle(off) : 0
 }
 
 function placedBox(cloud: Cloud, ids: number[], yaw: number, noisy = false): Placed {
@@ -790,26 +796,29 @@ export type Whose = (p: ArrayLike<number>) => number
 
 function labels(cloud: Cloud, owned: Int32Array): Whose {
   const size = cloud.voxel
-  const cells = new Map<number, number>()
+  const cells = new Map<number, number[]>()
   const key = (x: number, y: number, z: number) => ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
   const cell = (v: number) => Math.floor(v / size)
   const p = cloud.positions
   for (let i = 0; i < owned.length; i++) {
     const k = key(cell(p[3 * i]), cell(p[3 * i + 1]), cell(p[3 * i + 2]))
-    if (owned[i] >= 0 || !cells.has(k)) cells.set(k, owned[i])
+    const held = cells.get(k)
+    if (held) held.push(i)
+    else cells.set(k, [i])
   }
   return (q) => {
     const [x, y, z] = [cell(q[0]), cell(q[1]), cell(q[2])]
-    const here = cells.get(key(x, y, z))
-    if (here !== undefined) return here
     let best = none
+    let least = (1.5 * size) ** 2
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
-        for (let dz = -1; dz <= 1; dz++) {
-          const near = cells.get(key(x + dx, y + dy, z + dz))
-          if (near !== undefined && near > best) best = near
-          else if (near !== undefined && best === none) best = near
-        }
+        for (let dz = -1; dz <= 1; dz++)
+          for (const i of cells.get(key(x + dx, y + dy, z + dz)) ?? []) {
+            const away = (p[3 * i] - q[0]) ** 2 + (p[3 * i + 1] - q[1]) ** 2 + (p[3 * i + 2] - q[2]) ** 2
+            if (away >= least) continue
+            least = away
+            best = owned[i]
+          }
     return best
   }
 }
@@ -819,7 +828,7 @@ type Sight = { frame: number; count: number; box: number[]; cut: boolean; way: X
 async function sights(scan: Scan, whose: Whose, things: number) {
   const seenBy = Array.from({ length: things }, (): Sight[] => [])
   const samples = scan.frames.reduce((n, f) => n + f.width * f.height, 0)
-  const step = Math.max(1, Math.ceil(Math.sqrt(samples / 4e6)))
+  const step = Math.max(1, Math.ceil(Math.sqrt(samples / settings.samples)))
   for (const [n, f] of scan.frames.entries()) {
     const seen = await seenIn(scan, f)
     const found = new Map<number, Sight & { sum: number[] }>()
@@ -986,7 +995,7 @@ export async function measured(
     const yaw = (Math.atan2(a[1] - b[1], b[0] - a[0]) * 180) / Math.PI
     return ((((yaw + 45) % 90) + 90) % 90) - 45
   })
-  const noise = noiseOf(cloud, supports)
+  const { noise } = cloud
   const boxes = all.map(({ part }, k) => placedBox(cloud, part.points, yaws[k], noise > 0.002))
   const pixel = (k: number) => {
     const best = [...seen[k]].sort((a, b) => b.count - a.count)[0]

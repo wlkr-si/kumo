@@ -22,6 +22,7 @@ const settings = {
   light: 1.6,
   around: 0.09,
   beyond: 0.035,
+  beside: 0.06,
 }
 
 export const tidy = (v: number, places = 3) => Number(v.toFixed(places)) + 0
@@ -40,9 +41,11 @@ export function sized(metres: number, error: number, open: boolean, slack = 0): 
     low: tidy(low),
     high: high === null ? null : tidy(high),
     say:
-      high === null
-        ? `at least ${least.toFixed(2)} m`
-        : `${metres.toFixed(2)} m, likely ${low.toFixed(2)} to ${high.toFixed(2)} m`,
+      high !== null && low === 0
+        ? `up to ${high.toFixed(2)} m`
+        : high === null
+          ? `at least ${least.toFixed(2)} m`
+          : `${metres.toFixed(2)} m, likely ${low.toFixed(2)} to ${high.toFixed(2)} m`,
   }
 }
 
@@ -319,6 +322,22 @@ export function roomOf(inventory: Inventory): Room {
       for (const i of all().around(q))
         if (owned[i] === k && apart(at(p, i), q) < settings.touches) return true
       return false
+    },
+    nearest: (k, q) => {
+      let best: { to: XYZ | null; away: number } = { to: null, away: settings.beside }
+      for (const i of all().around(q)) {
+        const away = owned[i] === k ? apart(at(p, i), q) : Infinity
+        if (away < best.away) best = { to: at(p, i), away }
+      }
+      return best.to
+    },
+    near: (q) => {
+      let best = { k: -1, away: settings.beside }
+      for (const i of all().around(q)) {
+        const away = owned[i] >= 0 ? apart(at(p, i), q) : Infinity
+        if (away < best.away) best = { k: owned[i], away }
+      }
+      return best.k
     },
     wider: (line, colour) => {
       const along = spaced(line, 0.02)

@@ -23,6 +23,9 @@ const settings = {
   occludes: 0.012,
   meets: 0.02,
   contactViews: 2,
+  joins: 0.018,
+  fine: 0.016,
+  offViews: 3,
   clearOfEnd: 0.08,
   restsOn: 3,
   pickReach: 5,
@@ -92,27 +95,47 @@ const ways = [
   [1, -1],
 ]
 
-function thinAt(seen: Seen, i: number) {
-  const { width, height, z, rgba, pixel } = seen
+type Tints = { unit: Float32Array; long: Float32Array; light: Float32Array }
+
+function tintsOf({ z, rgba }: Seen): Tints {
+  const unit = new Float32Array(3 * z.length),
+    long = new Float32Array(z.length),
+    lights = new Float32Array(z.length)
+  for (let i = 0; i < z.length; i++) {
+    const [r, g, b] = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2]]
+    const size = Math.sqrt(r * r + g * g + b * b) || 1
+    unit[3 * i] = r / size
+    unit[3 * i + 1] = g / size
+    unit[3 * i + 2] = b / size
+    long[i] = size
+    lights[i] = 0.3 * r + 0.59 * g + 0.11 * b + 20
+  }
+  return { unit, long, light: lights }
+}
+
+function thinAt({ width, height, z, pixel }: Seen, { unit, long, light }: Tints, i: number) {
   const x = i % width,
     y = (i - x) / width
   const at = z[i]
-  const c = rgba.subarray(4 * i, 4 * i + 3)
   const differs = (j: number) => {
-    if (!z[j]) return true
-    const other = rgba.subarray(4 * j, 4 * j + 3)
-    return (
-      z[j] > at + settings.sideFarther ||
-      chromaGap(c, other) > settings.sideChroma ||
-      lightRatio(c, other) > settings.sideLight
-    )
+    if (!z[j] || z[j] > at + settings.sideFarther) return true
+    const ratio = light[i] / light[j]
+    if (ratio > settings.sideLight || ratio * settings.sideLight < 1) return true
+    const trust = Math.min(1, Math.max(long[i], long[j]) / settings.dark)
+    const [a, b, c] = [
+      unit[3 * i] - unit[3 * j],
+      unit[3 * i + 1] - unit[3 * j + 1],
+      unit[3 * i + 2] - unit[3 * j + 2],
+    ]
+    return trust * trust * (a * a + b * b + c * c) > settings.sideChroma ** 2
   }
-  for (const [dx, dy] of ways) {
-    const step = at * pixel * Math.hypot(dx, dy)
+  for (let way = 0; way < 4; way++) {
+    const [dx, dy] = ways[way]
+    const step = at * pixel * (way > 1 ? Math.SQRT2 : 1)
     const most = Math.floor(settings.widest / step) + 1
     let wide = 1
     let held = true
-    for (const side of [-1, 1]) {
+    for (let side = -1; held && side <= 1; side += 2) {
       let n = 1
       for (; n <= most; n++) {
         const u = x + side * n * dx,
@@ -128,11 +151,11 @@ function thinAt(seen: Seen, i: number) {
           break
         }
         if (!differs(j)) continue
-        const [s, t] = [u + side * dx, v + side * dy]
+        const s = u + side * dx,
+          t = v + side * dy
         if (s < 0 || t < 0 || s >= width || t >= height || differs(t * width + s)) break
       }
       if (n > most) held = false
-      if (!held) break
       wide += n - 1
     }
     if (held && (wide - 1) * step <= settings.widest) return true
@@ -143,11 +166,12 @@ function thinAt(seen: Seen, i: number) {
 function thinPixels(seen: Seen, like?: Colour) {
   const { width, height, z, level, rgba } = seen
   const kept = new Uint8Array(z.length)
+  const tints = tintsOf(seen)
   let edge: number[] = []
   for (let i = 0; i < z.length; i++) {
     if (!z[i] || !level[i]) continue
     if (like && !sameStrand(like, rgba.subarray(4 * i, 4 * i + 3))) continue
-    if (thinAt(seen, i)) kept[i] = edge.push(i) && 1
+    if (thinAt(seen, tints, i)) kept[i] = edge.push(i) && 1
   }
   const all = [...edge]
   for (let round = 0; round < settings.grown; round++) {
@@ -188,11 +212,18 @@ export class Near {
     if (held) held.push(id)
     else this.cells.set(key, [id])
   }
-  *around(p: ArrayLike<number>) {
+  around(p: ArrayLike<number>) {
     const [x, y, z] = [this.cell(p[0]), this.cell(p[1]), this.cell(p[2])]
+    const found: number[] = []
     for (let dx = -1; dx <= 1; dx++)
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dz = -1; dz <= 1; dz++) yield* this.cells.get(this.key(x + dx, y + dy, z + dz)) ?? []
+      for (let dy = -1; dy <= 1; dy++) {
+        const row = this.key(x + dx, y + dy, z - 1)
+        for (let k = 0; k < 3; k++) {
+          const held = this.cells.get(row + k)
+          if (held) for (const id of held) found.push(id)
+        }
+      }
+    return found
   }
   here(p: ArrayLike<number>) {
     return this.cells.get(this.key(this.cell(p[0]), this.cell(p[1]), this.cell(p[2]))) ?? []
@@ -240,7 +271,8 @@ export function strung(all: Bead[]) {
     for (const j of grid.around(a.at)) {
       if (j <= i) continue
       const b = all[j]
-      const long = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2])
+      const [dx, dy, dz] = [a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]]
+      const long = Math.sqrt(dx * dx + dy * dy + dz * dz)
       if (long > settings.link || !sameStrand(a.colour, b.colour)) continue
       edges[i].push({ to: j, long })
       edges[j].push({ to: i, long })
@@ -389,6 +421,8 @@ export type Room = {
   name: (k: number) => string | null
   wider: (line: XYZ[], colour: Colour) => number
   touches: (k: number, q: XYZ) => boolean
+  near: (q: XYZ) => number
+  nearest: (k: number, q: XYZ) => XYZ | null
 }
 export type Shot = { frame: number; time: number; at: [number, number] }
 export type End = {
@@ -481,7 +515,8 @@ function voteIn(
       if (!seen.z[i] || !seen.level[i]) continue
       const at = unproject(f, u, v, seen.z[i])
       if (isCable(i) && gap(at, from) < 0.02 + step * z * seen.pixel) continue
-      const owner = room.whose(at)
+      const own = room.whose(at)
+      const owner = own === -1 ? room.near(at) : own
       const off = gap(at, from)
       if (seen.z[i] < z - settings.occludes - 0.003 * z) return { kind: 'hidden', owner, off, shot, border }
       if (owner >= 0 && off <= settings.meets + step * z * seen.pixel)
@@ -503,6 +538,53 @@ const most = (values: number[]) => {
   const counts = new Map<number, number>()
   for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1)
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1
+}
+
+async function shownThrough(
+  scan: Scan,
+  points: XYZ[],
+  colour: Colour,
+  also: (q: XYZ) => boolean = () => false,
+) {
+  const tally = points.map(() => ({ on: 0, off: 0 }))
+  for (const f of scan.frames) {
+    const placed = points.map((q) => depthPixel(f, q))
+    if (!placed.some((q) => q && q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height)) continue
+    const seen = await seenIn(scan, f)
+    for (const [k, q] of placed.entries()) {
+      if (!q || q.z * seen.pixel > settings.fine) continue
+      const [a, b] = [placed[Math.max(0, k - 4)], placed[Math.min(points.length - 1, k + 4)]]
+      if (!a || !b) continue
+      const long = Math.hypot(b.x - a.x, b.y - a.y)
+      if (long < 1) continue
+      const [nx, ny] = [-(b.y - a.y) / long, (b.x - a.x) / long]
+      let on = false,
+        blocked = false,
+        looked = 0
+      for (let step = -2; step <= 2; step++) {
+        const [x, y] = [Math.round(q.x + nx * step), Math.round(q.y + ny * step)]
+        if (x < 0 || y < 0 || x >= f.width || y >= f.height) continue
+        const i = y * f.width + x
+        if (!seen.z[i] || !seen.level[i]) continue
+        looked++
+        if (seen.z[i] < q.z - 0.02) blocked = true
+        else if (sameStrand(colour, seen.rgba.subarray(4 * i, 4 * i + 3)) && seen.z[i] < q.z + 0.03) on = true
+        else if (step === 0 && also(unproject(f, x, y, seen.z[i]))) on = true
+      }
+      if (on) tally[k].on++
+      else if (!blocked && looked === 5) tally[k].off++
+    }
+  }
+  return tally.map(({ on, off }) => off >= settings.offViews && off > on)
+}
+
+async function breaksIn(scan: Scan, line: XYZ[], colour: Colour) {
+  const points = spaced(line, 0.005)
+  const bad = await shownThrough(scan, points, colour)
+  const found: XYZ[] = []
+  const edge = Math.ceil(0.02 / 0.005)
+  for (let k = edge; k < bad.length - edge; k++) if (bad[k] && !bad[k - 1]) found.push(points[k])
+  return found
 }
 
 export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour): Promise<End> {
@@ -536,7 +618,22 @@ export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour)
     .filter((v) => v.owner === thing)
     .sort((a, b) => Number(a.border) - Number(b.border) || a.off - b.off)
   const base = { at: end, views, thing: null, hiddenBy: null }
-  if (touching.length >= settings.contactViews && touching.length > hidden.length)
+  const joined =
+    touching.length >= settings.contactViews && touching.length > Math.max(hidden.length, 1.5 * open.length)
+  const to = joined ? room.nearest(thing, end) : null
+  const tail = spaced([back, end], 0.005)
+  const past = to && gap(to, end) > 0.01 ? spaced([end, to], 0.005).slice(1) : []
+  const through = past.length
+    ? await shownThrough(scan, [...tail, ...past], colour, (q) => room.whose(q) === thing)
+    : []
+  if (joined && (!to || gap(to, end) > settings.joins || through.slice(tail.length, -1).some(Boolean)))
+    return {
+      ...base,
+      state: 'lost',
+      photograph: touching[0].shot,
+      why: `It stops about ${Math.round((to ? gap(to, end) : 0.06) * 100)} cm short of ${room.name(thing)}. A plug of another colour or a loose end would look like this.`,
+    }
+  if (joined)
     return {
       ...base,
       state: 'contact seen',
@@ -659,6 +756,7 @@ export type Trace = {
   frames: number
   ends: [End, End]
   branches: Strand['branches']
+  breaks: XYZ[]
   others: { line: XYZ[]; metres: number; gapMetres: number; from: XYZ; to: XYZ }[]
 }
 
@@ -735,7 +833,16 @@ export async function follow(
     .sort((a, b) => a.gapMetres - b.gapMetres)
     .slice(0, 4)
   const frames = new Set(path.members.map((i) => all[i].last)).size
-  return { colour, line: path.line, metres: path.metres, frames, ends, branches: path.branches, others }
+  return {
+    colour,
+    line: path.line,
+    metres: path.metres,
+    frames,
+    ends,
+    branches: path.branches,
+    breaks: await breaksIn(scan, path.line, colour),
+    others,
+  }
 }
 
 export async function followFrom(scan: Scan, room: Room, thing: number, points: XYZ[]) {
@@ -768,16 +875,19 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
   return found.sort((a, b) => b.metres - a.metres)
 }
 
-export function verdict({ ends, branches }: Trace) {
+export function verdict({ ends, branches, breaks }: Trace) {
   const [a, b] = ends
   const reached = ends.filter((e) => e.state === 'contact seen')
-  if (reached.length === 2 && a.thing !== b.thing && !branches.length)
+  if (reached.length === 2 && a.thing !== b.thing && !branches.length && !breaks.length)
     return {
       status: 'verified' as const,
       between: [a.thing, b.thing],
       why: 'One unbroken path was seen from end to end, and both contacts were seen.',
     }
   const reasons = [
+    ...(breaks.length
+      ? ['What is behind it shows through at a place along it, so it may be broken or two cables there.']
+      : []),
     ...(branches.length
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']
       : []),
