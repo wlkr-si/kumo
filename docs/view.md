@@ -114,6 +114,7 @@ This is about the picture. Walls facing away and anything above the cut are not 
 
 | Code | What to do |
 | --- | --- |
+| `damaged_mesh` | None of the mesh can be read |
 | `missing_geometry`, `missing_depth`, `missing_mesh` | The scan has nothing to draw, or not for that look. The message names the look that will work |
 | `unsupported_format` | A video has no shape. Use `./kumo frame` for its pictures |
 | `missing_path` | The scan has no phone position that suits `inside`. The message says why. Use the overview or an eye |

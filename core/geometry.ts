@@ -33,7 +33,6 @@ export type Surface = {
   indices: Uint32Array
   categories: Uint8Array
   bounds: Box
-  damaged?: number
 }
 export type Settings = {
   confidence?: number
@@ -170,9 +169,18 @@ export const damagedNote = (n: number) =>
   `${n} mesh section${n === 1 ? '' : 's'} could not be read and ${n === 1 ? 'is' : 'are'} left out.`
 const isDamage = (e: unknown) => /^(Non-finite vertex|Mesh index outside)/.test((e as Error).message)
 
+const damaged = new WeakMap<Scan['meshes'], number>()
+
+export async function damagedSections(scan: Scan) {
+  if (!damaged.has(scan.meshes)) await roomSurface(scan)
+  return damaged.get(scan.meshes) ?? 0
+}
+
 export async function roomSurface(scan: Scan): Promise<Surface> {
   try {
-    return await surface(scan)
+    const whole = await surface(scan)
+    damaged.set(scan.meshes, 0)
+    return whole
   } catch (e) {
     if (!isDamage(e)) throw e
   }
@@ -184,7 +192,8 @@ export async function roomSurface(scan: Scan): Promise<Surface> {
     } catch (e) {
       if (!isDamage(e)) throw e
     }
-  return { ...(await surface({ ...scan, meshes: sound })), damaged: scan.meshes.length - sound.length }
+  damaged.set(scan.meshes, scan.meshes.length - sound.length)
+  return surface({ ...scan, meshes: sound })
 }
 
 export async function surface(scan: Scan, filter?: string, crop?: Box): Promise<Surface> {

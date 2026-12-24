@@ -1,5 +1,5 @@
 import { asSource, RecordingError, type Scan } from '../core/capture.ts'
-import { cloud, roomSurface, surface } from '../core/geometry.ts'
+import { cloud, damagedNote, damagedSections, roomSurface, surface } from '../core/geometry.ts'
 import { readObjects } from '../core/object.ts'
 import type { OpenedScan } from '../core/recording.ts'
 import { meshView, roomCloud, roomView } from '../core/view.ts'
@@ -19,12 +19,14 @@ async function run(job: Job, progress: (n: number, total: number) => void) {
   const room = scan.frames.length ? await roomCloud(scan, { progress }) : null
   const mesh = scan.meshes.length ? await roomSurface(scan) : null
   const view = room?.radii.length ? roomView(room, mesh) : mesh?.categories.length ? meshView(mesh) : null
-  return { room, mesh, view }
+  const damaged = await damagedSections(scan)
+  return { room, mesh, view, notes: damaged ? [damagedNote(damaged)] : [] }
 }
 export type Done = Partial<{
   room: Awaited<ReturnType<typeof roomCloud>> | null
   mesh: Awaited<ReturnType<typeof surface>> | null
   view: ReturnType<typeof roomView> | null
+  notes: string[]
   cloud: Awaited<ReturnType<typeof cloud>>
   objects: Awaited<ReturnType<typeof readObjects>>
 }>

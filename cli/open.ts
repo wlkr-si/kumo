@@ -8,7 +8,7 @@ import { parseArgs, promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { reopenSize, sameSizeReference, type SizeAnswer } from '../core/answer.ts'
 import { metadata, photo } from '../core/capture.ts'
-import { roomSurface } from '../core/geometry.ts'
+import { damagedNote, damagedSections, roomSurface } from '../core/geometry.ts'
 import { conflictMessage, recordingMark } from '../core/places.ts'
 import { describeRecording, type OpenedScan, Refusal } from '../core/recording.ts'
 import { assemble, sighting } from '../core/rooms.ts'
@@ -70,6 +70,7 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
   const meta = metadata(scan)
   const { bytes, count, bounds, radius } = packPoints(cloud)
   const pictures = [...new Set(answers.flatMap(answerFrames))].map((frame) => roomPicture(scan, frame))
+  const damaged = await damagedSections(scan)
   const page: RoomPage = {
     kind: 'kumo-room',
     version: 1,
@@ -82,6 +83,7 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
     points: { count, bounds, radius },
     answers,
     pictures,
+    ...(damaged ? { notes: [damagedNote(damaged)] } : {}),
   }
   const parts = [
     `<script type="application/json" id="room">${inert(page)}</script>`,
@@ -184,6 +186,7 @@ export async function open(argv: string[]) {
       name: page.name,
       source: page.source,
       status: page.status,
+      ...(page.notes ? { notes: page.notes } : {}),
       places,
       ...(placesError ? { placesError } : {}),
       points: page.points.count,

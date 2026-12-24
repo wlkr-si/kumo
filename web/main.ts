@@ -919,6 +919,7 @@ async function build(o: OpenedScan, blob: Blob) {
     cloud = done.room?.radii.length ? done.room : undefined
     points = cloud && { ...cloud, count: cloud.radii.length }
     allMesh = done.mesh?.categories.length ? done.mesh : undefined
+    for (const note of done.notes ?? []) warn(note)
     mesh = allMesh
     mode = points || !mesh ? 'points' : 'mesh'
     constructing = false
@@ -1197,6 +1198,7 @@ async function openPage(mine: Load<Result>) {
     points = { ...cloudPoints, count: cloudPoints.radii.length }
     mode = 'points'
     view(false)
+    for (const note of incoming.notes ?? []) warn(note)
     for (const answer of incoming.answers) answers.add(answer)
     const held = pagePlaces()
     openedMark = held.mark

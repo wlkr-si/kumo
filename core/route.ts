@@ -294,7 +294,7 @@ export async function checkRoute(
   const arc = new Float64Array(nodes.length)
   for (let i = 1; i < nodes.length; i++) arc[i] = arc[i - 1] + size(minus(nodes[i], nodes[i - 1]))
 
-  const { ready } = geometry
+  const { ready, damaged } = geometry
   const { spans, depth } = await inspect(scan, geometry, nodes, arc, pieces, options, spent)
 
   const seenIn = (sight: Sight | undefined) => {
@@ -448,11 +448,11 @@ export async function checkRoute(
   }
   const purchase = buying(length, options)
   const attention = [
-    ...(ready?.mesh.damaged
+    ...(damaged
       ? [
           {
             code: 'damaged_sections_left_out',
-            message: `${damagedNote(ready.mesh.damaged)} Something there may be missed.`,
+            message: `${damagedNote(damaged)} Something there may be missed.`,
           },
         ]
       : []),
@@ -477,7 +477,7 @@ export async function checkRoute(
       ? [
           {
             code: 'clearance_near_surface',
-            message: `You asked for ${clearance} m of free space all round. A run within about 0.1 m of a surface can then read unknown. If it is meant to run along that surface, check it again without clearance.`,
+            message: `You asked for ${clearance} m of free space all round. That can turn a run within about 0.1 m of a surface unknown. If it is meant to run along that surface, check it again without clearance to see how much stays unknown.`,
           },
         ]
       : []),
@@ -579,6 +579,7 @@ export function compareRoutes(from: Route, to: Route) {
 export function briefRoute(route: Route) {
   const { length, purchase, summary, segments } = route
   const { metres, blockedPlaces, result } = summary
+  const damaged = summary.attention.find((a) => a.code === 'damaged_sections_left_out')
   const error =
     length.plusMinusMetres === null
       ? 'How far that is out in the real room is unknown'
@@ -606,7 +607,14 @@ export function briefRoute(route: Route) {
           ]
         : []),
       ...(metres.unknown ? [`${metres.unknown} m of it is unknown, so it needs a look on site.`] : []),
-      ...(result === 'no_obstruction_found' ? ['Nothing in the scan is in the way.'] : []),
+      ...(result === 'no_obstruction_found'
+        ? [
+            damaged
+              ? 'Nothing in the part of the scan that could be read is in the way.'
+              : 'Nothing in the scan is in the way.',
+          ]
+        : []),
+      ...(damaged ? [damaged.message] : []),
       summary.checked,
     ],
     lengthMetres: length.totalMetres,

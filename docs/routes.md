@@ -60,6 +60,8 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 
 `summary.result` is `blocked`, `partly_unknown` or `no_obstruction_found`. `summary.metres` adds up each state. `summary.attention` lists everything a person should hear about: blocked and unknown parts, ends that are assumed, weakly seen or joined to nothing, a length whose real error is unknown, and a purchase no shop length covers.
 
+When part of the mesh cannot be read, it is left out and `damaged_sections_left_out` says how much, because something there may be missed. `clearance_near_surface` says that the clearance you asked for can be why a run near a surface is unknown.
+
 **`no_obstruction_found` does not mean the run can be installed.** Only scanned surfaces and recorded depth were checked. Glass, mirrors, shiny things and anything thinner than the gap between depth readings, about 0.01 m at 2 m, can be missing from a scan. Proposed equipment is not checked against the path, and neither are bend radius, building rules or what is inside a wall.
 
 `--compare` returns `from`, `to` and a `comparison` with the length, purchase, blocked and unknown amounts side by side and the change in each. The two routes share the work one is allowed, so a very long pair may be refused where each alone is not. Move the path with `./kumo proposal move`, then compare the two revisions.
@@ -69,7 +71,7 @@ Space inside a wall, behind furniture or outside the scan is `unknown`, never `c
 | Code | Meaning |
 | --- | --- |
 | `path_not_found` | The alternative has no such path. The answer lists the ones it has. |
-| `missing_geometry` | The scan has no mesh and no usable depth. |
+| `missing_geometry` | The scan has no readable mesh and no usable depth. |
 | `invalid_number` | A radius, clearance, slack or length sold is out of range or not a number. |
 | `empty_path` | Every vertex is the same place. |
 | `path_too_long` | More than 100 m. Split it. |

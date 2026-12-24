@@ -9,7 +9,7 @@ import {
   resized,
 } from './camera.ts'
 import { classes, type Scan, type XYZ } from './capture.ts'
-import { type Box, damagedNote, roomSurface, type Surface } from './geometry.ts'
+import { type Box, damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
 import { meshView, roomCloud, type RoomCloud, type RoomView, roomView } from './view.ts'
@@ -676,6 +676,13 @@ export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
     return { points, mesh, geometry: { look: chosen, cloud: points } as Geometry }
   if (chosen === 'surface' && surfaces)
     return { points, mesh, geometry: { look: chosen, ...surfaces } as Geometry }
+  const damaged = model && !surfaces ? await damagedSections(scan) : 0
+  if (damaged)
+    throw new Refusal(
+      'damaged_mesh',
+      `${damagedNote(damaged)} ${look === 'surface' && scan.frames.length ? 'Use the colour look, which draws its depth points.' : 'It has no usable depth either, so there is no room to draw. Scan the room again.'}`,
+      'unavailable',
+    )
   return unusable(whole && !points && !mesh ? undefined : look, scan)
 }
 
@@ -898,6 +905,7 @@ export async function openView(
     view = planned.reference
     geometry = planned.geometry
   }
+  const damaged = await damagedSections(scan)
   return {
     view,
     geometry,
@@ -933,7 +941,7 @@ export async function openView(
         notes.push(
           'No recorded camera could confirm which side of the mesh faces the room, so it is drawn as stored.',
         )
-      if (geometry.look === 'surface' && geometry.mesh.damaged) notes.push(damagedNote(geometry.mesh.damaged))
+      if (damaged) notes.push(damagedNote(damaged))
       if (geometry.look === 'colour' && geometry.cloud.stats.minConfidence === 0)
         notes.push('This scan has only low confidence depth, so shapes may be wrong.')
       return {
