@@ -44,6 +44,7 @@ import {
   worded,
 } from '../core/things.ts'
 import { traceFrom } from '../core/photographed.ts'
+import { checked } from '../core/proof.ts'
 import { followFrom, type Trace, verdict } from '../core/trace.ts'
 import { drawMarks, drawPicture, readPhotograph } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
@@ -276,6 +277,7 @@ function followedOf(inventory: Named, { ends, frames }: Trace, followed: NonNull
     crossings: followed.crossings.map((c) => ({
       kind: c.kind,
       frame: c.frame,
+      pixel: c.pixel,
       ...(c.at ? { at: spot(c.at) } : {}),
     })),
   }
@@ -349,17 +351,18 @@ export function traceCable(
     const { opened, scan } = room
     const inventory = await inventoryOf(room)
     const view = roomOf(inventory)
+    const read = async (f: Frame) => readPhotograph(await photo(scan, f))
     let traces: Trace[]
     let more: { tangles: number; skipped: number } | null = null
     let start: number | null = null
-    if (from.pixel)
-      traces = [await traceFrom(scan, view, async (f) => readPhotograph(await photo(scan, f)), from.pixel)]
+    if (from.pixel) traces = [await traceFrom(scan, view, read, from.pixel)]
     else {
       start = indexOf(inventory, from.thing as string)
       const p = inventory.cloud.positions
       const points = inventory.things[start].points.map((i): XYZ => [p[3 * i], p[3 * i + 1], p[3 * i + 2]])
       ;({ traces, ...more } = await followFrom(scan, view, start, points))
     }
+    for (const [i, trace] of traces.entries()) traces[i] = await checked(scan, read, trace)
     const ids = new Set(
       traces
         .flatMap((t) => t.ends.flatMap((e) => [e.thing, e.hiddenBy]))

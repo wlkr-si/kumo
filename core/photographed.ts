@@ -7,6 +7,7 @@ import {
   type Photographs,
   pickStrand,
   type RGB,
+  type Run,
   runAlong,
   type Spot,
   type Stop,
@@ -29,7 +30,7 @@ import {
   type Trace,
   verdict,
 } from './trace.ts'
-import { toStored, uprightSize, uprightTurn } from './upright.ts'
+import { toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
 
 const settings = {
   sharper: 1.5,
@@ -45,12 +46,17 @@ const settings = {
   shortest: 0.06,
   thin: 0.0014,
   thick: 0.012,
-  straightLong: 400,
-  straight: 0.0015,
+  second: 35,
+  straightLong: 180,
+  straight: 0.0008,
   back: 0.12,
   near: 0.045,
   apart: 0.12,
   meets: 0.03,
+  bare: [3, 0.0025],
+  sideways: 0.8,
+  close: 1.6,
+  joins: 3,
   hides: 0.035,
   surface: 0.02,
   least: 5,
@@ -70,7 +76,8 @@ type Node = {
   lifted?: boolean
 }
 type Mark = { x: number; y: number; angle: number; width: number }
-type Tip = { stop: Stop; frame: number; mark: Mark; at: XYZ | null }
+type Join = { shown: number; short: number; clear: boolean }
+type Tip = { stop: Stop; frame: number; mark: Mark; at: XYZ | null; ahead: number | null }
 export type Track = { frame: number; points: [number, number][] }
 export type Followed = {
   tracks: Track[]
@@ -78,7 +85,7 @@ export type Followed = {
   errorMetres: number
   unplaced: number
   pixels: number
-  crossings: { at: XYZ | null; kind: Crossing['kind']; frame: number }[]
+  crossings: { at: XYZ | null; kind: Crossing['kind']; frame: number; pixel: [number, number] }[]
   agreed: boolean
 }
 
@@ -274,8 +281,10 @@ export async function pickIn(scan: Scan, read: Photographs, pick: { frame: numbe
   if (!(pick.x >= 0 && pick.y >= 0 && pick.x < width && pick.y < height)) return null
   const [x, y] = toStored(f, turn, [pick.x, pick.y])
   const image = await read(f)
-  return { image, found: pickStrand(image, x, y) }
+  return { image, x, y, found: pickStrand(image, x, y) }
 }
+
+type Start = { image: Photograph; found: NonNullable<ReturnType<typeof pickStrand>> }
 
 export async function followPhotographs(
   scan: Scan,
@@ -284,12 +293,31 @@ export async function followPhotographs(
   pick: { frame: number; x: number; y: number },
 ): Promise<Trace> {
   const start = await pickIn(scan, read, pick)
-  const refuse = (code: string, message: string) => new Refusal(code, message, 'request', { pick })
   if (!start?.found)
-    throw refuse(
+    throw new Refusal(
       'not_a_cable',
       `No strand with two clear edges was found within about 9 pixels of ${pick.x},${pick.y} in photograph ${pick.frame}. Zoom in with look_closer or ./kumo picture --grid, and pick the middle of the cable where it stands out from what is behind it.`,
+      'request',
+      { pick },
     )
+  const { image, found } = start
+  return followStrand(scan, room, read, pick, { image, found }).catch((e) => {
+    const other = e instanceof Refusal ? pickStrand(image, start.x, start.y, 9, found.angle) : null
+    if (!other || other.found.shade || other.found.contrast < settings.second) throw e
+    return followStrand(scan, room, read, pick, { image, found: other }).catch(() => {
+      throw e
+    })
+  })
+}
+
+async function followStrand(
+  scan: Scan,
+  room: Room,
+  read: Photographs,
+  pick: { frame: number; x: number; y: number },
+  start: Start,
+): Promise<Trace> {
+  const refuse = (code: string, message: string) => new Refusal(code, message, 'request', { pick })
   const images = new Map<number, Photograph>([[pick.frame, start.image]])
   const seenBy = new Map<number, Seen>()
   const see = async (n: number) => {
@@ -333,7 +361,7 @@ export async function followPhotographs(
     )
   const bend = bendOf(marks)
   if (
-    (pixels > settings.straightLong && bend < settings.straight * pixels) ||
+    (pixels > settings.straightLong && bend < 0.8 + settings.straight * pixels) ||
     (shade > 0.7 && bend < 2.5 + 0.004 * pixels)
   )
     throw refuse(
@@ -341,18 +369,28 @@ export async function followPhotographs(
       'What was picked is as straight as a ruler. It looks like an edge, a groove or a shadow, so it was not followed as a cable. Pick the middle of the cable, or a place where it bends.',
     )
   const own = { colour: found.colour as RGB, width: look.width, metres }
+  const crossed = (some: Node[], c: Crossing, frame: number): Followed['crossings'][number] => ({
+    at: nearestNode(some, c),
+    kind: c.kind,
+    frame,
+    pixel: toUpright(scan.frames[frame], uprightTurn(scan, frame), [c.x, c.y]).map(Math.round) as [
+      number,
+      number,
+    ],
+  })
   const crossings: Followed['crossings'] = runs.flatMap((r) =>
-    r.crossings.map((c) => ({ at: nearestNode(nodes, c), kind: c.kind, frame: pick.frame })),
+    r.crossings.map((c) => crossed(nodes, c, pick.frame)),
   )
-  const tipOf = (side: 0 | 1, stop: Stop, frame: number, mark: Mark): Tip => ({
+  const tipOf = (side: 0 | 1, { stop, ahead }: Run, frame: number, mark: Mark): Tip => ({
     stop,
+    ahead,
     frame,
     mark,
     at: (side ? [...nodes].reverse() : nodes).find(({ p }) => p)?.p ?? null,
   })
   const tips: [Tip, Tip] = [
-    tipOf(0, runs[0].stop, pick.frame, { ...marks[0], angle: marks[0].angle + Math.PI }),
-    tipOf(1, runs[1].stop, pick.frame, marks[marks.length - 1]),
+    tipOf(0, runs[0], pick.frame, { ...marks[0], angle: marks[0].angle + Math.PI }),
+    tipOf(1, runs[1], pick.frame, marks[marks.length - 1]),
   ]
   const tail = (side: 0 | 1, far = settings.back) => {
     const from = side ? [...nodes].reverse() : nodes
@@ -416,6 +454,62 @@ export async function followPhotographs(
     await lift(scan, nodes, images, see, own)
   }
   await check(settings.checked)
+  const joinOf = async (side: 0 | 1): Promise<Join> => {
+    const { frame: first, at, ahead, stop } = tips[side]
+    const join: Join = { shown: 1, short: 0, clear: false }
+    const back = tail(side)
+    if (!at || back.length < settings.least || (stop !== 'ended' && stop !== 'faded')) return join
+    const points = back.map(({ p }) => p).reverse()
+    const start = back[Math.min(back.length - 1, 4)].p as XYZ
+    const long = gap(at, start) || 1
+    const way = at.map((v, k) => (v - start[k]) / long)
+    const across = (f: Frame) => {
+      const view = eyeOf(f).map((v, k) => v - at[k])
+      const far = Math.hypot(...view)
+      const along = view.reduce((sum, v, k) => sum + (v / far) * way[k], 0)
+      return Math.sqrt(1 - Math.min(1, along * along))
+    }
+    const judge = (f: Frame, px: number | null, z: number) => {
+      if (px === null) return
+      const metres = (px * z) / f.intrinsics[0]
+      if (px >= settings.bare[0] && metres >= settings.bare[1]) join.short = Math.max(join.short, metres)
+      else if (across(f) > settings.sideways && z < settings.close) join.clear = true
+    }
+    const f = scan.frames[first]
+    judge(f, ahead, inPhotograph(f, at)?.z ?? 1)
+    const views = scan.frames.flatMap((g, n) => {
+      const q = inPhotograph(g, at)
+      const inside = q && q.x > 60 && q.y > 60 && q.x < g.imageWidth - 60 && q.y < g.imageHeight - 60
+      if (!inside || images.has(n) || !g.jpegBytes || q.z > settings.close || across(g) < settings.sideways)
+        return []
+      return [{ n, score: (across(g) * Math.min(1.2, sharpness(scan, n)) ** 2) / q.z }]
+    })
+    views.sort((a, b) => b.score - a.score)
+    let added = 0
+    for (const { n } of views.slice(0, 12)) {
+      if (added >= settings.joins) break
+      if (!inSight(scan.frames[n], await see(n), at)) continue
+      await open(n)
+      added++
+    }
+    for (const [n, image] of images) {
+      if (n === first) continue
+      const g = scan.frames[n]
+      const q = inPhotograph(g, at)
+      if (!q || q.z > 2) continue
+      const match = matchIn(image, g, await see(n), points, own)
+      const from = match?.marks.find((m, i) => m && i >= points.length - 6)
+      if (!match || !from) continue
+      const near = points[Math.max(0, points.length - 6)] ?? at
+      const run = runAlong(image, from, lookAt(image, from, own, g, near))
+      const last = run.spots[run.spots.length - 1]
+      if (!last || (run.stop !== 'ended' && run.stop !== 'faded')) continue
+      if (Math.hypot(last.x - q.x, last.y - q.y) > 10 + (0.02 * g.intrinsics[0]) / q.z) continue
+      join.shown++
+      judge(g, run.ahead, q.z)
+    }
+    return join
+  }
   const budget = () => images.size < settings.photographs
   for (const side of [0, 1] as const) {
     for (let n = 0; n < settings.continued && budget(); n++) {
@@ -455,12 +549,15 @@ export async function followPhotographs(
           if (beyond.length < 4) continue
         }
         const added = nodesOf(f, frame, seen, beyond)
+        const older = nodes.flatMap(({ p }) => (p && gap(p, end) > 0.04 ? [p] : []))
+        const again = added.filter(({ p }) => p && older.some((q) => gap(p, q) < 0.02)).length
+        if (again > 0.3 * added.length) continue
         const joined = added.find(({ p }) => p)
         if (!joined?.p || gap(joined.p, end) > settings.near + 0.02) continue
         nodes = side ? [...nodes, ...added] : [...[...added].reverse(), ...nodes]
         tracks.push({ frame, points: [from, ...run.spots].map((m) => [m.x, m.y]) })
-        crossings.push(...run.crossings.map((c) => ({ at: nearestNode(added, c), kind: c.kind, frame })))
-        tips[side] = tipOf(side, run.stop, frame, run.spots[run.spots.length - 1])
+        crossings.push(...run.crossings.map((c) => crossed(added, c, frame)))
+        tips[side] = tipOf(side, run, frame, run.spots[run.spots.length - 1])
         grew = true
         break
       }
@@ -483,9 +580,10 @@ export async function followPhotographs(
   const course = smoothed(points)
   const line = straightened(course, 0.006)
   const error = Number((0.015 + 0.01 * middle(points.map((p) => gap(p, eyeOf(first))))).toFixed(3))
+  const joins = [await joinOf(0), await joinOf(1)]
   const ends = (await Promise.all(
     ([0, 1] as const).map((side) =>
-      endAt(scan, room, see, tips[side], side ? course : [...course].reverse(), nodes),
+      endAt(scan, room, see, tips[side], side ? course : [...course].reverse(), joins[side]),
     ),
   )) as [End, End]
   const stretches = stretchesOf(nodes)
@@ -512,12 +610,10 @@ export async function followPhotographs(
 }
 
 function bendOf(marks: Mark[]) {
-  const [a, b] = [marks[0], marks[marks.length - 1]]
+  const [a, b] = [marks[Math.floor(0.04 * marks.length)], marks[Math.floor(0.96 * (marks.length - 1))]]
   const long = Math.hypot(b.x - a.x, b.y - a.y) || 1
-  let most = 0
-  for (const m of marks)
-    most = Math.max(most, Math.abs((m.x - a.x) * (b.y - a.y) - (m.y - a.y) * (b.x - a.x)) / long)
-  return most
+  const off = marks.map((m) => Math.abs((m.x - a.x) * (b.y - a.y) - (m.y - a.y) * (b.x - a.x)) / long)
+  return off.sort((m, n) => m - n)[Math.floor(0.9 * (off.length - 1))]
 }
 
 function lookAt(image: Photograph, mark: Mark, own: Look & { metres: number }, f: Frame, p: XYZ): Look {
@@ -751,7 +847,7 @@ async function endAt(
   see: (n: number) => Promise<Seen>,
   tip: Tip,
   course: XYZ[],
-  nodes: Node[],
+  { shown, short, clear }: Join,
 ): Promise<End> {
   const { stop, frame, mark } = tip
   const f = scan.frames[frame]
@@ -807,13 +903,16 @@ async function endAt(
   }
   if (touching === undefined) return lost(stopWords(stop))
   const thing = touching
-  const frames = new Set(nodes.filter(({ p }) => p && gap(p, end) < 0.03).flatMap((n) => [...n.seen]))
-  views.contact = frames.size
+  if (short)
+    return lost(
+      `It stops about ${Math.max(3, Math.round(1000 * short))} mm short of ${room.name(thing)}: a photograph shows what is behind them between the two. It may be a loose end.`,
+    )
+  views.contact = shown
   views.open = 0
   const whose = room.name(thing)
   const join = lies(thing)
     ? 'lies on it'
-    : room.meets(thing, end, way) && frames.size > 1
+    : room.meets(thing, end, way) && shown > 1 && clear
       ? 'ends at its side'
       : 'unclear'
   return {
@@ -823,9 +922,11 @@ async function endAt(
     thing: whose,
     why:
       join === 'ends at its side'
-        ? `${frames.size} photographs show it end at the side of ${whose}, with nothing in front of the join.`
+        ? `${shown} photographs show it end at the side of ${whose}, with nothing in front of the join.`
         : join === 'lies on it'
           ? `It lies on ${whose} and stops there. That is touching, not being plugged in.`
-          : `It touches ${whose}, but Kumo cannot see that it ends at its side, so it may only lie against it.`,
+          : clear
+            ? `It touches ${whose}, but Kumo cannot see that it ends at its side, so it may only lie against it.`
+            : `It seems to end at ${whose}, but no photograph shows the join from the side, so it may stop just short of it.`,
   }
 }

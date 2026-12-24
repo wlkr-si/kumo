@@ -232,14 +232,18 @@ export function lostRejections(
   edits: Edit[],
 ): Applied['detached'] {
   const made = new Map<string, string | null>()
+  const stands = ({ id, made: as }: Anchor) => {
+    const now = made.get(id)
+    return now !== null && (as === undefined || as === (now ?? (/\d[ab]+$/.test(id) ? null : '1')))
+  }
   for (const e of live(edits)) {
-    if (e.kind === 'merge') {
+    if (e.kind === 'merge' && e.things.every(stands)) {
       const [first, ...rest] = e.things
       const count = e.things.reduce((sum, t) => sum + Number.parseInt(made.get(t.id) ?? t.made ?? '1', 10), 0)
       made.set(first.id, String(count))
       for (const { id } of rest) made.set(id, null)
     }
-    if (e.kind === 'split') {
+    if (e.kind === 'split' && stands(e.thing)) {
       const count = Number.parseInt(made.get(e.thing.id) ?? e.thing.made ?? '1', 10)
       const ending = /[ab]*$/.exec(e.thing.id)?.[0] ?? ''
       made.set(e.thing.id, null)

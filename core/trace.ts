@@ -1,5 +1,6 @@
 import { type Frame, observations, type Scan, unproject, type XYZ } from './capture.ts'
 import type { Followed } from './photographed.ts'
+import type { Doubt } from './proof.ts'
 import { Refusal } from './select.ts'
 import { depthToStored, toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
 
@@ -1081,6 +1082,7 @@ export type Trace = {
   bridges: XYZ[]
   others: { line: XYZ[]; metres: number; gapMetres: number; from: XYZ; to: XYZ }[]
   followed?: Followed
+  doubts?: Doubt[]
 }
 
 const cableLike = (s: Strand) =>
@@ -1272,11 +1274,20 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
   return { traces: found.sort((a, b) => b.metres - a.metres), tangles, skipped }
 }
 
-export function verdict({ ends, branches, breaks, bridges, followed }: Trace) {
+const doubtWords = ({ look, photograph }: Doubt) => {
+  const what = {
+    flat: 'lies flat where the rest of the cable stands up',
+    width: 'is wider or thinner than the rest of the cable',
+  }[look]
+  const where = photograph ? ` Look at photograph ${photograph.frame} near ${photograph.at.join(',')}.` : ''
+  return `A stretch of it ${what}, so a gap may be hidden there.${where}`
+}
+
+export function verdict({ ends, branches, breaks, bridges, followed, doubts = [] }: Trace) {
   const [a, b] = ends
   const reached = ends.filter((e) => e.state === 'contact seen' && e.join === 'ends at its side')
   const met = followed?.crossings ?? []
-  const whole = !branches.length && !breaks.length && !bridges.length && !met.length
+  const whole = !branches.length && !breaks.length && !bridges.length && !met.length && !doubts.length
   const agreed = !followed || followed.agreed
   if (reached.length === 2 && a.thing !== b.thing && whole && agreed)
     return {
@@ -1287,6 +1298,7 @@ export function verdict({ ends, branches, breaks, bridges, followed }: Trace) {
         : 'One unbroken path was seen from end to end, and both contacts were seen.',
     }
   const reasons = [
+    ...doubts.slice(0, 2).map(doubtWords),
     ...(breaks.length
       ? ['What is behind it shows through at a place along it, so it may be broken or two cables there.']
       : []),
@@ -1297,6 +1309,11 @@ export function verdict({ ends, branches, breaks, bridges, followed }: Trace) {
       : []),
     ...(branches.length || met.some((c) => c.kind === 'look-alike' || c.kind === 'beside')
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']
+      : []),
+    ...(met.some((c) => c.kind === 'gap')
+      ? [
+          `There may be a gap in it. Look at photograph ${met.find((c) => c.kind === 'gap')?.frame} near ${met.find((c) => c.kind === 'gap')?.pixel.join(',')}.`,
+        ]
       : []),
     ...(met.some((c) => c.kind === 'covered' || c.kind === 'faded')
       ? ['Something crosses over it or it fades for a short way, and Kumo carried on in the same direction.']

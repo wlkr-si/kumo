@@ -25,16 +25,19 @@ Give a scan's path or its [room name or ID](rooms.md). Answers are JSON. [An AI 
 - `support` is what it stands or hangs on, with the gap. `worked out` means the floor under it was hidden and Kumo used the plan's floor, because its sides or legs reach down to it. `unknown` means nothing was seen under it.
 - `photographs` holds up to three views from clearly different directions, each with an inclusive box in upright pixels. `confidence` is lower with few views, one direction or few readings, and `why` says which.
 - A distance is the shortest between surfaces that were seen. `at most` means the side facing the other was hidden. `space` says whether the camera saw the gap empty.
-- `mayBeOneWith` names listed things it touches and lies over. Look at both before you count them. Two things that touch are listed apart when their colour and shape say so. When Kumo cannot tell, `why` says it may be more than one thing and `confidence` is never high. Two touching things of one colour and one height can still be listed as one.
+- A side that stops where a touching neighbour begins was not seen to end. The size says `at least`, `hiddenSides` names the side, `mayBeOneWith` names the neighbour and `confidence` is never high. A seat that seems to stand on a table gets the same doubt.
+- `mayBeOneWith` names listed things it touches closely. Look at both before you count them. Two things that touch are listed apart when their colour and shape say so. When Kumo cannot tell, `why` says it may be more than one thing and `confidence` is never high. Two touching things of one colour and one height can still be listed as one.
 - Small, flat, shiny or hidden things can be missing. `leftOut` counts what is not listed and `leftOutAs` says why: seen too poorly, or a piece of wall, ceiling or other part of the building.
 
 ## Follow a cable
 
 ```
-./kumo inventory trace ROOM --thing THING | --pixel frame,x,y [--pictures NEW_FOLDER]
+./kumo inventory trace ROOM --thing THING | --pixel frame,x,y [--picture NEW.png] [--pictures NEW_FOLDER]
 ```
 
-Start from a thing, or from a pixel in the middle of a cable. Kumo follows its colour and depth through every photograph and returns the path in metres.
+Start from a thing, or from a pixel in the middle of a cable. Kumo follows its colour and depth through every photograph and returns the path in metres. `--picture` saves the photograph with the cable marked.
+
+Most real cables are too thin for the depth sensor. From a pixel, Kumo then follows the cable in [the full photographs](#follow-a-thin-cable) instead.
 
 | End | Meaning |
 | --- | --- |
@@ -46,10 +49,32 @@ Start from a thing, or from a pixel in the middle of a cable. Kumo follows its c
 
 In the pictures a cable that was seen is blue with a white edge. A filled dot is an end at a thing's side, a ring is where it goes out of sight and a cross is where it was lost or only lies on something. Pink is kept for proposals and orange for what was worked out. A photograph shows only the part of the cable visible in it.
 
+### Follow a thin cable
+
+```sh
+./kumo picture ROOM look.png --frame 12 --grid
+./kumo inventory trace ROOM --pixel 12,830,687 --picture marked.png
+```
+
+When the depth way finds too little, Kumo follows the two edges of the cable in the photograph you picked. It places the cable in the room from the depth beside it and carries on in up to 13 more photographs that show the same stretch. The answer has `followed`:
+
+| Field | Meaning |
+| --- | --- |
+| `say` | How far it was followed, and what happened at each end |
+| `stretches` | Each part of the path, and in how many photographs it was seen there |
+| `withinMetres` | How far off the path may be where the cable lies on a surface. It is wider than for the depth way. |
+| `notPlaced` | The share that was followed in a photograph but not placed in the room, because the depth jumps beside it or other photographs show it hangs in front of what is behind it. At 1 the length is not known. |
+| `crossings` | Where a strand that looks the same meets it or runs beside it, or something covers it for a short way |
+
+- The marked photograph has a thin blue line on each side of the cable, so you can check it by eye. A crossing or a jump to another cable is easiest to see there.
+- It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, and at the edge of the last useful photograph.
+- `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing. Expect `unproven` most of the time. How far it was followed and where it stopped is the useful part.
+- A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
+
 What it cannot tell:
 
 - A gap or a loose end closer than about 2 cm can look like a join. So can a longer gap bridged by something of the cable's own colour, width and height.
-- A cable much thinner than one depth reading, about 1 cm wide at 2 m, or the colour of what is behind it is not found. Finding nothing does not prove that nothing is connected.
+- A cable about the colour of what is behind it, or less than about 3 pixels wide in the photograph, is not found. Neither is one much thinner than a depth reading, about 1 cm wide at 2 m, when you start from a thing instead of a pixel. Finding nothing does not prove that nothing is connected.
 - Where many strands that look alike run together Kumo refuses with `cables_too_tangled`. Start again from a pixel on one cable where it runs alone. `notFollowed` says when an answer leaves out tangles or shorter cables.
 - A connection shows that a cable reaches both things, not that it carries power or data.
 

@@ -9,16 +9,17 @@ export type Stop = 'border' | 'ended' | 'faded' | 'look-alike' | 'too long'
 export type Crossing = {
   x: number
   y: number
-  kind: 'look-alike' | 'beside' | 'covered' | 'faded'
+  kind: 'look-alike' | 'beside' | 'covered' | 'faded' | 'gap'
   pixels: number
 }
-export type Run = { spots: Spot[]; stop: Stop; crossings: Crossing[] }
+export type Run = { spots: Spot[]; stop: Stop; crossings: Crossing[]; ahead: number | null }
 
 const settings = {
   thinnest: 2.2,
   widest: 34,
   contrast: 18,
   leaps: 30,
+  leastSure: 24,
   weak: 9,
   steepest: 7,
   mostUnlike: 1,
@@ -30,6 +31,7 @@ const settings = {
   jumpTurn: 25,
   like: 0.75,
   open: 0.35,
+  bare: 0.45,
   gap: 3,
 }
 const radians = Math.PI / 180
@@ -349,28 +351,55 @@ function leap(image: Photograph, x: number, y: number, angle: number, look: Look
   return landed
 }
 
-function parted(image: Photograph, a: { x: number; y: number }, b: Spot, colour: RGB, sides: [RGB, RGB]) {
+function partBetween(image: Photograph, a: { x: number; y: number }, b: Spot, look: Look, sides: [RGB, RGB]) {
   const long = Math.hypot(b.x - a.x, b.y - a.y)
-  let run = 0
+  const most = look.clear ?? settings.like
+  let [open, other, widestOpen, widestOther] = [0, 0, 0, 0]
   for (let k = 0; k <= long; k++) {
-    const { rgb } = section(
+    const middle = toneAt(
       image,
       a.x + ((b.x - a.x) * k) / long,
       a.y + ((b.y - a.y) * k) / long,
       b.angle,
-      Math.max(1, Math.round(0.2 * b.width)),
-      1,
+      b.width,
     )
-    const middle = [0, 1, 2].map((j) => {
-      let sum = 0
-      for (let i = j; i < rgb.length; i += 3) sum += rgb[i]
-      return (3 * sum) / rgb.length
-    })
-    const open = sides.some((side) => apart(middle, side) < settings.open * apart(colour, side))
-    run = open ? run + 1 : 0
-    if (run >= settings.gap) return true
+    const like = sides.some((side) => apart(middle, side) < settings.open * apart(look.colour, side))
+    open = like ? open + 1 : 0
+    other = like || unlike(middle, look.colour, 4) > most ? other + 1 : 0
+    widestOpen = Math.max(widestOpen, open)
+    widestOther = Math.max(widestOther, other)
   }
-  return false
+  return widestOpen >= settings.gap ? 'open' : widestOther >= settings.gap - 1 ? 'doubtful' : 'whole'
+}
+
+function toneAt(image: Photograph, x: number, y: number, angle: number, width: number): RGB {
+  const { rgb } = section(image, x, y, angle, Math.max(1, Math.round(0.2 * width)), 1)
+  return [0, 1, 2].map((j) => {
+    let sum = 0
+    for (let i = j; i < rgb.length; i += 3) sum += rgb[i]
+    return (3 * sum) / rgb.length
+  }) as RGB
+}
+
+export function openAhead(
+  image: Photograph,
+  mark: Pick<Spot, 'x' | 'y' | 'angle' | 'width'>,
+  look: Look,
+  far: number,
+) {
+  const [dx, dy] = [Math.cos(mark.angle), Math.sin(mark.angle)]
+  const beside = strandsNear(image, mark.x - 3 * dx, mark.y - 3 * dy, mark.angle, 4, look)[0]
+  if (!beside) return null
+  let [open, changed] = [0, 0]
+  for (let k = 1; k <= far; k++) {
+    const middle = toneAt(image, mark.x + k * dx, mark.y + k * dy, mark.angle, mark.width)
+    if (beside.sides.some((side) => apart(middle, side) < settings.bare * apart(beside.colour, side))) {
+      open++
+      changed = 0
+    } else if (++changed >= settings.gap && (open >= settings.gap || k > 2 * settings.gap))
+      return open >= settings.gap ? open : 0
+  }
+  return null
 }
 
 function emptyBetween(image: Photograph, x: number, y: number, tx: number, ty: number, look: Look) {
@@ -439,9 +468,11 @@ export function runAlong(
   const done = (stop: Stop): Run => {
     if (meeting && meeting.seen > 2 && !meeting.clean) {
       spots.length = meeting.from
-      return { spots, stop: 'look-alike', crossings }
+      return { spots, stop: 'look-alike', crossings, ahead: null }
     }
-    return { spots, stop, crossings }
+    const end = spots[spots.length - 1]
+    const ahead = end ? openAhead(image, end, { colour, width, clear }, Math.max(40, 6 * width)) : null
+    return { spots, stop, crossings, ahead }
   }
   while (pixels < most) {
     const now: Look = { colour, width, clear }
@@ -451,9 +482,15 @@ export function runAlong(
     if (!inside(x, y)) return done('border')
     let next = stepFrom(image, x, y, angle, now, pace)
     if (next && meeting && between(next.angle, meeting.heading) > 24 * radians) next = null
+    const part =
+      next && spots.length ? partBetween(image, { x, y }, spotOf(next), now, next.found.sides) : 'whole'
+    if (next && part === 'open') return done(next.found.contrast < settings.leastSure ? 'faded' : 'ended')
+    if (next && part === 'doubtful') {
+      const last = crossings[crossings.length - 1]
+      if (last?.kind !== 'gap' || Math.hypot(last.x - x, last.y - y) > 12)
+        crossings.push({ x, y, kind: 'gap', pixels: pace })
+    }
     if (next && unlike(next.found.colour, look.colour, 1.1) < 1.15) {
-      if (spots.length && parted(image, { x, y }, spotOf(next), next.found.colour, next.found.sides))
-        return done(next.found.contrast < 24 ? 'faded' : 'ended')
       pixels += pace
       spots.push(spotOf(next))
       ;({ x, y } = next)
