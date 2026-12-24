@@ -339,7 +339,7 @@ function distinct(inputs: Input[]) {
   for (const input of inputs) {
     const letters = [...input.name]
     if (letters.length > longestName)
-      input.name = `${letters.slice(0, 14).join('').trim()}…${letters.slice(-9).join('').trim()}`
+      input.name = `${letters.slice(0, 14).join('').trim()}...${letters.slice(-9).join('').trim()}`
   }
   const used = new Map<string, number>()
   for (const { name } of inputs) used.set(name, (used.get(name) ?? 0) + 1)

@@ -48,7 +48,7 @@ const page = {
 const differ = '#2b5fa8'
 type Text = Extract<Mark, { kind: 'text' }>
 type Box = { x0: number; x1: number; z0: number; z1: number }
-type Panel = { storey: Storey; group: number; box: Box; caption: [string, string]; x: number; y: number; wide: number }
+type Panel = { storey: Storey; group: number; box: Box; caption: [string[], string]; x: number; y: number; wide: number }
 export type HomePicture = { group: number; storey: number; camera: PlanCamera }
 
 function boxOf({ grid, walls, things }: Storey): Box {
@@ -81,12 +81,20 @@ function wrapped(text: string, size: number, width: number) {
   return lines
 }
 
-const captionIn = ([names, note]: [string, string], width: number) =>
-  `${clipped(names, 19, Math.max(60, width - textWidth(note, 19, true)))}${note}`
+function captionIn([names, note]: [string[], string], width: number) {
+  const room = Math.max(60, width - textWidth(note, 19, true))
+  const fits = names.find((text) => textWidth(text, 19, true) <= room)
+  return `${fits ?? clippedInside(names.at(-1) ?? '', 19, room)}${note}`
+}
 
-function captionOf(home: Home, group: number, storey: Storey, storeys: number): [string, string] {
+function captionOf(home: Home, group: number, storey: Storey, storeys: number): [string[], string] {
   const names = storey.parts.map((p) => p.name)
-  const shown = names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1')
+  const shown = [4, 3, 2, 1].map((count) =>
+    names.length > count
+      ? `${names.slice(0, count).join(', ')} and ${names.length - count} more`
+      : names.join(', ').replace(/, ([^,]*)$/, ' and $1'),
+  )
+  if (names.length > 1) shown.push(`${names.length} recordings`)
   const level = storeys > 1 ? `, storey ${home.groups[group].storeys.indexOf(storey) + 1}` : ''
   const apart = home.joins.find((j) => j.apart && storey.parts.some((p) => p.recordingId === j.recordingId))
   const why: Record<string, string> = {
@@ -97,7 +105,7 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number): 
     weak_overlap: 'too little is shared',
     conflicting_alignment: 'two joins disagree',
   }
-  if (apart?.apart) return [shown, `${level}  ·  not joined, ${why[apart.apart.code] ?? 'so drawn apart'}`]
+  if (apart?.apart && names.length < 2) return [shown, `${level}  ·  not joined, ${why[apart.apart.code] ?? 'so drawn apart'}`]
   const doubts = storey.parts.map(worstDoubt)
   if (names.length > 1 && storey.walls.some((w) => w.missing.length || w.shifted.length))
     return [shown, `${level}  ·  joined, but the walls disagree`]
@@ -131,7 +139,7 @@ function arrange(home: Home, footer: number) {
       const { box } = panel
       const wide = Math.max(
         (box.x1 - box.x0) * scale + 2 * page.around,
-        Math.min(page.mostCaption, textWidth(panel.caption.join(''), 19, true) + 60),
+        Math.min(page.mostCaption, textWidth(`${panel.caption[0][0]}${panel.caption[1]}`, 19, true) + 60),
       )
       const high = (box.z1 - box.z0) * scale + 2 * page.around + page.caption
       if (n && (x + wide > page.width || (n === 1 && joined))) {
@@ -541,6 +549,12 @@ function within({ x, y, width, height, angle }: Slab, [px, py]: Point) {
   const [dx, dy] = [px - x, py - y]
   const [c, s] = [Math.cos(turn), Math.sin(turn)]
   return Math.abs(dx * c + dy * s) < width / 2 && Math.abs(dy * c - dx * s) < height / 2
+}
+
+function clippedInside(text: string, size: number, width: number) {
+  if (textWidth(text, size, true) <= width) return text
+  const end = text.slice(-6)
+  return `${clipped(text.slice(0, -6), size, width - textWidth(end, size, true))}${end}`
 }
 
 function clipped(text: string, size: number, width: number) {
