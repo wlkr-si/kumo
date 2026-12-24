@@ -124,7 +124,10 @@ function arrange(home: Home, footer: number) {
     let fits = true
     for (const [n, panel] of drawn.entries()) {
       const { box } = panel
-      const wide = Math.max((box.x1 - box.x0) * scale + 2 * page.around, 260)
+      const wide = Math.max(
+        (box.x1 - box.x0) * scale + 2 * page.around,
+        Math.min(page.width - page.left, textWidth(panel.caption, 19, true) + 60),
+      )
       const high = (box.z1 - box.z0) * scale + 2 * page.around + page.caption
       if (n && (x + wide > page.width || n === 1)) {
         x = page.left / 2
