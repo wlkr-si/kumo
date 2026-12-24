@@ -39,6 +39,7 @@ import { quality } from '../core/quality.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
 import { picture } from './picture.ts'
+import { places } from './places.ts'
 import { proposal } from './proposal.ts'
 import { resolveInput, rooms } from './rooms.ts'
 import { route } from './route.ts'
@@ -53,6 +54,10 @@ const usage = [
   '  ./kumo rooms rename ROOM NEW_NAME        ROOM is a name, part of a name or an ID',
   '  ./kumo rooms folder add|remove PATH      Watched folders, ~/Downloads to start. See docs/rooms.md.',
   '          Wherever a command reads a scan, give its path or its room name or ID.',
+  '  ./kumo places [create NAME | show PLACE [RECORDING] | link|unlink PLACE RECORDING',
+  '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
+  '          Recordings of one place, with versioned time and space mappings. map-space takes',
+  '          --pivot X,Y,Z and combine takes --point X,Y,Z for a bound at that point. See docs/places.md.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -127,6 +132,8 @@ const usage = [
   '          unsupported_recording, 6 missing_manifest, invalid_manifest, missing_package_file.',
   '          Rooms add exit 8 room_not_found and room_file_missing, and exit 2 ambiguous_room,',
   '          name_taken and invalid_name.',
+  '          Places add exit 8 place_not_found, recording_not_linked, mapping_not_found and version_not_found,',
+  '          exit 1 no_recording_frame and unknown_alignment, exit 2 recording_conflict and exit 4 places_newer.',
 ].join('\n')
 
 const flags = [
@@ -159,6 +166,12 @@ const exitCodes: Record<string, number> = {
   room_not_found: 8,
   room_file_missing: 8,
   folder_not_found: 8,
+  place_not_found: 8,
+  recording_not_linked: 8,
+  mapping_not_found: 8,
+  version_not_found: 8,
+  places_unreadable: 8,
+  places_unwritable: 8,
   settings_unreadable: 8,
   settings_unwritable: 8,
   settings_busy: 8,
@@ -865,6 +878,7 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   picture,
+  places,
   proposal,
   rooms,
   route,

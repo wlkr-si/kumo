@@ -16,7 +16,10 @@
     <header>
       <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
       <div class="divider"></div>
-      <h1 id="name">Kumo</h1>
+      <div class="title">
+        <h1 id="name">Kumo</h1>
+        <p id="place" hidden></p>
+      </div>
       <span id="source" hidden></span>
       <div class="spacer"></div>
       <button type="button" id="guide" aria-label="Guide and shortcuts">Guide</button>
@@ -149,6 +152,7 @@
                 <dd class="scan-only" id="span">—</dd>
               </dl>
               <dl id="operations"></dl>
+              <dl id="placement" hidden></dl>
             </section>
           </details>
           <section class="actions">
@@ -194,8 +198,8 @@
         <dd><kbd>Esc</kbd></dd>
       </dl>
       <p>
-        Drop a <code>.kumo</code> scan, a saved size answer or an H.264 clip on the page to open it. Files
-        stay on this computer. Check important sizes with a tape.
+        Drop a <code>.kumo</code> scan, a saved size answer, a place record or an H.264 clip on the page to open
+        it. Files stay on this computer. Check important sizes with a tape.
       </p>
       <button type="button" id="sample">Open the sample office</button>
     </dialog>

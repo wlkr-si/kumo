@@ -3,6 +3,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderPicture } from '../cli/picture.ts'
+import { listPlaces } from '../cli/places.ts'
 import {
   compareProposals,
   createProposal,
@@ -260,6 +261,16 @@ function createServer() {
           note,
         })
       }),
+  )
+  server.registerTool(
+    'list_places',
+    {
+      description:
+        'List places and the recordings linked to each, with stable IDs and whether each one is aligned in the place and has a known wall clock. Never combine recordings that are not aligned.',
+      annotations,
+      inputSchema: z.strictObject({}),
+    },
+    () => attempt(async () => reply(await listPlaces())),
   )
   server.registerTool(
     'look_over',
