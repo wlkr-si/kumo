@@ -56,7 +56,7 @@ In the pictures a cable that was seen is blue with a white edge. A filled dot is
 ./kumo inventory trace ROOM --pixel 12,830,687 --picture marked.png
 ```
 
-When the depth way finds too little, Kumo follows the two edges of the cable in the photograph you picked. It places the cable in the room from the depth beside it and carries on in up to 13 more photographs that show the same stretch. The answer has `followed`:
+Unless the depth way proves the connection, Kumo also follows the two edges of the cable in the photograph you picked. It returns whichever way went further. It places the cable in the room from the depth beside it and carries on in up to about 20 photographs that show the same stretch. The answer has `followed`:
 
 | Field | Meaning |
 | --- | --- |
@@ -64,16 +64,16 @@ When the depth way finds too little, Kumo follows the two edges of the cable in 
 | `stretches` | Each part of the path, and in how many photographs it was seen there |
 | `withinMetres` | How far off the path may be where the cable lies on a surface. It is wider than for the depth way. |
 | `notPlaced` | The share that was followed in a photograph but not placed in the room, because the depth jumps beside it or other photographs show it hangs in front of what is behind it. At 1 the length is not known. |
-| `crossings` | Where a strand that looks the same meets it or runs beside it, or something covers it for a short way |
+| `crossings` | Where a strand that looks the same meets it or runs beside it, something covers it for a short way, or there may be a gap |
 
-- The marked photograph has a thin blue line on each side of the cable, so you can check it by eye. A crossing or a jump to another cable is easiest to see there.
+- The marked photograph has a thin blue line on each side of the cable, so you can check it by eye. A jump to another cable is easiest to see there. It can happen where a cable ends beside one that looks the same.
 - It goes straight on where two cables cross at a clear angle. It stops, and says so, where they meet at a small angle or run against each other, where the cable gets too faint or blurred, and at the edge of the last useful photograph.
 - `verified` also needs photographs from different places that agree on all of it, no crossing, and both ends seen at the side of a different thing. Expect `unproven` most of the time. How far it was followed and where it stopped is the useful part.
 - A line as straight as a ruler is refused as an edge or a groove. If your cable is pulled tight, pick a place where it bends.
 
 What it cannot tell:
 
-- A gap or a loose end closer than about 2 cm can look like a join. From a pixel, in sharp photographs that show the join from the side, about 5 mm is enough to tell.
+- A gap or a loose end closer than about 2 cm can look like a join. From a pixel Kumo looks closer and wants a photograph of the join from the side, but a gap of a few millimetres can still look whole.
 - A flat strip or seam of the cable's colour and width can hide a long gap. Before Kumo says `verified` it looks along the whole path, in depth and in the photographs, for a stretch that lies flat or changes width. It then says `unproven` and names the photograph to look at. A strip that is as wide as the cable and too thin a cable for the depth sensor cannot be told apart.
 - A cable about the colour of what is behind it, or less than about 3 pixels wide in the photograph, is not found. Neither is one much thinner than a depth reading, about 1 cm wide at 2 m, when you start from a thing instead of a pixel. Finding nothing does not prove that nothing is connected.
 - Where many strands that look alike run together Kumo refuses with `cables_too_tangled`. Start again from a pixel on one cable where it runs alone. `notFollowed` says when an answer leaves out tangles or shorter cables.
