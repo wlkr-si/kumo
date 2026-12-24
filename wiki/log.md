@@ -74,3 +74,8 @@
 - 2026-12-23 · Merged picking one object (#11) as #82 (wlkr-si/kumo@67a6cd4) and closed it. Built by Sonnet 5.6, reviewed by Opus 5.6. A proposal can now say which scanned object it moves and what place that frees, which #68 needs.
 - 2026-12-23 · Decided a face in the plane of a wall the plan found belongs to the wall, unless its own label says otherwise. When Kumo cannot tell, it leaves the face with the room and says so.
 - 2026-12-23 · Merged reading long scans in full and keeping opened scans in the server. A scan of 3,000 frames now takes 10.5 s to draw where it took 3.6 s, because a picture may not call a scanned place unscanned. A second question about a room takes 0.3 to 2.2 s where it took 2 to 8 s.
+- 2026-12-24 · The Claude login expired overnight and stopped five workers mid-task. Nothing was lost. The same threads were resumed.
+- 2026-12-24 · Merged cable routes (#62) as #84 (wlkr-si/kumo@1331e28) and the router plan (#64) as #85 (wlkr-si/kumo@3830c29). Closed both and milestone 06. Milestone 07 is next.
+- 2026-12-24 · Finding: asking for even 1 cm of clearance made a cable along a seen wall read almost all unknown. Agents are told to leave clearance out for a cable that runs along a surface.
+- 2026-12-24 · Finding: two identically built rooms with different furniture were joined as one (#65), because one moved piece of any size was forgiven. On a real scan the opposite happened: 2 to 4 cm of ceiling drift was read as a hole.
+- 2026-12-24 · Finding: a real cable is under a pixel wide in the small picture stored with each depth frame, so tracing (#67) needs the full photograph.

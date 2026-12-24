@@ -108,3 +108,19 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** the first proof used a room whose desk had no hidden faces, so nobody saw that moving a desk left its underside behind. The fix then took wall that had no label.
 - **Fix:** the orchestrator measured both faults on the private scans before deciding how much to change. The effect there was at most 3 percent of an object, so the last fix stayed narrow.
 - **Keep:** choose a proof scene with the hard part in it, not the clean one.
+
+## #62 cable routes (closed 2026-12-24, #84)
+
+- **Human step-in:** none. An expired login cost about eight hours overnight.
+- **Slow:** three review rounds. Each fix for a false clear changed the rule for resting on a surface, and the next review found what the new rule excused.
+- **Wrong:** the builder waited over an hour on sweeps with its code already committed.
+- **Fix:** start the reviewer on the commit while long sweeps still run. Give a rule its edge cases before tuning: past the edge, leaving, too deep.
+- **Keep:** count misses and false alarms on the same paths before and after every change.
+
+## #64 router plan (closed 2026-12-24, #85)
+
+- **Human step-in:** none.
+- **Faster:** rehearsing on the unmerged branch showed what agents got wrong hours before the merge.
+- **Wrong:** agents compared two cable runs to one place, not two places. A damaged scan stopped three tools, and my first fix left them silent about it.
+- **Fix:** one line of server instructions, and a reviewer who tried a scan with every section damaged. The demonstration gained a request with a bad idea in it, because nothing in the plain one had to change the plan.
+- **Keep:** judge the reply against the calls that were made, not by how it reads.
