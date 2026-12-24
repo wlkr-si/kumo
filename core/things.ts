@@ -24,6 +24,7 @@ const settings = {
   around: 0.09,
   beyond: 0.035,
   beside: 0.06,
+  portReach: 0.035,
   disc: 0.05,
   face: 4,
 }
@@ -100,7 +101,13 @@ function within({ base, width, depth, yawDegrees }: Placed, [x, z]: Flat, margin
 }
 
 export type Support =
-  | { on: string; how: 'stands on' | 'hangs on'; known: 'seen' | 'worked out'; gapMetres: number; evidence: string }
+  | {
+      on: string
+      how: 'stands on' | 'hangs on'
+      known: 'seen' | 'worked out'
+      gapMetres: number
+      evidence: string
+    }
   | { on: null; how: 'unknown'; evidence: string }
 
 function touchesWall({ box }: Thing, { from, to, facing }: Inventory['plan']['walls'][number]) {
@@ -132,7 +139,8 @@ export function supportOf(inventory: Inventory, k: number): Support {
   const samples = [middle, ...corners.map((c): Flat => [(c[0] + middle[0]) / 2, (c[1] + middle[1]) / 2])]
   const under = levels
     .filter(({ thing, height }) => {
-      if (thing === k || things[thing].wall || Math.abs(bottom - height) > settings.rests + spare / 2) return false
+      if (thing === k || things[thing].wall || Math.abs(bottom - height) > settings.rests + spare / 2)
+        return false
       return samples.filter((s) => within(things[thing].box, s)).length >= 3
     })
     .map(({ thing, height }) => ({ id: things[thing].id, gap: Math.abs(bottom - height) }))
@@ -383,6 +391,18 @@ export function roomOf(inventory: Inventory): Room {
       return chromaGap(tint, colour) < 0.13 && lightRatio(tint, colour) < 3 && hasBody(k)
     },
     name: (k) => (k >= 0 ? things[k].id : k === -1 ? null : 'the floor or a wall'),
+    meets: (k, q, way) => {
+      let found = 0,
+        against = 0
+      for (const i of all().around(q)) {
+        if (owned[i] !== k || apart(at(p, i), q) > settings.portReach) continue
+        const long = Math.hypot(n[3 * i], n[3 * i + 1], n[3 * i + 2])
+        if (!long) continue
+        found++
+        if ((n[3 * i] * way[0] + n[3 * i + 1] * way[1] + n[3 * i + 2] * way[2]) / long < -0.5) against++
+      }
+      return against >= 3 && against > 0.4 * found
+    },
     furniture: (k) => k >= 0 && ['table', 'seat'].includes(things[k].kind),
     touches: (k, q) => {
       for (const i of all().around(q))
@@ -670,13 +690,23 @@ export async function matched(
       return [{ k, off, like, here: off <= allowed && like.size !== 'different', barred: barred(a, b) }]
     }),
   )
-  const claimed = new Map<number, number>()
-  for (const [n, all] of pairs.entries()) {
+  const sole = pairs.map((all, n) => {
     const here = all.filter((p) => p.here && !p.barred)
-    if (!is[n].faint && here.length === 1 && here[0].like.colour === 'alike') claimed.set(here[0].k, n)
-  }
+    return !is[n].faint && here.length === 1 && here[0].like.colour === 'alike' ? here[0].k : -1
+  })
+  const claimed = new Map<number, number>()
+  for (const [n, k] of sole.entries())
+    if (k >= 0 && sole.filter((other) => other === k).length === 1) claimed.set(k, n)
+  const openTo = pairs.map((all, n) =>
+    is[n].faint || all.some((p) => p.here && !p.barred)
+      ? []
+      : all.filter(
+          (p) => p.like.size !== 'different' && p.like.colour === 'alike' && !claimed.has(p.k) && !p.barred,
+        ),
+  )
+  const rivals = (k: number, n: number) =>
+    openTo.flatMap((open, other) => (other !== n && open.some((p) => p.k === k) ? [is[other].id] : []))
   const matches: Match[] = []
-  const movedFrom = new Set<number>()
   for (const [n, b] of is.entries()) {
     if (b.faint) continue
     const list = (all: (typeof pairs)[number]) =>
@@ -692,7 +722,7 @@ export async function matched(
             : null,
       }))
     const here = pairs[n].filter((p) => p.here && !p.barred)
-    if (here.length === 1 && here[0].like.colour === 'alike') {
+    if (sole[n] >= 0 && claimed.get(sole[n]) === n) {
       const [{ k, off, like }] = here
       matches.push({
         later: b.id,
@@ -709,15 +739,17 @@ export async function matched(
         status: 'uncertain',
         earlier: null,
         evidence:
-          here.length > 1
-            ? 'More than one earlier thing fits this place.'
-            : 'It stands at that place and fits the size, but its colour differs. It may have been replaced, or the light changed.',
+          sole[n] >= 0
+            ? `${sole.flatMap((k, m) => (k === sole[n] ? [is[m].id] : [])).join(' and ')} all fit the place of the earlier ${was[sole[n]].id}, and only one of them can be it.`
+            : here.length > 1
+              ? 'More than one earlier thing fits this place.'
+              : 'It stands at that place and fits the size, but its colour differs. It may have been replaced, or the light changed.',
         alternatives: list(here),
       })
       continue
     }
     const alike = pairs[n].filter((p) => p.like.size !== 'different' && p.like.colour === 'alike')
-    const open = alike.filter((p) => !claimed.has(p.k) && !p.barred)
+    const open = openTo[n]
     const refused = alike.filter((p) => claimed.has(p.k) || p.barred)
     const checks = await Promise.all(
       open.map(async (p) => ({
@@ -731,9 +763,19 @@ export async function matched(
       })),
     )
     const free = checks.filter((p) => p.place === 'seen empty' && p.like.size === 'same')
+    const others = open.length === 1 ? rivals(open[0].k, n) : []
+    if (others.length) {
+      matches.push({
+        later: b.id,
+        status: 'uncertain',
+        earlier: null,
+        evidence: `It is ambiguous: ${[b.id, ...others].join(' and ')} fit the one earlier ${was[open[0].k].id} equally well, and at most one of them can be it.`,
+        alternatives: list([...open, ...refused]),
+      })
+      continue
+    }
     if (free.length === 1 && open.length === 1) {
       const [{ k, off }] = free
-      movedFrom.add(k)
       matches.push({
         later: b.id,
         status: 'moved',

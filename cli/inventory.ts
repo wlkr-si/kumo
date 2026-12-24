@@ -6,6 +6,8 @@ import { lookAt, readPerspective } from '../core/camera.ts'
 import type { Frame, Scan, XYZ } from '../core/capture.ts'
 import {
   alreadyHeld,
+  type Anchor,
+  anchorOf,
   applied,
   type Author,
   authors,
@@ -13,6 +15,7 @@ import {
   type Edit,
   type Known,
   live,
+  lostRejections,
   type Notes,
   readChange,
   readNotes,
@@ -43,8 +46,8 @@ import {
 import { follow, followFrom, seedAt, type Trace, verdict } from '../core/trace.ts'
 import { drawMarks, drawPicture } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
-import { placesHolding } from './places.ts'
-import { settingsFolder, takeLock } from './rooms.ts'
+import { places, placesHolding } from './places.ts'
+import { findScan, settingsFolder, takeLock } from './rooms.ts'
 
 const help = [
   'Use ./kumo inventory list ROOM, show ROOM THING [OTHER], which ROOM --pixel frame,x,y, trace ROOM --pixel frame,x,y or --thing THING,',
@@ -130,10 +133,15 @@ async function inventoryOf({
     (points) => boxOf(base, points),
   )
   const inventory = await measured(opened, scan, base, all)
+  for (const id of new Set(rejected.map((r) => r.recordingId))) {
+    const other = await loadNotes(id).catch(() => null)
+    if (other) detached.push(...lostRejections(rejected, id, other.edits))
+  }
+  const lost = new Set(detached.map((d) => d.edit))
   return {
     ...inventory,
     names,
-    rejected,
+    rejected: rejected.filter((r) => !lost.has(r.edit)),
     detached,
     ...(notes && !same
       ? {
@@ -270,6 +278,7 @@ function cable(inventory: Named, trace: Trace, n: number) {
     ends: trace.ends.map((end) => ({
       say: endWords(inventory, end),
       state: end.state,
+      ...(end.join ? { join: end.join } : {}),
       ...(end.thing ? { thing: end.thing } : {}),
       ...(end.hiddenBy ? { hiddenBy: end.hiddenBy } : {}),
       at: spot(end.at),
@@ -410,7 +419,9 @@ export function matchThings(
         const name = names(now, m.later) ?? names(old, m.earlier)
         return name ? { name, ...m } : m
       }
+      const notApplied = [...(old.detached ?? []), ...(now.detached ?? [])]
       const base = {
+        ...(notApplied.length ? { notApplied } : {}),
         earlier: old.recordingId,
         later: now.recordingId,
         place: aligned.place,
@@ -464,6 +475,46 @@ async function write(notes: Notes) {
   }
 }
 
+async function pathOf(recordingId: string) {
+  const { matched, different } = await placesHolding(recordingId, null)
+  for (const { id } of [...matched, ...different]) {
+    const place = (await places(['show', id])) as {
+      recordings: { recordingId: string; file: { present: boolean; path: string } }[]
+    }
+    const held = place.recordings.find((r) => r.recordingId === recordingId && r.file.present)
+    if (held) return held.file.path
+  }
+  return findScan(recordingId).then(
+    ({ path }) => path,
+    () => {
+      throw new Refusal(
+        'unknown_recording',
+        'Kumo cannot find that other scan, so it cannot check what is being rejected. Nothing was changed. Give the full ID of a scan in a watched folder or linked to a place.',
+        'request',
+        { recordingId },
+      )
+    },
+  )
+}
+
+async function rejectedIn(value: unknown, own: string) {
+  const { recording, other } = (value ?? {}) as { recording?: unknown; other?: unknown }
+  if (typeof recording !== 'string' || typeof other !== 'string' || !/^kumo1-[0-9a-f]{64}$/.test(recording))
+    return undefined
+  if (recording === own) throw invalid('Give the other scan as recording, not this one.')
+  return withRoom(await pathOf(recording), async (room) => {
+    if (room.recording.recordingId !== recording)
+      throw invalid('Give recording as the full ID of the other scan.')
+    const inventory = await inventoryOf(room)
+    const { id, from, box } = inventory.things[indexOf(inventory, other)]
+    return anchorOf({
+      id,
+      from,
+      box: boxOf(room.base, inventory.things[indexOf(inventory, other)].points) ?? box,
+    })
+  })
+}
+
 export function correctThings(
   input: string,
   wanted: unknown,
@@ -473,6 +524,10 @@ export function correctThings(
   const list = batch(wanted)
   return withRoom(input, async (room) => {
     const { recording, base } = room
+    const others = new Map<unknown, Anchor | undefined>()
+    for (const value of list)
+      if ((value as { reject?: unknown } | null)?.reject !== undefined)
+        others.set(value, await rejectedIn(value, recording.recordingId))
     const work = async () => {
       const notes: Notes = (await loadNotes(recording.recordingId)) ?? { version: 1, recording, edits: [] }
       if (notes.recording.sha256 !== recording.sha256)
@@ -497,7 +552,9 @@ export function correctThings(
       for (const value of list) {
         const { all } = applied(base.cloud, base.all, edits, (points) => boxOf(base, points))
         const known: Known[] = all.map(({ id, from, part }) => ({ id, from, box: boxOf(base, part.points) }))
-        const next = readChange(value, known, edits)
+        const read = readChange(value, known, edits)
+        const seen = others.get(value)
+        const next = read.kind === 'reject' && seen ? { ...read, other: seen.id, seen } : read
         if (alreadyHeld(edits, next)) continue
         const edit = { id: `edit-${randomBytes(4).toString('hex')}`, made, by, ...next } as Edit
         const after = applied(base.cloud, base.all, [...edits, edit], (points) => boxOf(base, points))

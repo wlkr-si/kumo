@@ -63,6 +63,13 @@ const settings = {
   seatDrop: 0.5,
   smallBox: 0.4,
   largest: 4,
+  apartChroma: 0.15,
+  apartLight: 2.6,
+  apartShare: 0.12,
+  apartPoints: 40,
+  apartWide: 0.06,
+  apartOver: 0.25,
+  stepShare: 0.18,
 }
 
 export type Cloud = Pick<RoomCloud, 'positions' | 'normals' | 'colors'> & {
@@ -289,8 +296,7 @@ async function buildingOf(scan: Scan, cloud: Cloud, plan: Plan, owner: Int32Arra
   const isOwn = (i: number) => {
     const c = colors.subarray(3 * i, 3 * i + 3)
     return usual.some(
-      (t) =>
-        chromaGap(t.colour, c) < settings.ownChroma && lightRatio(t.colour, c) < settings.ownLight,
+      (t) => chromaGap(t.colour, c) < settings.ownChroma && lightRatio(t.colour, c) < settings.ownLight,
     )
   }
   const own = (ids: number[]) => {
@@ -374,8 +380,19 @@ function joinSeats(cloud: Cloud, parts: Part[], building: Building) {
   const spans = ({ part }: Seat, yaw: number) => {
     const [u, v] = turnOf(yaw)
     const few = evenly(part.points, 1200)
-    const along = (axis: Flat) => extentOf(few.map((i) => p[3 * i] * axis[0] + p[3 * i + 2] * axis[1]), true)
-    return [along(u), extentOf(few.map((i) => p[3 * i + 1]), true), along(v)]
+    const along = (axis: Flat) =>
+      extentOf(
+        few.map((i) => p[3 * i] * axis[0] + p[3 * i + 2] * axis[1]),
+        true,
+      )
+    return [
+      along(u),
+      extentOf(
+        few.map((i) => p[3 * i + 1]),
+        true,
+      ),
+      along(v),
+    ]
   }
   const isSeat = (part: Part) => part.from === 'furniture' && part.planned?.kind === 'seat'
   const seats: Seat[] = []
@@ -432,11 +449,20 @@ function touching(cloud: Cloud, a: number[], b: number[]) {
   const grid = new Near(settings.touches)
   for (const i of a) grid.add(p.subarray(3 * i, 3 * i + 3), i)
   return (
-    evenly(b, 3000).filter((i) => grid.closest(p.subarray(3 * i, 3 * i + 3), p, settings.touches) >= 0).length >= 5
+    evenly(b, 3000).filter((i) => grid.closest(p.subarray(3 * i, 3 * i + 3), p, settings.touches) >= 0)
+      .length >= 5
   )
 }
 
-type Sheet = { part: Part; colour: Colour; low: number[]; high: number[]; tall: number; thick: number; way: Flat }
+type Sheet = {
+  part: Part
+  colour: Colour
+  low: number[]
+  high: number[]
+  tall: number
+  thick: number
+  way: Flat
+}
 
 function isSheet(cloud: Cloud, { points }: Part) {
   const few = evenly(points, 300)
@@ -474,7 +500,8 @@ function joinSheets(cloud: Cloud, parts: Part[]) {
   const kept: Sheet[] = []
   const reach = settings.sheetGap
   const near = (a: Sheet, b: Sheet) => {
-    if (a.low.some((v, k) => v - b.high[k] > reach) || b.low.some((v, k) => v - a.high[k] > reach)) return false
+    if (a.low.some((v, k) => v - b.high[k] > reach) || b.low.some((v, k) => v - a.high[k] > reach))
+      return false
     const grid = new Near(reach)
     for (const i of evenly(a.part.points, 6000)) grid.add(p.subarray(3 * i, 3 * i + 3), i)
     return evenly(b.part.points, 2000).some((i) => grid.closest(p.subarray(3 * i, 3 * i + 3), p, reach) >= 0)
@@ -513,6 +540,122 @@ function joinSheets(cloud: Cloud, parts: Part[]) {
     left = [...kept]
   }
   return [...others, ...left.map(({ part }) => part)]
+}
+
+function colourRegions(cloud: Cloud, points: number[]) {
+  const groups: { sum: number[]; n: number; own: number[] }[] = []
+  const few = evenly(points, 6000)
+  for (const i of few) {
+    const c = cloud.colors.subarray(3 * i, 3 * i + 3)
+    const at = groups.findIndex((g) => {
+      const mean = g.sum.map((v) => v / g.n)
+      return chromaGap(mean, c) < settings.apartChroma / 2 && lightRatio(mean, c) < 1.6
+    })
+    const into = groups[at] ?? { sum: [0, 0, 0], n: 0, own: [] }
+    if (at < 0) groups.push(into)
+    for (let k = 0; k < 3; k++) into.sum[k] += c[k]
+    into.n++
+    into.own.push(i)
+  }
+  groups.sort((a, b) => b.n - a.n)
+  const regions: typeof groups = []
+  for (const g of groups) {
+    const near = regions.find((r) => {
+      const [a, b] = [r, g].map(({ sum, n }) => sum.map((v) => v / n))
+      return chromaGap(a, b) <= settings.apartChroma && lightRatio(a, b) <= settings.apartLight
+    })
+    if (!near) regions.push({ ...g, own: [...g.own] })
+    else {
+      append(near.own, g.own)
+      near.n += g.n
+    }
+  }
+  return regions.map(({ n, own }) => ({ own, share: n / few.length }))
+}
+
+function regionsOf(cloud: Cloud, points: number[], u: Flat) {
+  const large = colourRegions(cloud, points)
+    .filter(({ own, share }) => share >= settings.apartShare && own.length >= settings.apartPoints)
+    .sort((a, b) => b.own.length - a.own.length)
+    .slice(0, 2)
+  if (large.length < 2) return null
+  const p = cloud.positions
+  const boxes = large.map(({ own }) => {
+    const { low, high } = flatBox(cloud, own, u)
+    const [bottom, top] = extentOf(
+      own.map((i) => p[3 * i + 1]),
+      true,
+    )
+    return { low: [low[0], bottom, low[1]], high: [high[0], top, high[1]] }
+  })
+  const [a, b] = boxes
+  const room = ({ low, high }: (typeof boxes)[number]) =>
+    high.reduce((all, v, k) => all * (v - low[k] + 0.01), 1)
+  const shared = a.low.map((v, k) => Math.max(0, Math.min(a.high[k], b.high[k]) - Math.max(v, b.low[k])))
+  if (shared.reduce((all, v) => all * v, 1) > settings.apartOver * Math.min(room(a), room(b))) return null
+  const flat = (box: (typeof boxes)[number]) => [box.high[0] - box.low[0], box.high[2] - box.low[2]]
+  const [above, below] = a.low[1] > b.low[1] ? [a, b] : [b, a]
+  const upright = above.low[1] > below.high[1] - 0.03
+  const area = (box: (typeof boxes)[number]) => flat(box)[0] * flat(box)[1]
+  const stands = shared[0] * shared[2] > 0.7 * area(above) && area(above) < 1.05 * area(below)
+  const whole = large.every(({ own }, k) => {
+    const [wide, deep] = flat(boxes[k])
+    const largest = joined(cloud, own, 3 * cloud.voxel).reduce((most, g) => Math.max(most, g.length), 0)
+    return (
+      Math.min(wide, deep) >= settings.apartWide &&
+      largest > 0.7 * own.length &&
+      own.length * Math.max(1, points.length / 6000) * cloud.voxel ** 2 > 0.3 * wide * deep
+    )
+  })
+  return { split: whole && (!upright || stands), own: large.map((g) => g.own) }
+}
+
+function carried(cloud: Cloud, points: number[], u: Flat) {
+  const regions = colourRegions(cloud, points).filter(({ own }) => own.length >= settings.leastPoints)
+  const wide = (ids: number[]) => {
+    const { low, high } = flatBox(cloud, ids, u)
+    return high.map((v, k) => v - low[k])
+  }
+  const all = wide(regions.flatMap(({ own }) => own))
+  return regions.some(({ share }, n) => {
+    if (share < 0.03 || share > 0.4) return false
+    const rest = wide(regions.flatMap(({ own }, k) => (k === n ? [] : own)))
+    return all.some((v, k) => v > 1.3 * rest[k] + 0.03)
+  })
+}
+
+function byColour(cloud: Cloud, points: number[], u: Flat, most = 4): number[][] {
+  const found = most > 1 ? regionsOf(cloud, points, u) : null
+  if (!found?.split) return [points]
+  const p = cloud.positions
+  const grids = found.own.map((own) => {
+    const grid = new Near(0.03)
+    for (const i of own) grid.add(p.subarray(3 * i, 3 * i + 3), i)
+    return grid
+  })
+  const to = (i: number, k: number) => {
+    const at = p.subarray(3 * i, 3 * i + 3)
+    const near = grids[k].closest(at, p, 0.03)
+    return near < 0 ? 1 : Math.hypot(at[0] - p[3 * near], at[1] - p[3 * near + 1], at[2] - p[3 * near + 2])
+  }
+  const parts: number[][] = [[], []]
+  for (const i of points) parts[Number(to(i, 1) < to(i, 0))].push(i)
+  return parts.flatMap((ids) => byColour(cloud, ids, u, most - 1))
+}
+
+function stepped(cloud: Cloud, points: number[], { base, width, height, depth, yawDegrees }: Placed) {
+  if (height < 0.12 || Math.min(width, depth) < settings.apartWide) return false
+  const p = cloud.positions
+  const [u, v] = turnOf(yawDegrees)
+  const cell = Math.max(0.02, 2 * cloud.voxel)
+  const tops = new Map<number, number>()
+  for (const i of points) {
+    const [dx, dz] = [p[3 * i] - base[0], p[3 * i + 2] - base[2]]
+    const at = flatCell(dx * u[0] + dz * u[1], dx * v[0] + dz * v[1], cell)
+    tops.set(at, Math.max(tops.get(at) ?? -Infinity, p[3 * i + 1]))
+  }
+  const low = [...tops.values()].filter((y) => y < base[1] + 0.6 * height).length
+  return low * cell * cell > settings.stepShare * width * depth
 }
 
 function stacked(cloud: Cloud, points: number[], along: Flat): number[][] {
@@ -830,7 +973,9 @@ function assembled(cloud: Cloud, plan: Plan, planned: RoomThing[], parts: Part[]
     .flatMap((part) => {
       if (part.points.length < 2 * settings.leastPoints || isSheet(cloud, part)) return [part]
       const [u] = turnOf(yawOf(cloud, part.points, 0))
-      return stacked(cloud, part.points, u).map((points): Part => ({ ...part, points }))
+      return (part.seat ? [part.points] : byColour(cloud, part.points, u))
+        .flatMap((points) => stacked(cloud, points, u))
+        .map((points): Part => ({ ...part, points }))
     })
   const held = new Map<number, Part[]>()
   const alone: Part[] = []
@@ -1276,7 +1421,16 @@ function columns(cloud: Cloud, owned: Int32Array, boxes: Placed[], floors: numbe
     const floor = floors.filter((f) => f < base[1] + 0.05).sort((a, b) => b - a)[0]
     const gap = floor === undefined ? Infinity : base[1] - floor
     const [u, v] = turnOf(yawDegrees)
-    return { base, floor, gap, u, v, width: width / 2 + 0.03, depth: depth / 2 + 0.03, seen: new Array(bands).fill(0) }
+    return {
+      base,
+      floor,
+      gap,
+      u,
+      v,
+      width: width / 2 + 0.03,
+      depth: depth / 2 + 0.03,
+      seen: new Array(bands).fill(0),
+    }
   })
   const open = [...wanted.entries()].filter(([, w]) => w.gap > 0 && w.gap <= settings.mostGap)
   for (let i = 0; i < owned.length; i++) {
@@ -1285,7 +1439,8 @@ function columns(cloud: Cloud, owned: Int32Array, boxes: Placed[], floors: numbe
     for (const [k, w] of open) {
       if (owned[i] === k || y >= w.base[1] || y <= w.floor) continue
       const [dx, dz] = [p[3 * i] - w.base[0], p[3 * i + 2] - w.base[2]]
-      if (Math.abs(dx * w.u[0] + dz * w.u[1]) > w.width || Math.abs(dx * w.v[0] + dz * w.v[1]) > w.depth) continue
+      if (Math.abs(dx * w.u[0] + dz * w.u[1]) > w.width || Math.abs(dx * w.v[0] + dz * w.v[1]) > w.depth)
+        continue
       w.seen[Math.min(bands - 1, Math.floor((bands * (y - w.floor)) / w.gap))]++
     }
   }
@@ -1416,11 +1571,26 @@ export async function measured(
       why.push('Every photograph cuts it off at its edge, so it may go on.')
     if (spread < 20) why.push('It was seen from nearly one direction.')
     if (points.length < 60) why.push('Few depth readings fell on it.')
-    if (overlaps[k].length) why.push(`It overlaps and touches ${overlaps[k].join(' and ')}, so they may be one thing.`)
-    const tall = boxes[k].height > 2 || (plan.heights.ceiling !== null && base[1] + boxes[k].height > plan.heights.ceiling - 0.3)
+    if (overlaps[k].length)
+      why.push(`It overlaps and touches ${overlaps[k].join(' and ')}, so they may be one thing.`)
+    const tall =
+      boxes[k].height > 2 ||
+      (plan.heights.ceiling !== null && base[1] + boxes[k].height > plan.heights.ceiling - 0.3)
     if (part.from === 'cluster' && tall && boxes[k].height > 1.6 && own(points) > 0.8)
-      why.push('It has the colour of the walls and runs up to the ceiling, so it may be part of the building.')
-    const doubts = why.length - Number(overlaps[k].length > 0)
+      why.push(
+        'It has the colour of the walls and runs up to the ceiling, so it may be part of the building.',
+      )
+    if (
+      part.from === 'cluster' &&
+      from.length === 1 &&
+      !part.seat &&
+      !sheets[k] &&
+      (regionsOf(cloud, points, turnOf(yaws[k])[0]) ||
+        carried(cloud, points, turnOf(yaws[k])[0]) ||
+        stepped(cloud, points, boxes[k]))
+    )
+      why.push('Its shape or its colours change part way, so it may be more than one thing.')
+    const doubts = why.length
     return {
       id,
       from,
@@ -1454,5 +1624,15 @@ export async function measured(
     return votes.length > 0.4 * s.points.length ? [{ thing: middle(votes), height: s.height }] : []
   })
   for (const [k, { box }] of things.entries()) levels.push({ thing: k, height: box.base[1] + box.height })
-  return { recordingId: opened.recordingId, plan, cloud, things, whose, levels, owned, spare, building: base.building }
+  return {
+    recordingId: opened.recordingId,
+    plan,
+    cloud,
+    things,
+    whose,
+    levels,
+    owned,
+    spare,
+    building: base.building,
+  }
 }

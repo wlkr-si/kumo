@@ -26,7 +26,14 @@ const settings = {
   joins: 0.018,
   fine: 0.016,
   offViews: 3,
+  wideViews: 0.6,
+  spreadMore: 0.0045,
+  coarse: 0.03,
+  sharp: 0.008,
+  bend: 0.006,
+  widestSeen: 0.05,
   clearOfEnd: 0.08,
+  clearOfJoin: 0.036,
   restsOn: 3,
   pickReach: 5,
   seedReach: 0.03,
@@ -406,16 +413,40 @@ function surest(all: Bead[], ids: number[], most = settings.beadsOfColour) {
     .sort((a, b) => a - b)
 }
 
+export class Edges {
+  private from: Int32Array
+  private list = new Int32Array(1 << 12)
+  private count = 0
+  constructor(size: number) {
+    this.from = new Int32Array(size + 1)
+  }
+  add(i: number, j: number) {
+    if (this.count === this.list.length) {
+      const longer = new Int32Array(2 * this.count)
+      longer.set(this.list)
+      this.list = longer
+    }
+    this.list[this.count++] = j
+  }
+  end(i: number) {
+    this.from[i + 1] = this.count
+  }
+  of(i: number) {
+    return this.list.subarray(this.from[i], this.from[i + 1])
+  }
+}
+
 export function strung(all: Bead[]) {
   const grid = new Near(settings.link)
   for (const [i, bead] of all.entries()) grid.add(bead.at, i)
-  const edges = all.map((): number[] => [])
-  for (const [i, a] of all.entries())
+  const edges = new Edges(all.length)
+  for (const [i, a] of all.entries()) {
     for (const j of grid.around(a.at)) {
-      if (j <= i || gap(a.at, all[j].at) > settings.link || !sameStrand(a.colour, all[j].colour)) continue
-      edges[i].push(j)
-      edges[j].push(i)
+      if (j === i || gap(a.at, all[j].at) > settings.link || !sameStrand(a.colour, all[j].colour)) continue
+      edges.add(i, j)
     }
+    edges.end(i)
+  }
   const group = new Int32Array(all.length).fill(-1)
   const groups: number[][] = []
   for (let i = 0; i < all.length; i++) {
@@ -423,7 +454,7 @@ export function strung(all: Bead[]) {
     const members = [i]
     group[i] = groups.length
     for (const at of members)
-      for (const to of edges[at])
+      for (const to of edges.of(at))
         if (group[to] < 0) {
           group[to] = groups.length
           members.push(to)
@@ -433,7 +464,7 @@ export function strung(all: Bead[]) {
   return { edges, groups }
 }
 
-function reach(all: Bead[], edges: number[][], from: number) {
+function reach(all: Bead[], edges: Edges, from: number) {
   const far = new Map<number, number>([[from, 0]])
   const back = new Map<number, number>()
   const heap: [number, number][] = [[0, from]]
@@ -458,7 +489,7 @@ function reach(all: Bead[], edges: number[][], from: number) {
       }
     }
     if (d > (far.get(at) as number)) continue
-    for (const to of edges[at]) {
+    for (const to of edges.of(at)) {
       const next = d + gap(all[at].at, all[to].at)
       if (next >= (far.get(to) ?? Infinity)) continue
       far.set(to, next)
@@ -511,13 +542,14 @@ function straightened(line: XYZ[], within: number): XYZ[] {
 export type Strand = {
   members: number[]
   line: XYZ[]
+  course: XYZ[]
   metres: number
   thick: number
   off: number[]
   branches: { at: XYZ; metres: number }[]
 }
 
-export function strandOf(all: Bead[], edges: number[][], members: number[], from?: number): Strand {
+export function strandOf(all: Bead[], edges: Edges, members: number[], from?: number): Strand {
   const start = from ?? reach(all, edges, members[0]).end
   const { far, back, end } = reach(all, edges, start)
   const route = [end]
@@ -540,7 +572,8 @@ export function strandOf(all: Bead[], edges: number[][], members: number[], from
     sum[3]++
   }
   const centres = sums.filter((s) => s[3]).map(([x, y, z, n]): XYZ => [x / n, y / n, z / n])
-  const line = straightened([all[start].at, ...centres.slice(1, -1), all[end].at], settings.straight)
+  const course = [all[start].at, ...centres.slice(1, -1), all[end].at]
+  const line = straightened(course, settings.straight)
   const off = new Set(members.filter((_, n) => beside[n] > settings.beside))
   const branches: Strand['branches'] = []
   const outside = off.size / members.length
@@ -553,7 +586,7 @@ export function strandOf(all: Bead[], edges: number[][], members: number[], from
       let nearest = { i: first, away: Infinity }
       let metres = 0
       for (const i of queue) {
-        for (const to of edges[i]) if (off.delete(to)) queue.push(to)
+        for (const to of edges.of(i)) if (off.delete(to)) queue.push(to)
         let away = Infinity
         for (const post of posts) away = Math.min(away, gap(all[i].at, post))
         if (away < nearest.away) nearest = { i, away }
@@ -561,7 +594,7 @@ export function strandOf(all: Bead[], edges: number[][], members: number[], from
       }
       if (metres > settings.branch) branches.push({ at: all[nearest.i].at, metres })
     }
-  return { members, line, metres: lengthOf(line), thick: outside, off: beyond, branches }
+  return { members, line, course, metres: lengthOf(line), thick: outside, off: beyond, branches }
 }
 
 export type Room = {
@@ -570,6 +603,7 @@ export type Room = {
   wider: (line: XYZ[], colour: Colour) => number
   touches: (k: number, q: XYZ) => boolean
   furniture: (k: number) => boolean
+  meets: (k: number, q: XYZ, way: XYZ) => boolean
   solid: (q: XYZ, colour: Colour) => boolean
   partOfFace: (q: XYZ, colour: Colour) => boolean
   near: (q: XYZ) => number
@@ -579,6 +613,7 @@ export type Shot = { frame: number; time: number; at: [number, number] }
 export type End = {
   at: XYZ
   state: 'contact seen' | 'disappears' | 'lost'
+  join?: 'ends at its side' | 'lies on it' | 'unclear'
   thing: string | null
   hiddenBy: string | null
   photograph: Shot | null
@@ -691,25 +726,54 @@ const most = (values: number[]) => {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1
 }
 
+function spreadOf(
+  f: Frame,
+  seen: Seen,
+  q: { x: number; y: number; z: number },
+  [nx, ny]: [number, number],
+  colour: Colour,
+  away: (at: XYZ) => number,
+) {
+  const most = Math.ceil((settings.widestSeen + 0.01) / (q.z * seen.pixel))
+  let far = 0
+  for (const side of [-1, 1])
+    for (let step = 0, missed = 0; step <= most && missed < 2; step++) {
+      const [x, y] = [Math.round(q.x + side * nx * step), Math.round(q.y + side * ny * step)]
+      if (x < 0 || y < 0 || x >= f.width || y >= f.height) break
+      const i = y * f.width + x
+      const own =
+        seen.z[i] > 0 &&
+        Math.abs(seen.z[i] - q.z) < 0.04 &&
+        sameStrand(colour, seen.rgba.subarray(4 * i, 4 * i + 3))
+      if (own) far = Math.max(far, away(unproject(f, x, y, seen.z[i])))
+      else missed++
+    }
+  return far
+}
+
 async function shownThrough(
   scan: Scan,
   points: XYZ[],
   colour: Colour,
   also: (q: XYZ) => boolean = () => false,
 ) {
-  const tally = points.map(() => ({ on: 0, off: 0 }))
+  const tally = points.map(() => ({ on: 0, off: 0, far: [] as { metres: number; pixel: number }[] }))
+  const path = new Near(settings.widestSeen)
+  const flat = Float64Array.from(points.flat())
+  for (const [k, q] of points.entries()) path.add(q, k)
   const near = scan.frames.filter((f) => {
     const pixel = f.imageWidth / f.width / f.intrinsics[0]
     return points.some((point) => {
       const q = depthPixel(f, point)
-      return q && q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height && q.z * pixel <= settings.fine
+      return q && q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height && q.z * pixel <= settings.coarse
     })
   })
   for (const f of evenly(near, settings.throughFrames)) {
     const placed = points.map((q) => depthPixel(f, q))
     const seen = await seenIn(scan, f)
     for (const [k, q] of placed.entries()) {
-      if (!q || q.z * seen.pixel > settings.fine) continue
+      if (!q || q.z * seen.pixel > settings.coarse) continue
+      const fine = q.z * seen.pixel <= settings.fine
       const [a, b] = [placed[Math.max(0, k - 4)], placed[Math.min(points.length - 1, k + 4)]]
       if (!a || !b) continue
       const long = Math.hypot(b.x - a.x, b.y - a.y)
@@ -728,20 +792,50 @@ async function shownThrough(
         else if (sameStrand(colour, seen.rgba.subarray(4 * i, 4 * i + 3)) && seen.z[i] < q.z + 0.03) on = true
         else if (step === 0 && also(unproject(f, x, y, seen.z[i]))) on = true
       }
-      if (on) tally[k].on++
-      else if (!blocked && looked === 5) tally[k].off++
+      if (on) {
+        if (fine) tally[k].on++
+        const metres = spreadOf(f, seen, q, [nx, ny], colour, (at) => {
+          const near = path.closest(at, flat, settings.widestSeen)
+          return near < 0 ? settings.widestSeen : gap(at, points[near])
+        })
+        tally[k].far.push({ metres, pixel: q.z * seen.pixel })
+      } else if (fine && !blocked && looked === 5) tally[k].off++
     }
   }
-  return tally.map(({ on, off }) => off >= settings.offViews && off > on)
+  return tally.map(({ on, off, far }) => {
+    const finest = far.reduce((least, { pixel }) => Math.min(least, pixel), Infinity)
+    const sharp = far
+      .flatMap(({ metres, pixel }) => (pixel <= 1.3 * finest ? [metres] : []))
+      .sort((a, b) => a - b)
+    return {
+      gap: off >= settings.offViews && off > on,
+      far: sharp[Math.floor(settings.wideViews * sharp.length)] ?? 0,
+      pixel: far.length ? finest : 0,
+    }
+  })
 }
 
 async function breaksIn(scan: Scan, line: XYZ[], colour: Colour) {
   const points = spaced(line, 0.005)
-  const bad = await shownThrough(scan, points, colour)
-  const found: XYZ[] = []
+  const seen = await shownThrough(scan, points, colour)
+  const breaks: XYZ[] = []
+  const bridges: XYZ[] = []
   const edge = Math.ceil(0.02 / 0.005)
-  for (let k = edge; k < bad.length - edge; k++) if (bad[k] && !bad[k - 1]) found.push(points[k])
-  return found
+  const usual = seen.map((t) => t.far).sort((a, b) => a - b)[seen.length >> 1] ?? 0
+  const bends = points.map((q, k) => {
+    const [a, b] = [points[Math.max(0, k - 6)], points[Math.min(points.length - 1, k + 6)]]
+    return gap(a, b) < 0.93 * (gap(a, q) + gap(q, b))
+  })
+  const wide = seen.map(({ far, pixel }, k) => {
+    if (!pixel) return true
+    const blur = Math.max(0, pixel - settings.sharp) + (bends[k] ? settings.bend : 0)
+    return far > usual + Math.max(settings.spreadMore, 0.8 * usual) + blur
+  })
+  for (let k = edge; k < seen.length - edge; k++) {
+    if (seen[k].gap && !seen[k - 1].gap) breaks.push(points[k])
+    if (wide[k] && wide[k + 1] && wide[k + 2] && !wide[k - 1]) bridges.push(points[k])
+  }
+  return { breaks, bridges }
 }
 
 export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour): Promise<End> {
@@ -791,21 +885,36 @@ export async function endOf(scan: Scan, room: Room, line: XYZ[], colour: Colour)
   const through = past.length
     ? await shownThrough(scan, [...tail, ...past], colour, (q) => room.whose(q) === thing)
     : []
-  if (joined && (!to || gap(to, end) > settings.joins || through.slice(tail.length, -1).some(Boolean)))
+  if (joined && (!to || gap(to, end) > settings.joins || through.slice(tail.length, -1).some((t) => t.gap)))
     return {
       ...base,
       state: 'lost',
       photograph: touching[0].shot,
       why: `It stops about ${Math.round((to ? gap(to, end) : 0.06) * 100)} cm short of ${room.name(thing)}. A plug of another colour or a loose end would look like this.`,
     }
-  if (joined)
+  if (joined) {
+    const along = spaced([...line].reverse(), 0.01).filter((q) => {
+      const away = gap(q, end)
+      return away >= settings.clearOfJoin && away <= settings.clearOfEnd
+    })
+    const lying = along.slice(0, 8).filter((q) => room.touches(thing, q)).length
+    const meets = room.meets(thing, end, way)
+    const join = lying >= 2 ? 'lies on it' : meets ? 'ends at its side' : 'unclear'
+    const whose = room.name(thing)
     return {
       ...base,
       state: 'contact seen',
-      thing: room.name(thing),
+      join,
+      thing: whose,
       photograph: touching[0].shot,
-      why: `${touching.length} photographs show it meet ${room.name(thing)}, with nothing in front of the join.`,
+      why:
+        join === 'ends at its side'
+          ? `${touching.length} photographs show it end at the side of ${whose}, with nothing in front of the join.`
+          : join === 'lies on it'
+            ? `It lies on ${whose} and stops there. That is touching, not being plugged in.`
+            : `It touches ${whose}, but Kumo cannot see that it ends at its side, so it may only lie against it.`,
     }
+  }
   if (hidden.length && hidden.length >= open.length) {
     const owner = most(hidden.map((v) => v.owner))
     const by = room.name(owner)
@@ -897,7 +1006,8 @@ function palette(all: Bead[], least = settings.paletteHits, most = settings.pale
     if (near) {
       for (let k = 0; k < 3; k++) near.sum[k] += colour[k] * hits
       near.n += hits
-    } else if (hits > 1 || least < settings.paletteHits) found.push({ sum: colour.map((v) => v * hits), n: hits })
+    } else if (hits > 1 || least < settings.paletteHits)
+      found.push({ sum: colour.map((v) => v * hits), n: hits })
   }
   return found
     .filter(({ n }) => n > least)
@@ -947,6 +1057,7 @@ export type Trace = {
   ends: [End, End]
   branches: Strand['branches']
   breaks: XYZ[]
+  bridges: XYZ[]
   others: { line: XYZ[]; metres: number; gapMetres: number; from: XYZ; to: XYZ }[]
 }
 
@@ -1036,7 +1147,9 @@ export async function follow(
   ]
   const others = groups
     .filter(
-      (members, g) => g !== chosen && members.length >= 12 &&
+      (members, g) =>
+        g !== chosen &&
+        members.length >= 12 &&
         members.length <= settings.mostBeads &&
         sameStrand(middleColour(all, members), colour),
     )
@@ -1056,7 +1169,7 @@ export async function follow(
     frames,
     ends,
     branches: path.branches,
-    breaks: await breaksIn(scan, path.line, colour),
+    ...(await breaksIn(scan, path.course, colour)),
     others,
   }
 }
@@ -1083,10 +1196,18 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
     for (const members of groups) {
       if (members.length < 12) continue
       const first = members.find((i) => reaches(some[i].at))
-      if (first === undefined || members.filter((i) => used.has(ids[i])).length > 0.5 * members.length) continue
+      if (first === undefined || members.filter((i) => used.has(ids[i])).length > 0.5 * members.length)
+        continue
       const strand = members.length > settings.mostBeads ? null : strandOf(some, edges, members)
       if (!strand || (strand.metres >= settings.tangleLong && !cableLike(strand))) {
-          if (!isFace(members.map((i) => some[i].at), like, room)) tangles++
+        if (
+          !isFace(
+            members.map((i) => some[i].at),
+            like,
+            room,
+          )
+        )
+          tangles++
         for (const i of members) used.add(ids[i])
         continue
       }
@@ -1129,10 +1250,11 @@ export async function followFrom(scan: Scan, room: Room, thing: number, points: 
   return { traces: found.sort((a, b) => b.metres - a.metres), tangles, skipped }
 }
 
-export function verdict({ ends, branches, breaks }: Trace) {
+export function verdict({ ends, branches, breaks, bridges }: Trace) {
   const [a, b] = ends
-  const reached = ends.filter((e) => e.state === 'contact seen')
-  if (reached.length === 2 && a.thing !== b.thing && !branches.length && !breaks.length)
+  const reached = ends.filter((e) => e.state === 'contact seen' && e.join === 'ends at its side')
+  const whole = !branches.length && !breaks.length && !bridges.length
+  if (reached.length === 2 && a.thing !== b.thing && whole)
     return {
       status: 'verified' as const,
       between: [a.thing, b.thing],
@@ -1142,11 +1264,14 @@ export function verdict({ ends, branches, breaks }: Trace) {
     ...(breaks.length
       ? ['What is behind it shows through at a place along it, so it may be broken or two cables there.']
       : []),
+    ...(bridges.length
+      ? ['Along it lies something of its colour that is wider than a cable, so a gap there would not show.']
+      : []),
     ...(branches.length
       ? ['It meets another strand that looks the same, so which way each one goes is not proven.']
       : []),
     ...(reached.length === 2 && a.thing === b.thing ? [`Both ends are at ${a.thing}.`] : []),
-    ...ends.flatMap((e) => (e.state === 'contact seen' ? [] : [e.why])),
+    ...ends.flatMap((e) => (reached.includes(e) ? [] : [e.why])),
   ]
   return { status: 'unproven' as const, between: reached.map((e) => e.thing), why: reasons.join(' ') }
 }

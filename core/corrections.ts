@@ -5,19 +5,19 @@ import type { Recording } from './proposal.ts'
 
 export const authors = ['person', 'agent'] as const
 export type Author = { kind: (typeof authors)[number]; name: string | null }
-type Anchor = { id: string; centre: XYZ; size: XYZ }
+export type Anchor = { id: string; made?: string; centre: XYZ; size: XYZ }
 export type Change =
   | { kind: 'name'; thing: Anchor; name: string; what: string | null }
   | { kind: 'merge'; things: Anchor[] }
   | { kind: 'split'; thing: Anchor; where: Where }
-  | { kind: 'reject'; thing: Anchor; recordingId: string; other: string }
+  | { kind: 'reject'; thing: Anchor; recordingId: string; other: string; seen?: Anchor }
   | { kind: 'undo'; edit: string }
 export type Where = { height: number } | { box: number[] }
 export type Edit = { id: string; made: string; by: Author; why: string | null } & Change
 export type Notes = { version: 1; recording: Recording; edits: Edit[] }
 export type Known = { id: string; from: string[]; box: Placed }
 
-const limits = { text: 80, why: 300, edits: 500, batch: 50, sameMetres: 0.08, sameSize: 0.15 }
+const limits = { text: 80, why: 300, edits: 500, batch: 50, sameMetres: 0.06, sameSize: 0.1 }
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
   new Refusal(code, message, 'request', details)
 const invalid = (message: string) => refuse('invalid_edit', message)
@@ -30,10 +30,13 @@ function words(value: unknown, what: string, most: number = limits.text) {
   return text
 }
 
-function anchorOf({ id, box }: Known): Anchor {
+const makeup = ({ id, from }: Pick<Known, 'id' | 'from'>) => `${from.length}${/[ab]*$/.exec(id)?.[0] ?? ''}`
+
+export function anchorOf({ id, from, box }: Known): Anchor {
   const { base, width, height, depth } = box
   return {
     id,
+    made: makeup({ id, from }),
     centre: [base[0], base[1] + height / 2, base[2]].map(tidy) as XYZ,
     size: [width, height, depth].map(tidy) as XYZ,
   }
@@ -138,7 +141,7 @@ export type Naming = { name: string; what: string | null; by: Author; made: stri
 export type Applied = {
   all: Instance[]
   names: Map<string, Naming>
-  rejected: { thing: string; recordingId: string; other: string; edit: string }[]
+  rejected: { thing: string; recordingId: string; other: string; seen?: Anchor; edit: string }[]
   detached: { edit: string; kind: Edit['kind']; why: string }[]
 }
 
@@ -154,7 +157,8 @@ export function applied(
   const detached: Applied['detached'] = []
   const find = (a: Anchor) => {
     const near = (instance: Instance) => {
-      const box = anchorOf({ id: '', from: [], box: boxOf(instance.part.points) })
+      if (a.made !== undefined && a.made !== makeup(instance)) return false
+      const box = anchorOf({ ...instance, box: boxOf(instance.part.points) })
       const off = Math.hypot(...box.centre.map((v, k) => v - a.centre[k]))
       const size = Math.max(
         ...[...box.size]
@@ -176,7 +180,7 @@ export function applied(
       detached.push({
         edit: e.id,
         kind: e.kind,
-        why: 'Kumo now finds something else at that place, so this correction was kept but not applied.',
+        why: 'What it was made for is no longer there as it was: it was merged, split or undone since, or Kumo now finds something else at that place. The correction was kept but not applied.',
       })
     if (e.kind === 'merge') {
       const found = e.things.map(find)
@@ -204,7 +208,7 @@ export function applied(
     if (e.kind === 'name')
       names.set(own.id, { name: e.name, what: e.what, by: e.by, made: e.made, edit: e.id })
     if (e.kind === 'reject')
-      rejected.push({ thing: own.id, recordingId: e.recordingId, other: e.other, edit: e.id })
+      rejected.push({ thing: own.id, recordingId: e.recordingId, other: e.other, seen: e.seen, edit: e.id })
     if (e.kind !== 'split') continue
     const [low, high] = halves(cloud, own.part.points, e.where)
     if (!low.length || !high.length) {
@@ -220,6 +224,40 @@ export function applied(
     names.delete(own.id)
   }
   return { all, names, rejected, detached }
+}
+
+export function lostRejections(
+  rejected: Applied['rejected'],
+  recordingId: string,
+  edits: Edit[],
+): Applied['detached'] {
+  const made = new Map<string, string | null>()
+  for (const e of live(edits)) {
+    if (e.kind === 'merge') {
+      const [first, ...rest] = e.things
+      const count = e.things.reduce((sum, t) => sum + Number.parseInt(made.get(t.id) ?? t.made ?? '1', 10), 0)
+      made.set(first.id, String(count))
+      for (const { id } of rest) made.set(id, null)
+    }
+    if (e.kind === 'split') {
+      const count = Number.parseInt(made.get(e.thing.id) ?? e.thing.made ?? '1', 10)
+      const ending = /[ab]*$/.exec(e.thing.id)?.[0] ?? ''
+      made.set(e.thing.id, null)
+      for (const letter of ['a', 'b']) made.set(`${e.thing.id}${letter}`, `${count}${ending}${letter}`)
+    }
+  }
+  return rejected.flatMap(({ recordingId: of, other, seen, edit }) => {
+    if (of !== recordingId) return []
+    const now = made.has(other) ? made.get(other) : /\d[ab]+$/.test(other) ? null : '1'
+    if (now !== null && (seen?.made ?? '1') === now) return []
+    return [
+      {
+        edit,
+        kind: 'reject' as const,
+        why: `The ${other} it was made for in the other scan has been merged, split or undone since, so this rejection no longer bars a match. Reject the new one if it is still wrong.`,
+      },
+    ]
+  })
 }
 
 export function halves(cloud: Cloud, points: number[], where: Where) {
@@ -266,7 +304,11 @@ export function readNotes(value: unknown, recordingId: string): Notes {
           ('height' in (e.where ?? {})
             ? Number.isFinite((e.where as { height: number }).height)
             : (e.where as { box?: number[] })?.box?.length === 6)) ||
-        (e.kind === 'reject' && isAnchor(e.thing) && isText(e.recordingId) && isText(e.other)) ||
+        (e.kind === 'reject' &&
+          isAnchor(e.thing) &&
+          isText(e.recordingId) &&
+          isText(e.other) &&
+          (e.seen === undefined || isAnchor(e.seen))) ||
         (e.kind === 'undo' && isText(e.edit)))
     if (!own) throw damaged(`correction ${isText(e?.id) ? e.id : '?'} is incomplete.`)
   }

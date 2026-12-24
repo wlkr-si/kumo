@@ -140,8 +140,13 @@ class Board {
   }
 }
 
-export function endWords(inventory: Named, { state, thing, hiddenBy }: End) {
-  if (state === 'contact seen') return `meets ${called(inventory, thing as string)}`
+export function endWords(inventory: Named, { state, join, thing, hiddenBy }: End) {
+  if (state === 'contact seen') {
+    const how = { 'ends at its side': 'meets', 'lies on it': 'lies on', unclear: 'touches' }[
+      join ?? 'unclear'
+    ]
+    return `${how} ${called(inventory, thing as string)}`
+  }
   if (state === 'disappears') return `goes behind ${hiddenBy ? called(inventory, hiddenBy) : 'something'}`
   return 'lost here'
 }
@@ -151,8 +156,8 @@ const labelled = (inventory: Named, traces: Trace[], trace: Trace, end: End) =>
     ? `${colourName(trace.colour)} cable ${endWords(inventory, end)}`
     : endWords(inventory, end)
 
-function endMark(id: string, at: Point, { state }: End, radius: number): Mark[] {
-  if (state === 'contact seen')
+function endMark(id: string, at: Point, { state, join }: End, radius: number): Mark[] {
+  if (join === 'ends at its side')
     return [{ kind: 'dot', id, at, radius, fill: seenInk.cable, halo: seenInk.halo }]
   if (state === 'disappears')
     return [
@@ -256,7 +261,7 @@ export async function planOf(
   }
   for (const [n, trace] of traces.entries())
     for (const end of trace.ends)
-      if (end.state !== 'contact seen')
+      if (end.join !== 'ends at its side')
         board.write(labelled(inventory, traces, trace, end), at(end.at), seenInk.cable, `cable-${n + 1}`)
   if (traces.length) board.marks.push(...legend(kept, camera.height))
   return {
