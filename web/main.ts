@@ -2,6 +2,7 @@ import { readSizeReference, reopenSize, requireRecording, type SizeReference } f
 import { classes, metadata, photo, type Scan, type XYZ } from '../core/capture.ts'
 import { type Box, type Cloud, dimensions, glb, ply, type Surface } from '../core/index.ts'
 import { lengthReport, pickPoint } from '../core/measure.ts'
+import { type PlaceRecord, readPlaceRecord, recordingMark } from '../core/places.ts'
 import {
   describeRecording,
   type Opened,
@@ -19,8 +20,9 @@ import { Answers, imperialText, lengthText } from './answers.ts'
 import { cutCloud, cutMesh, pointSelection } from './cut.ts'
 import { type Load, newLoad, sourceWithin, within } from './load.ts'
 import { owner } from './owner.ts'
-import { hasRoom, hasSample, pagePicture, pagePoints, readPage, unzipped } from './page.ts'
+import { hasRoom, hasSample, pagePicture, pagePlaces, pagePoints, readPage, unzipped } from './page.ts'
 import { drawPicture, loadPicture } from './picture.ts'
+import { drawPlacements, placements } from './places.ts'
 import { type CameraState, Scene } from './scene.ts'
 import { decodeVideoSample } from './video.ts'
 import type { Done, Job } from './worker.ts'
@@ -105,6 +107,8 @@ let progressNow: number | null = null
 let showing: Load<Result> = newLoad('')
 let pending: Load<Result> | null = null
 const jobs = new Map<string, () => void>()
+const places = new Map<string, PlaceRecord>()
+let openedMark: string | null = null
 const workerUrl = URL.createObjectURL(new Blob([workerText], { type: 'text/javascript' }))
 
 const answers = new Answers(
@@ -147,6 +151,12 @@ function describe(frame?: number) {
   return opened ? describeRecording(opened, frame) : null
 }
 
+function placed() {
+  const id = page?.description.recordingId ?? opened?.recordingId
+  return id ? placements(places.values(), id, openedMark, page ? undefined : selected?.actual) : []
+}
+const renderPlace = () => drawPlacements(byId('place'), byId('placement'), placed())
+
 function state() {
   const frame = selected?.sample.index ?? (opened?.frameTimes.length ? cursor : undefined)
   const view = roomView
@@ -175,6 +185,7 @@ function state() {
         }
       : null,
     ...answers.snapshot(),
+    places: placed(),
     measurement,
     picked: scene?.measurement ?? [],
     progress: progressNow,
@@ -231,7 +242,7 @@ const api = {
   open: (blob: unknown, name: unknown = 'recording') =>
     guarded(async () => {
       if (!(blob instanceof Blob)) return fault('invalid_argument', 'Pass a File or Blob to open.')
-      if (isAnswerFile(String(name))) return openAnswer(answerIn(blob))
+      if (isJsonFile(String(name))) return openJson(blob)
       return load(blob, String(name))
     }),
   openSample: () =>
@@ -240,6 +251,7 @@ const api = {
         return fault('no_sample', 'This page does not hold the synthetic office.', 'unavailable')
       return sample()
     }),
+  openPlace: (record: unknown) => guarded(async () => openPlace(record)),
   answer: (given: unknown) =>
     guarded(async () => {
       let reference: SizeReference
@@ -576,6 +588,7 @@ function shortId(id: string) {
   return id.length > 22 ? `${id.slice(0, 14)}…${id.slice(-6)}` : id
 }
 function renderSelection() {
+  renderPlace()
   const o = opened
   const s = selected
   const id = byId('recording-id')
@@ -870,6 +883,7 @@ function forget() {
   answers.clear()
   page = undefined
   opened = undefined
+  openedMark = null
   file = undefined
   selected = null
   selectionError = null
@@ -895,6 +909,7 @@ function forget() {
   ctx.clearRect(0, 0, still.width, still.height)
   byId('still').dataset.state = ''
   set('still-note', '')
+  renderPlace()
 }
 
 function timeline(o: Opened) {
@@ -939,18 +954,40 @@ function begin(name: string, work: (load: Load<Result>) => Promise<void>) {
   return load.done
 }
 
-const isAnswerFile = (name: string) => /\.json$/i.test(name)
-async function answerIn(blob: Blob) {
-  let value: unknown
-  try {
-    value = JSON.parse(await blob.text())
-  } catch {
-    throw new Refusal('invalid_reference', 'This is not a size answer.', 'request')
-  }
+const isJsonFile = (name: string) => /\.json$/i.test(name)
+async function answerIn(value: unknown) {
+  if (value === undefined)
+    throw new Refusal('invalid_reference', 'This is not a size answer or a place record.', 'request')
   return readSizeReference(value)
 }
+async function openJson(blob: Blob) {
+  const target = pending ?? showing
+  const value = await blob.text().then(JSON.parse).catch(() => undefined)
+  return value?.kind === 'kumo-place' ? openPlace(value) : openAnswer(answerIn(value), target)
+}
+let placeNotice = ''
+function openPlace(value: unknown) {
+  let record: PlaceRecord
+  try {
+    record = readPlaceRecord(value)
+  } catch (e) {
+    return refuseAnswer(e)
+  }
+  places.set(record.id, record)
+  renderPlace()
+  if (placeNotice && byId('notice').textContent === placeNotice) hint('')
+  const held = placed().some((p) => p.id === record.id)
+  const open = !!(page || opened)
+  placeNotice = held
+    ? ''
+    : open
+      ? `This recording is not in ${record.name}.`
+      : `Open a recording of ${record.name}.`
+  if (placeNotice) hint(placeNotice)
+  return state()
+}
 function openFile(f: File) {
-  if (isAnswerFile(f.name)) void openAnswer(answerIn(f))
+  if (isJsonFile(f.name)) void openJson(f)
   else void load(f, f.name)
 }
 
@@ -962,9 +999,11 @@ async function read(mine: Load<Result>, from: Promise<Blob>) {
     const blob = await within(mine.signal, from)
     const source = sourceWithin(mine.signal, blob)
     const incoming = await openRecording(source, { video: true })
+    const mark = await recordingMark(incoming, source).catch(() => null)
     if (mine.signal.aborted) return
     take(mine)
     opened = incoming
+    openedMark = mark
     loadError = null
     file = blob
     filename = mine.name
@@ -1058,6 +1097,9 @@ async function openPage(mine: Load<Result>) {
     mode = 'points'
     view(false)
     for (const answer of incoming.answers) answers.add(answer)
+    const held = pagePlaces()
+    openedMark = held.mark
+    for (const record of held.records) places.set(record.id, record)
     const first = incoming.answers[0]?.picks[0].a.frame
     show(incoming.view, incoming.pictures.find((p) => p.frame === first)?.from ?? null)
     draw()
@@ -1073,12 +1115,14 @@ async function openPage(mine: Load<Result>) {
 
 const sample = () => load(unzipped('fixture'), 'Reference office.kumo')
 
-async function openAnswer(given: SizeReference | Promise<SizeReference>): Promise<Result> {
+async function openAnswer(
+  given: SizeReference | Promise<SizeReference>,
+  place = pending ?? showing,
+): Promise<Result> {
   const claim = answers.claim()
   let still = scene?.hold()
   const saved = Promise.resolve(given)
   saved.catch(() => {})
-  const place = pending ?? showing
   if (place === pending) {
     const result = await place.done
     if ('error' in result)
@@ -1328,8 +1372,8 @@ async function copy(id: string, text: string) {
 function report() {
   const s = scan
   if (!s) {
-    const { file: f, description, selection, image: img, measurement: m } = state()
-    return { file: f, description, selection, image: img, measurement: m }
+    const { file: f, description, selection, image: img, measurement: m, places: p } = state()
+    return { file: f, description, selection, image: img, places: p, measurement: m }
   }
   return {
     ...metadata(s),
@@ -1344,6 +1388,7 @@ function report() {
         : { points: shown.count, bounds: shown.bounds, sampling: cloud?.stats },
     pickedMetres: scene?.measurement ?? [],
     answers: answers.snapshot().answers,
+    places: placed(),
   }
 }
 function step1(delta: number) {

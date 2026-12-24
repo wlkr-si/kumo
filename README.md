@@ -60,6 +60,6 @@ out=$(mktemp -d)
 
 Each output path must be new. The optional [Baku](https://anoma.ly/baku/) command `./kumo blend "$scan" "$out/studio"` builds an editable Blender scene grouped by surface class. Multiple objects of the same class may share a group.
 
-[Rooms](docs/rooms.md) · [3D view](docs/view.md) · [Connect an AI app](docs/connect.md) · [Ask a question](docs/ask.md) · [Field guide](docs/field.md) · [Recording format](docs/recording.md) · [Continuous capture](docs/continuous.md) · [Build from source](docs/build.md) · [Report an issue](https://github.com/wlkr-si/kumo/issues/new) · [MIT license](LICENSE)
+[Rooms](docs/rooms.md) · [Places](docs/places.md) · [3D view](docs/view.md) · [Connect an AI app](docs/connect.md) · [Ask a question](docs/ask.md) · [Field guide](docs/field.md) · [Recording format](docs/recording.md) · [Continuous capture](docs/continuous.md) · [Build from source](docs/build.md) · [Report an issue](https://github.com/wlkr-si/kumo/issues/new) · [MIT license](LICENSE)
 
 Please use the synthetic office or a small generated example in public reports. Keep personal footage, scans, extracted frames and location details private.
