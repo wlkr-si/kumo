@@ -22,6 +22,7 @@ import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { looks, presets } from '../core/render.ts'
+import { briefRoute } from '../core/route.ts'
 import { unscaledRoom } from '../core/rooms.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
@@ -33,6 +34,7 @@ const instructions = [
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
+  '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
   'Give sizes as say words them, with at least one range and the photographs (frames) it was read from. Say what was not seen: walls that may go on past where the scan stops, hatching, a missing ceiling, hidden sides. Unknown stays unknown. Never fill it in.',
@@ -257,7 +259,7 @@ function proposalTools(server: McpServer) {
     'check_route',
     {
       description:
-        'Measure a proposed path and see what is in its way: 3D length by segment, slack, length to buy, and stretches that are clear, touching a surface, blocked or unknown. Blocked says where and by what. Unknown means no camera saw it, so never call it clear. Give compare to set a second path or revision beside the first. Tell the person about everything in summary.attention, and never say a run can be installed because nothing was found.',
+        'Measure a path in a proposal and see what is in its way. say is ready to tell the person: length, what to buy and what was found. blocked and unknown list the longest stretches, in metres along each segment from its start, with what is in the way and the frame that shows it. Unknown means no camera showed the space to be free. attention lists everything else the person should hear. Give compare to set a second path or revision beside the first. radius goes up to 0.15 and clearance up to 0.2.',
       annotations,
       inputSchema: z.strictObject({
         room,
@@ -273,15 +275,25 @@ function proposalTools(server: McpServer) {
       }),
     },
     ({ room, proposal, alternative, path: id, compare, radius, clearance, slack, sold }) =>
-      answer(async () =>
-        renderRoute(
-          await path(room),
-          proposal,
-          { alternative, path: id },
-          { radiusMetres: radius, clearanceMetres: clearance, slack, soldMetres: sold },
-          compare,
-        ),
-      ),
+      answer(async () => {
+        const options = { radiusMetres: radius, clearanceMetres: clearance, slack, soldMetres: sold }
+        const at = { alternative, path: id }
+        const found = await renderRoute(await scanOf(room), proposal, at, options, compare)
+        const short = (route: Extract<Awaited<ReturnType<typeof renderRoute>>, { to: unknown }>['to']) => ({
+          path: route.path,
+          alternative: route.alternative,
+          ...briefRoute(route),
+          reference: route.reference,
+        })
+        return 'comparison' in found
+          ? {
+              recordingId: found.from.recordingId,
+              change: found.comparison.change,
+              from: short(found.from),
+              to: short(found.to),
+            }
+          : { recordingId: found.recordingId, ...short(found) }
+      }),
   )
 }
 
