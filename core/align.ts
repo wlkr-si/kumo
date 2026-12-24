@@ -2059,7 +2059,7 @@ const leastFound = 0.3
 const enoughHeld = 3
 const speck = 0.04
 const mostPatch = { seenThrough: 0.2, changedWall: 0.15, changedWalls: 0.25 }
-const allowed = { share: 0.3, first: 0.1, always: 0.25, piece: 1 }
+const allowed = { share: 0.3, first: 0.1, always: 0.25, piece: 1, pieceShare: 0.2 }
 const leastAgreeing = 0.2
 const mostDoubt = 0.09
 const mostHeldMetres = 0.04
@@ -2184,7 +2184,7 @@ function weighContents({ patches, nudged }: Survey): Contents {
 const undecided = (c: Contents) =>
   c.agreeingSquareMetres < leastAgreeing ||
   c.disagreeingSquareMetres > c.allowedSquareMetres ||
-  c.largestPieceSquareMetres > allowed.piece
+  c.largestPieceSquareMetres > Math.max(allowed.piece, allowed.pieceShare * c.agreeingSquareMetres)
 
 function faultIn(found: Survey, contents: Contents): Fault | null {
   const all = seenPatches(found.patches)
