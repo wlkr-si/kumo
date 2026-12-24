@@ -702,11 +702,11 @@ function sight(part: Part, [x, z]: Flat, heights: number[], facing?: Flat) {
   return { met: count('met'), through: count('through') }
 }
 
-function isClear(part: Part, [x, z]: Flat, normal: Flat, how: 'square' | 'any' | 'here' = 'square') {
-  const facing = how === 'square' ? normal : undefined
+function isClear(part: Part, [x, z]: Flat, normal: Flat, how: 'square' | 'any' | 'here' | 'back' = 'square') {
+  const facing = how === 'square' || how === 'back' ? normal : undefined
   const all = [0.15, 0.3, 0.5, 0.8, 1.1, 1.4, 1.7]
   if (!sight(part, [x, z], all.slice(0, 3), facing).through) return false
-  return (how === 'here' ? [0] : [0, 0.12, -0.12]).every((d) => {
+  return (how === 'here' || how === 'back' ? [0] : [0, 0.12, -0.12]).every((d) => {
     const { met, through } = sight(part, [x + normal[0] * d, z + normal[1] * d], all, facing)
     return !met && through > (d ? 0 : 2)
   })
@@ -791,7 +791,7 @@ function findLeaves(parts: Part[]): Leaf[] {
       const door = wall.openings.find(
         (o) => o.kind === 'door' && Math.abs((side === 'low' ? o.from : o.to) - at) < 0.12,
       )
-      const apart = piece && next && Math.max(next.from - piece.to, piece.from - next.to) > 0.3
+      const apart = piece && next && Math.max(next.from - piece.to, piece.from - next.to) > settings.widestDoor
       const run = is !== 'corner' && door ? door : apart ? piece : null
       if (!run || run.to - run.from < least || run.to - run.from > most) return []
       const cut = side === 'low' ? { from: at - 0.1, to: run.to } : { from: run.from, to: at + 0.1 }
@@ -1086,8 +1086,9 @@ function clearOpenings(walls: HomeWall[], openings: HomeOpening[], parts: Part[]
       const solid = wallPieces(wall).filter((piece) => shared(piece, span) > 0.05)
       if (!solid.length) continue
       const seen = [...clear, ...walked]
+      const how = dot(wall.normal, opening.wall.normal) < -0.95 ? 'back' : 'square'
       const clearIn = (part: Span) =>
-        seen.some((p) => share(across(wall, part), (spot) => isClear(p, spot, wall.normal)) >= 0.5)
+        seen.some((p) => share(across(wall, part), (spot) => isClear(p, spot, wall.normal, how)) >= 0.5)
       const own = wall.openings.find((o) => o.kind !== 'window' && shared(o, span) > 0.5 * (o.to - o.from))
       if (own) {
         const from = span.from < own.from - 0.04 && clearIn({ from: span.from, to: own.from }) ? span.from : own.from
@@ -1343,8 +1344,10 @@ function isPassage(walls: HomeWall[], parts: Part[], { kind, wall, ends, from, t
   const framed = hasLintel(parts, between(...ends))
   if (!framed && (to - from > settings.widestDoor || solid < to - from)) return true
   const isLow = (at: number) => {
+    if (!wall.seen.some((span) => at > span.from && at < span.to)) return false
     const seen = parts.map((part) => sight(part, point(wall, at), [2, 2.2, 2.35], wall.normal))
-    return seen.some(({ through }) => through > 1) && !seen.some(({ met }) => met)
+    const below = parts.some((part) => sight(part, point(wall, at), [0.3, 0.45, 0.6], wall.normal).met > 1)
+    return below && seen.some(({ through }) => through > 1) && !seen.some(({ met }) => met)
   }
   if (!framed && (isLow(from - 0.12) || isLow(to + 0.12))) return true
   return ends.every((end, n) => {
@@ -2018,7 +2021,11 @@ function findShiftedCorners(walls: HomeWall[]) {
         if (mine.is !== 'corner' || theirs.is !== 'corner') continue
         const spot = point(main, mine.at)
         const metres = Math.abs(at - mine.at)
+        const doorway = wall.openings.some(
+          (o) => isOpen(o) && shared({ from: o.from - 0.15, to: o.to + 0.15 }, spanOf(at, mine.at)) > 0,
+        )
         if (
+          !doorway &&
           metres > settings.cornerApart + joinDoubt(main.part, other.part) &&
           metres < settings.cornerFar &&
           !twoFaces(walls, main, mine.at, at)
