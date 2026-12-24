@@ -100,3 +100,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Slow:** three review rounds. Speeding it up introduced a false "Not scanned" area, so the last round was spent undoing part of the second.
 - **Wrong:** I looked at a private picture with that fault and took the hatching for real gaps.
 - **Fix:** the private check now draws the same camera with `./kumo view` and compares the two pictures by pixel. A change made for speed has to show identical output first, as #80 did.
+
+## #11 one editable object (closed 2026-12-23, #82)
+
+- **Human step-in:** none. Blender ran headless through Baku, and the viewer in headless Chromium on brewbox.
+- **Faster:** the proof is two scripts that run on any checkout, so main was proven in under three minutes.
+- **Wrong:** the first proof used a room whose desk had no hidden faces, so nobody saw that moving a desk left its underside behind. The fix then took wall that had no label.
+- **Fix:** the orchestrator measured both faults on the private scans before deciding how much to change. The effect there was at most 3 percent of an object, so the last fix stayed narrow.
+- **Keep:** choose a proof scene with the hard part in it, not the clean one.

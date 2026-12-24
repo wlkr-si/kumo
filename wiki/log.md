@@ -71,3 +71,5 @@
 - 2026-12-23 · Merged one proposal on three pictures (#63) as #81 (wlkr-si/kumo@cc63019) and closed it.
 - 2026-12-23 · Finding: `./kumo view` thins its points above 36 million depth readings, about 730 frames, and then marks up to 1.65 percent of scanned floor and wall as not scanned. Being fixed in `core/view.ts`.
 - 2026-12-23 · Finding: the first alignment of two recordings (#65) joined different rooms that shared furniture, and followed a desk that had been pushed 12 cm. Its 559 blind pairs had no such case. Fixed surfaces now have to decide a join.
+- 2026-12-23 · Merged picking one object (#11) as #82 (wlkr-si/kumo@67a6cd4) and closed it. Built by Sonnet 5.6, reviewed by Opus 5.6. A proposal can now say which scanned object it moves and what place that frees, which #68 needs.
+- 2026-12-23 · Decided a face in the plane of a wall the plan found belongs to the wall, unless its own label says otherwise. When Kumo cannot tell, it leaves the face with the room and says so.
