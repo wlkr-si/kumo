@@ -134,6 +134,8 @@ const usage = [
   '          measurements never change. history lists the corrections. See docs/inventory.md.',
   '  ./kumo changes PLACE [EARLIER LATER] | EARLIER LATER  What moved, went, came or was not looked at, and which',
   '          saved plans still hold  [--plan NEW.png] [--photographs NEW.png] [--size JSON_OR_FILE]... [--json]',
+  '          --landmark FRAME,X,Y/FRAME,X,Y three times or more marks fixed places both show, when Kumo cannot fit',
+  '          the two by itself. --save [--dry-run] keeps that fit in the place.',
   '  ./kumo readings list|add|show|clock|remove|restore  Sensor readings from a CSV or JSON file, with their',
   '          place and clock. readings add PLACE FILE --source NAME. See docs/changes.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',

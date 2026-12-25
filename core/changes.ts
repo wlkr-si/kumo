@@ -47,7 +47,7 @@ const settings = {
 
 export type Side = { name: string; opened: OpenedScan; scan: Scan; inventory: Named }
 export type Join = {
-  how: 'saved' | 'computed'
+  how: 'saved' | 'computed' | 'landmarks'
   toEarlier: number[]
   within: (later: XYZ) => number | null
   mappings: string[]
@@ -286,18 +286,16 @@ const alikeInSize = (a: Thing, b: Thing) => {
   return p.every((v, i) => Math.abs(v - q[i]) <= 0.05 + 0.15 * Math.max(v, q[i]))
 }
 
-export function brief({ things, names }: Named, k: number) {
+export function brief({ things, names }: Named, k: number, later = false) {
   const { id, kind, colours } = things[k]
-  const name = names.get(id)?.name
-  return name
-    ? `${name} (${id})`
-    : `the ${colours[0]?.name ?? 'grey'} ${kind === 'table' || kind === 'seat' ? kind : 'thing'} (${id})`
+  const looks = `the ${colours[0]?.name ?? 'grey'} ${kind === 'table' || kind === 'seat' ? kind : 'thing'}`
+  return names.get(id)?.name ?? `${looks} (${later ? 'later ' : ''}${id})`
 }
 
 function hiderIn(tally: Tally, { inventory }: Side) {
   const [best] = [...tally.hits].filter(([k]) => k !== -1).sort((a, b) => b[1] - a[1])
   if (!best) return undefined
-  return best[0] < 0 ? 'a wall, a door or the floor' : `${brief(inventory, best[0])} of the later recording`
+  return best[0] < 0 ? 'a wall, a door or the floor' : brief(inventory, best[0], true)
 }
 
 async function compareThings(before: Side, after: Side, relation: Relation) {
@@ -684,9 +682,10 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
           : 'More than one of these fit each other, so Kumo cannot say which is which.',
     })
   }
+  const unsettled = (c: Change, place?: Place) => c.status === 'unsure' && place === 'unclear'
   const [left, arrived] = [
-    changes.filter((c) => c.status === 'gone'),
-    changes.filter((c) => c.status === 'new'),
+    changes.filter((c) => c.status === 'gone' || (!c.later.length && unsettled(c, c.oldPlace))),
+    changes.filter((c) => c.status === 'new' || (!c.earlier.length && unsettled(c, c.newPlace))),
   ]
   for (const c of left) {
     const fits = arrived.filter((d) => alikeInSize(old.things[c.earlier[0]], now.things[d.later[0]]))
@@ -1040,7 +1039,7 @@ async function pairsFor(before: Side, after: Side, relation: Relation, changes: 
   }
 }
 
-function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation) {
+function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation, how: Join['how']) {
   const [was, is] = [before.inventory, after.inventory]
   const alike = (a: Thing, b: Thing) =>
     alikeInSize(a, b) &&
@@ -1100,7 +1099,7 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation)
   if (!shifted && Math.abs(turned) < settings.turned) return still >= settings.confirming
   throw new Refusal(
     'join_in_doubt',
-    `Walls and things that look the same in both recordings ${shifted ? `are all about ${best.metres.toFixed(2)} m apart` : `are turned by about ${Math.abs(turned).toFixed(0)} degrees`}, so the recordings are joined in the wrong place. Nothing can be called moved or gone until that is right. Correct the mapping with ./kumo places align PLACE RECORDING --to RECORDING --save, or with map-space.`,
+    `Walls and things that look the same in both recordings ${shifted ? `are all about ${best.metres.toFixed(2)} m apart` : `are turned by about ${Math.abs(turned).toFixed(0)} degrees`}, so the recordings are joined in the wrong place. Nothing can be called moved or gone until that is right. ${how === 'landmarks' ? 'Pick the landmarks again: some may be on things that moved, or on two things that look alike.' : 'Give landmarks that both recordings show, or correct the mapping with ./kumo places align PLACE RECORDING --to RECORDING --save.'}`,
     'unavailable',
     {
       ...(shifted
@@ -1117,7 +1116,7 @@ export async function compare(before: Side, after: Side, join: Join) {
   if (before.opened.recordingId === after.opened.recordingId)
     throw new Refusal('invalid_argument', 'Give two different recordings to compare.', 'request')
   const relation = relationOf(before, after, join)
-  relation.confirmed = requireJoin(before, after, relation)
+  relation.confirmed = requireJoin(before, after, relation, join.how)
   const { changes, oldPlaces } = await compareThings(before, after, relation)
   const walls = await compareWalls(before, after, relation)
   const coverage = coverageOf(before, after, relation)
@@ -1164,15 +1163,12 @@ export type Taken = {
 }
 export type Saved = { planned: Planned[]; sizes: Measured[]; taken: Taken[]; corrections: Correction[] }
 
-export function looksLike({ things, names }: Named, k: number) {
-  const t = things[k]
-  const { width, height, depth } = sizesOf(t)
+function sizeOf({ things }: Named, k: number) {
+  const { width, height, depth } = sizesOf(things[k])
   const size = (s: typeof width) => (s.high === null ? Math.floor(100 * s.metres) / 100 : s.metres).toFixed(2)
   const [long, short] = [width, depth].sort((a, b) => b.metres - a.metres)
   const flat = long.high === null || short.high === null ? 'at least ' : ''
-  const kind = t.kind === 'table' || t.kind === 'seat' ? t.kind : 'thing'
-  const name = names.get(t.id)?.name
-  return `${name ? `${name}, the ` : ''}${t.colours[0]?.name ?? 'grey'} ${kind}, ${flat}${size(long)} × ${size(short)} m and ${height.high === null ? 'at least ' : ''}${size(height)} m tall (${t.id})`
+  return `${flat}${size(long)} × ${size(short)} m and ${height.high === null ? 'at least ' : ''}${size(height)} m tall`
 }
 
 type Reason = { verdict: Verdict; why: string }
@@ -1288,7 +1284,7 @@ function inTheWay({ after, changes, relation }: Compared, visit: Visit): Reason[
         )
       })
       if (!hit) continue
-      const what = `${brief(after.inventory, n)} of the later recording`.replace(/^./, (c) => c.toUpperCase())
+      const what = brief(after.inventory, n, true).replace(/^./, (c) => c.toUpperCase())
       out.push(
         certain
           ? broken(`${what} stands in its place now.`)
@@ -1416,9 +1412,9 @@ export async function standings(
     const reason =
       change?.status === 'moved'
         ? null
-        : change?.maybe
+        : change?.maybe && change.status === 'gone'
           ? again(
-              `It names ${brief(before.inventory, k)}, which is gone from its place. The new ${change.maybe} of the later recording may be it.`,
+              `It names ${brief(before.inventory, k)}, which is gone from its place. The new ${change.maybe} may be it.`,
             )
           : thingReason(compared, k, 'It names')
     const now = change?.later.length === 1 ? after.inventory.things[change.later[0]].id : null
@@ -1679,28 +1675,28 @@ const capital = (text: string) => text.replace(/^./, (c) => c.toUpperCase())
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 function sayChange({ before, after }: Compared, c: Change) {
+  const [k, n] = [c.earlier[0], c.later[0]]
   const [was, is] = [
-    c.earlier.map((k) => looksLike(before.inventory, k)),
-    c.later.map((n) => looksLike(after.inventory, n)),
+    c.earlier.map((i) => brief(before.inventory, i)),
+    c.later.map((i) => brief(after.inventory, i, true)),
   ]
-  const idOf = (n: number) => after.inventory.things[n].id
+  const hint = !c.maybe
+    ? ''
+    : c.earlier.length
+      ? ` The later ${c.maybe} has the same size, so it may be this one, moved.`
+      : ` The earlier ${c.maybe} has the same size, so it may be that one, moved.`
   if (c.status === 'moved')
-    return `Moved ${(c.metres as number).toFixed(2)} m: ${was[0]}. It is ${idOf(c.later[0])} in the later recording.`
-  if (c.status === 'gone')
-    return `Gone: ${was[0]}. ${c.why}${c.maybe ? ` The new ${c.maybe} has the same size and another colour, so it may be this one, moved.` : ''}`
-  if (c.status === 'new')
-    return `New: ${is[0]} of the later recording. ${c.why}${c.maybe ? ` It may be ${c.maybe} of the earlier recording, which is gone from its place and has the same size.` : ''}`
+    return `Moved ${(c.metres as number).toFixed(2)} m: ${was[0]}, ${sizeOf(before.inventory, k)}. It is ${after.inventory.things[n].id} in the later recording.`
+  if (c.status === 'gone') return `Gone: ${was[0]}, ${sizeOf(before.inventory, k)}. ${c.why}${hint}`
+  if (c.status === 'new') return `New: ${is[0]}, ${sizeOf(after.inventory, n)}. ${c.why}${hint}`
   if (c.status === 'not seen')
     return c.notSeenIn === 'later'
       ? `Not seen again: ${was[0]}. ${c.why}`
-      : `Seen for the first time: ${is[0]} of the later recording. ${c.why}`
+      : `Seen for the first time: ${is[0]}. ${c.why}`
   const some = (list: string[]) =>
     list.length > 3 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(' and ')
-  const sides = [
-    ...(was.length ? [`${some(was)} of the earlier recording`] : []),
-    ...(is.length ? [`${some(is)} of the later recording`] : []),
-  ]
-  return `${c.status === 'same' ? 'Same' : 'Unsure'}: ${sides.join(', and ')}. ${c.why}`
+  const sides = [was, is].flatMap((list) => (list.length ? [some(list)] : []))
+  return `${c.status === 'same' ? 'Same' : 'Unsure'}: ${sides.join(', and now ')}. ${c.why}${hint}`
 }
 
 const sayWall = (w: WallChange) =>
@@ -1732,14 +1728,13 @@ export function tell(compared: Compared) {
   const certain = list.filter((t) => ['moved', 'gone', 'new'].includes(t.status))
   const unsure = of('unsure')
   const share = coverage.before ? Math.round((100 * coverage.again) / coverage.before) : 0
-  const names = (some: Change[], most = 6) => {
-    const all = some.map(
-      (c) => `${looksLike(before.inventory, c.earlier[0])}${c.hiddenBy ? ` behind ${c.hiddenBy}` : ''}`,
-    )
+  const names = (some: Change[], most = 8) => {
+    const all = some.map((c) => brief(before.inventory, c.earlier[0]))
     return all.length > most
-      ? `${all.slice(0, most).join('; ')}; and ${all.length - most} more`
-      : all.join('; ')
+      ? `${all.slice(0, most).join(', ')} and ${all.length - most} more`
+      : all.join(', ').replace(/, ([^,]*)$/, ' and $1')
   }
+  const hiders = [...new Set(covered.map((c) => c.hiddenBy ?? 'something'))]
   const quietWalls = walls.filter((w) => w.status === 'same' && !w.opening)
   const unseenWalls = walls.filter((w) => w.status === 'not seen' && !w.opening)
   const doubt = join.within([0, 0, 0])
@@ -1749,7 +1744,10 @@ export function tell(compared: Compared) {
     ...(lost.length
       ? [
           `Nothing is known about these. ${[
-            ...(covered.length ? [`Hidden: ${names(covered)}.`] : []),
+            ...hiders.map(
+              (by) =>
+                `Hidden behind ${by}: ${names(covered.filter((c) => (c.hiddenBy ?? 'something') === by))}.`,
+            ),
             ...(outside.length ? [`Not looked at: ${names(outside)}.`] : []),
           ].join(' ')}`,
         ]
@@ -1757,7 +1755,7 @@ export function tell(compared: Compared) {
     ...(relation.confirmed
       ? []
       : [
-          'Too little that both recordings saw agrees with how they were joined, so Kumo calls nothing gone, new or moved. Record more of the same walls and things.',
+          `Too little that both recordings saw agrees with how they were joined, so Kumo calls nothing gone, new or moved. ${join.how === 'landmarks' ? 'Check the landmarks, or give more of them.' : 'Give landmarks that both show, or record more of the same walls and things.'}`,
         ]),
     ...certain.map((t) => t.say),
     ...(certain.length

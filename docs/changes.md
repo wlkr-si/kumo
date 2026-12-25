@@ -60,7 +60,26 @@ Nothing saved is changed or deleted. An earlier proposal, route or home plan ope
 
 ## How the two are joined
 
-In a place, Kumo uses the space mappings you saved. Without one it fits the two scans together itself and saves nothing. When many things moved, that fit can be refused. Then save one with [`places map-space`](places.md).
+In a place, Kumo uses the space mappings you saved. Without one it [fits the two scans together itself](align.md) and saves nothing. That fit is strict, so a short scan of a room where much has changed can be refused with `unknown_alignment`. Then point out landmarks.
+
+### Landmarks
+
+A landmark is one fixed place that both recordings show, such as a corner of a door frame, a window, a hung picture or a socket. Look at both with [`picture --grid`](ask.md), and give the frame and upright picture pixel in the earlier recording, then in the later one:
+
+```sh
+./kumo changes home-1 home-5 --landmark 3,111,59/7,41,61 --landmark 3,144,93/7,82,99 \
+  --landmark 4,227,26/7,247,49 --landmark 3,171,192/7,116,210
+```
+
+- Give 3 to 12. With four or more, Kumo can name a wrong one. Five on two walls are better.
+- Mark sharp corners just inside the edge, at least 0.8 m apart, some higher than others. Do not use furniture, because it may have moved.
+- Kumo reads each point from the depth and fits heading and position. It does not change the scale or the tilt. `join` gives how far each pair is off and the error that follows from it. A wider error leaves more `unsure`.
+- Walls and things that both saw still have to agree with the fit, as with any other join. Landmarks alone never make anything gone or new.
+- The fit is used for this answer only. In a place, `--save` keeps it as a `stated` [mapping](places.md) with the pairs as its evidence, and `--save --dry-run` shows what would be saved. The earlier recording must already have its place there.
+
+An AI app does this by itself: it looks at both recordings, marks the places and asks again.
+
+### When a join is wrong or old
 
 - **A wrong join is refused.** When walls and unchanged things all seem shifted or turned the same way, the join is off and not the things: `join_in_doubt`. When too little agrees with the join, Kumo calls nothing gone, new or moved.
 - **A corrected mapping** makes home plans, routes and distances across recordings that used the old one stale. They are listed with the version they used. A proposal stays right inside its own recording, and the answer says how far its place in the home moved. `./kumo places show PLACE RECORDING --time S --space VERSION` still reads the old one.
@@ -124,8 +143,11 @@ About one thing in eight was `unsure`. Of 130 pairs joined wrongly on purpose, b
 
 | Code | What to do |
 | --- | --- |
-| `unknown_alignment` | Kumo cannot tell how the two fit. Save a mapping with `places map-space` or film more of the same walls |
-| `join_in_doubt` | The join is off by the distance in the message. Correct it first |
+| `unknown_alignment` | Kumo cannot tell how the two fit. Give [landmarks](#landmarks) that both show. With `--save` it means that the earlier recording has no place yet |
+| `landmarks_disagree` | One pair does not show the same place. The message names it and says how far off it is. Look again and correct it |
+| `landmarks_too_close`, `landmarks_in_line`, `too_few_landmarks` | Add places further apart, off the line, or more of them |
+| `landmarks_not_confirmed` | Too few walls and things agree with the landmarks, so `--save` wrote nothing |
+| `join_in_doubt` | The join is off by the distance in the message. Correct it, or pick the landmarks again |
 | `stale_alignment` | The join rests on a mapping that was corrected. Align that recording again |
 | `outside_validity` | The mapping holds for only part of the recording. Map the rest, or map it again with `--whole` |
 | `wrong_order` | The later recording was made first. Give them the other way round |

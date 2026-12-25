@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { alignRecordings, readForAlignment } from '../core/align.ts'
+import { alignRecordings, readForAlignment, requirePlaced, requireUncircular } from '../core/align.ts'
 import { answerSize, readSizeReference } from '../core/answer.ts'
 import type { XYZ } from '../core/capture.ts'
 import {
@@ -39,6 +39,7 @@ import {
   instant,
   type Link,
   mapPoint,
+  type mapSpace,
   mapTime,
   move,
   reach,
@@ -62,6 +63,7 @@ import {
 } from '../core/readings.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { pickEnd } from '../core/size.ts'
+import { fitSpots, type Landmark, readLandmarks, sayLandmarks, type SpotFit } from '../core/spots.ts'
 import { centreOf, indexOf, spot, tidy } from '../core/things.ts'
 import { drawMarks, drawPicture } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
@@ -72,7 +74,7 @@ import { findScan, listRooms, settingsFolder, takeLock } from './rooms.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const help =
-  'Use ./kumo changes PLACE [EARLIER LATER] or ./kumo changes EARLIER LATER, with [--plan NEW.png|NEW.svg] [--photographs NEW.png] [--size JSON_OR_FILE]... [--json]. See docs/changes.md.'
+  'Use ./kumo changes PLACE [EARLIER LATER] or ./kumo changes EARLIER LATER, with [--plan NEW.png|NEW.svg] [--photographs NEW.png] [--size JSON_OR_FILE]... [--landmark FRAME,X,Y/FRAME,X,Y]... [--save [--dry-run]] [--json]. See docs/changes.md.'
 const readingHelp =
   'Use ./kumo readings [list [PLACE]], readings add PLACE FILE --source NAME [--recording R] [--thing T | --point X,Y,Z] [--second S] [--unit U], readings show SET, readings clock SET [--zone HOURS] [--zero TIME] [--ahead SECONDS] [--within SECONDS] --by WHO --evidence TEXT, or readings remove|restore SET. See docs/changes.md.'
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
@@ -232,7 +234,7 @@ async function savedJoin(place: { id: string }, before: Chosen, after: Chosen): 
   if (found.stale?.length)
     throw new Refusal(
       'stale_alignment',
-      `These recordings are joined by a mapping that rests on ${found.stale[0].against}, which was corrected. Align that recording again with ./kumo places align PLACE RECORDING --to RECORDING --save, then ask again.`,
+      `These recordings are joined by a mapping that rests on ${found.stale[0].against}, which was corrected. Align that recording again with ./kumo places align PLACE RECORDING --to RECORDING --save, or give landmarks that both show, then ask again.`,
       'unavailable',
       { stale: found.stale },
     )
@@ -281,15 +283,97 @@ async function computedJoin(before: Side, after: Side): Promise<Join> {
       say: `Kumo fitted the two together just now, good to about ${Math.max(0.01, within([0, 0, 0]) ?? 0.05).toFixed(2)} m. Nothing was saved.`,
     }
   } catch (e) {
-    if (!(e instanceof RecordingError)) throw e
+    if (!(e instanceof RecordingError) || e.issue.code === 'missing_depth') throw e
     throw new Refusal(
       'unknown_alignment',
-      `Kumo cannot tell where one recording lies in the other, so it cannot say what changed. ${e.issue.message} If you know how they fit, save it with ./kumo places map-space.`,
+      `Kumo could not fit ${after.name} to ${before.name} by itself, so it cannot say yet what changed. Look closely at photographs of both (look_closer, or ./kumo picture), find at least 3 and better 5 fixed places that both show, such as corners of a door frame, a window, a picture or a socket, and ask again with those as landmarks.`,
       'unavailable',
-      { fit: e.issue.code, ...(e instanceof Refusal ? { nextView: e.details.nextView ?? null } : {}) },
+      { fit: e.issue.code },
     )
   }
 }
+
+async function markedJoin(before: Side, after: Side, landmarks: Landmark[]) {
+  const fit = await fitSpots(before.scan, after.scan, landmarks)
+  const within = (later: XYZ) => reach(fit, move(fit.toEarlier, later))
+  const join: Join = {
+    how: 'landmarks',
+    toEarlier: fit.toEarlier,
+    within,
+    mappings: [],
+    say: `The two were put together from ${landmarks.length} landmarks seen in both, which agree to ${Math.max(0.01, fit.worstMetres).toFixed(2)} m. That is good to about ${Math.max(0.01, fit.uncertaintyMetres).toFixed(2)} m among them, and worse further away.`,
+  }
+  return { join, fit }
+}
+
+type History = { recordings: Parameters<typeof requireUncircular>[2] }
+
+async function requireSavable(place: { id: string; name: string } | null, before: Chosen, after: Chosen) {
+  if (!place)
+    throw invalid(
+      '--save needs a place that holds both recordings. Link them with ./kumo places link PLACE RECORDING.',
+    )
+  const shown = (await places(['show', place.id, before.recordingId])) as unknown as {
+    space: ReturnType<typeof mapSpace> & { stale?: { against: string } }
+  }
+  const { recordings } = (await places(['history', place.id])) as unknown as History
+  requirePlaced(shown.space, after.recordingId, before.recordingId, recordings)
+  if (shown.space.stale)
+    throw new Refusal(
+      'stale_alignment',
+      `${before.name} rests on ${shown.space.stale.against}, which was corrected. Align that recording again first.`,
+      'unavailable',
+      { ...shown.space.stale },
+    )
+  requireUncircular(after.recordingId, before.recordingId, recordings)
+  return shown.space as Extract<ReturnType<typeof mapSpace>, { known: true }>
+}
+
+async function saveMarked(
+  place: { id: string },
+  after: Chosen,
+  target: Awaited<ReturnType<typeof requireSavable>>,
+  landmarks: Landmark[],
+  fit: SpotFit,
+  dryRun: boolean,
+) {
+  const { metresAtPivot, degrees, pivot } = target.uncertainty
+  const centre = move(target.transform, fit.pivot)
+  const metres = added(
+    reach({ uncertaintyMetres: metresAtPivot, uncertaintyDegrees: degrees, pivot }, centre),
+    fit.uncertaintyMetres,
+  )
+  const turn = added(degrees, fit.uncertaintyDegrees)
+  const { changed, mapping, nowStale } = (await places([
+    'map-space',
+    place.id,
+    after.recordingId,
+    `--matrix=${joined(target.transform, fit.toEarlier).join()}`,
+    `--pivot=${centre.join()}`,
+    ...(metres === null ? [] : [`--within-metres=${metres}`]),
+    ...(turn === null ? [] : [`--within-degrees=${turn}`]),
+    `--against=${target.mapping}`,
+    '--by=stated',
+    `--evidence=${sayLandmarks(landmarks, fit)}`,
+    ...(dryRun ? ['--dry-run'] : []),
+  ])) as unknown as {
+    changed: boolean
+    mapping: { id: string; replaces: string | null }
+    nowStale?: string[]
+  }
+  return {
+    changed,
+    mapping: mapping.id,
+    replaces: mapping.replaces,
+    ...(nowStale ? { nowStale } : {}),
+    ...(dryRun ? { dryRun } : {}),
+  }
+}
+
+const joined = (a: number[], b: number[]) =>
+  Array.from({ length: 16 }, (_, i) =>
+    [0, 1, 2, 3].reduce((sum, k) => sum + a[4 * k + (i % 4)] * b[4 * Math.floor(i / 4) + k], 0),
+  )
 
 async function notesOf(recordingId: string): Promise<Notes | null> {
   let raw: string
@@ -420,7 +504,14 @@ async function sizesOn({ opened, scan }: Side, wanted: unknown[]) {
   return out
 }
 
-export type ChangesRequest = { place?: string; earlier?: string; later?: string; sizes?: unknown[] }
+export type ChangesRequest = {
+  place?: string
+  earlier?: string
+  later?: string
+  sizes?: unknown[]
+  landmarks?: unknown
+  save?: 'now' | 'dry-run'
+}
 type Out = { plan?: string | false; photographs?: string | false; most?: number; short?: boolean }
 
 async function choose({ place: query, earlier, later }: ChangesRequest) {
@@ -499,11 +590,31 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
         'request',
       )
   const order = orderOf(first, second)
-  const saved = place ? await savedJoin(place, first, second) : null
+  const landmarks = request.landmarks === undefined ? null : readLandmarks(request.landmarks)
+  if (request.save && !landmarks)
+    throw invalid('--save keeps the fit of landmarks. Give at least 3 with --landmark.')
+  const target = request.save ? await requireSavable(place, first, second) : null
+  const saved = place
+    ? await savedJoin(place, first, second).catch((e) => {
+        if (landmarks && e instanceof Refusal && e.issue.code === 'stale_alignment') return null
+        throw e
+      })
+    : null
   return withSide(first, (before, notesA) =>
     withSide(second, async (after, notesB) => {
-      const join = saved ?? (await computedJoin(before, after))
+      const marked = landmarks ? await markedJoin(before, after, landmarks) : null
+      const join = marked?.join ?? saved ?? (await computedJoin(before, after))
       const compared = await compare(before, after, join)
+      if (target && !compared.relation.confirmed)
+        throw new Refusal(
+          'landmarks_not_confirmed',
+          'Too few walls and things agree with these landmarks, so the fit was not saved. Check them, or give more.',
+          'unavailable',
+        )
+      const kept =
+        marked && target && place && landmarks
+          ? await saveMarked(place, second, target, landmarks, marked.fit, request.save === 'dry-run')
+          : null
       const { list, say } = tell(compared)
       const { planned, skipped } = await plansOn(first.path)
       const elsewhere = await plansElsewhere(held, first)
@@ -597,6 +708,19 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
           mappings: join.mappings,
           laterToEarlier: join.toEarlier.map((v) => tidy(v, 6)),
           withinMetres: join.within([0, 0, 0]),
+          ...(marked
+            ? {
+                landmarks: marked.fit.pairs,
+                medianMetres: marked.fit.medianMetres,
+                worstMetres: marked.fit.worstMetres,
+                error: {
+                  metresAtPivot: marked.fit.uncertaintyMetres,
+                  degrees: marked.fit.uncertaintyDegrees,
+                  pivot: spot(marked.fit.pivot),
+                },
+                saved: kept,
+              }
+            : {}),
         },
         picture: { camera, coordinates: `${first.name}, the earlier recording` },
         ...(pairs ? { photographs: sheet.shown } : {}),
@@ -1165,13 +1289,21 @@ export async function readings(argv: string[]) {
 }
 
 function summary(result: Omit<Awaited<ReturnType<typeof renderChanges>>, 'jpeg' | 'pairs'>, files: string[]) {
-  const { say, standing, readings: taken, notCompared, earlier, later } = result
+  const { say, standing, readings: taken, notCompared, earlier, later, join } = result
+  const kept = join.saved
   return `${[
     ...files,
     ...(files.length ? [''] : []),
     `${earlier.name} (${earlier.recordedAt ?? 'no date'}) and then ${later.name} (${later.recordedAt ?? 'no date'})`,
     '',
     ...say,
+    ...(kept
+      ? [
+          kept.dryRun
+            ? `The fit would be saved as ${kept.mapping}. Nothing was written.`
+            : `The fit ${kept.changed ? 'was' : 'is already'} saved as ${kept.mapping}.`,
+        ]
+      : []),
     ...(standing.length ? ['', 'What still holds'] : []),
     ...standing.map((s) => `  ${s.verdict.padEnd(15)}  ${s.what}. ${s.why.join(' ')}`),
     ...(taken ? ['', 'Readings'] : []),
@@ -1185,7 +1317,15 @@ function summary(result: Omit<Awaited<ReturnType<typeof renderChanges>>, 'jpeg' 
 export async function changes(argv: string[]) {
   const { values, positionals } = parse(
     argv,
-    { plan: text, photographs: text, size: { type: 'string', multiple: true }, json: flag },
+    {
+      plan: text,
+      photographs: text,
+      size: { type: 'string', multiple: true },
+      landmark: { type: 'string', multiple: true },
+      save: flag,
+      'dry-run': flag,
+      json: flag,
+    },
     help,
   )
   if (positionals.length < 1 || positionals.length > 3) throw invalid(help)
@@ -1199,6 +1339,17 @@ export async function changes(argv: string[]) {
       throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
     await requireOutputFolder(out)
   }
+  if (values['dry-run'] && !values.save)
+    throw invalid('Give --dry-run with --save. Without --save nothing is written.')
+  const landmarks = values.landmark?.map((pair) => {
+    const sides = pair
+      .split('/')
+      .map((side) => side.split(',').map((v) => (v.trim() ? Number(v) : Number.NaN)))
+    if (sides.length !== 2 || sides.some((side) => side.length !== 3))
+      throw invalid('Give each --landmark as FRAME,X,Y/FRAME,X,Y, the earlier recording first.')
+    const [earlier, later] = sides.map(([frame, x, y]) => ({ frame, x, y }))
+    return { earlier, later }
+  })
   const sizes = await Promise.all((values.size ?? []).map((s) => readReference(s, 'a saved size')))
   const { places: known } = await listPlaces()
   const isPlace = (name: string) =>
@@ -1220,7 +1371,12 @@ export async function changes(argv: string[]) {
     pairs: __,
     ...result
   } = await renderChanges(
-    { ...request, sizes },
+    {
+      ...request,
+      sizes,
+      ...(landmarks ? { landmarks } : {}),
+      ...(values.save ? { save: values['dry-run'] ? ('dry-run' as const) : ('now' as const) } : {}),
+    },
     {
       plan: values.plan === undefined ? false : resolve(values.plan),
       photographs: values.photographs === undefined ? false : resolve(values.photographs),

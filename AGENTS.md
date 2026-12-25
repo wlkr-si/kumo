@@ -30,7 +30,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Places, clocks and transforms | `core/places.ts`, `cli/places.ts`, `web/places.ts`, [places guide](docs/places.md) |
 | Fitting two recordings together | `core/align.ts`, `core/shell.ts`, `cli/align.ts`, [align guide](docs/align.md) |
 | Router layouts and estimated coverage | `core/network.ts`, `core/drawnetwork.ts`, `cli/network.ts`, `tools/network.mjs`, [network guide](docs/network.md) |
-| What changed, stale plans and sensor readings | `core/changes.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, [changes guide](docs/changes.md) |
+| What changed, stale plans and sensor readings | `core/changes.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, [changes guide](docs/changes.md) |
 | Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, [home guide](docs/home.md) |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, `cli/keep.ts`, `cli/moment.ts`, [ask guide](docs/ask.md) |
 | Website | `site/`, [how it is made](site/README.md) |

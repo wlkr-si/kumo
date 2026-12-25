@@ -43,7 +43,7 @@ const instructions = [
   '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- How rooms connect, a route or distance across them, and where a better view is needed: draw_home with every room, or a place.',
-  '- What changed since the last scan, and which plans are stale: what_changed with the place, or an earlier and a later room. Say what was not looked at before what did not change.',
+  '- What changed since the last scan, and which plans are stale: what_changed with the place, or an earlier and a later room, and with landmarks you mark yourself if it cannot fit them. Say what was not looked at before what did not change.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
@@ -748,17 +748,22 @@ function createServer() {
         return show('network', 'drawn', answer.jpeg, briefNetwork(answer))
       }),
   )
+  const mark = z.strictObject({ frame: z.int(), x: z.int(), y: z.int() })
   server.registerTool(
     'what_changed',
     {
       description:
-        'Compare two recordings of one place: what moved, is gone, is new, is unsure, was not seen again, which walls and doors differ, and which saved names, plans, routes and readings still hold. Give place (its newest recording and the last one before it of the same rooms are taken), or place with earlier and later, or earlier and later alone. Each is a room, or for a place also a time such as 2027-01-05T09:30:00Z. Repeat say in order: what was not looked at comes first. Gone means its place was looked at and is empty. Not seen means nothing is known, so never call it gone or unchanged, and pass on what hid it. Only say that nothing changed about what both recordings saw. Unsure stays unsure: name both candidates. standing gives a verdict and a reason for each saved thing. check again means neither confirmed nor broken, so never call that plan fine. If say names a plan that was not checked, call this again with the recording it names as earlier. Nothing saved is changed. IDs belong to the recording they are listed under. The plan is in the coordinates of the earlier room; photographs are pairs, earlier on the left, numbered as in changes. Readings whose clock is unknown have no order: give the possible ones.',
+        'Compare two recordings of one place: what moved, is gone, is new, is unsure, was not seen again, which walls and doors differ, and which saved names, plans, routes and readings still hold. Give place (its newest recording and the last one before it of the same rooms are taken), or place with earlier and later, or earlier and later alone. Each is a room, or for a place also a time such as 2027-01-05T09:30:00Z. Repeat say in order: what was not looked at comes first. Gone means its place was looked at and is empty. Not seen means nothing is known, so never call it gone or unchanged, and pass on what hid it. Only say that nothing changed about what both recordings saw. Unsure stays unsure: name both candidates. standing gives a verdict and a reason for each saved thing. check again means neither confirmed nor broken, so never call that plan fine. If say names a plan that was not checked, call this again with the recording it names as earlier. If it refuses with unknown_alignment, do not stop: look_over both rooms, find photographs that show the same wall or door, then look_closer at each with grid and zoom, and call this again with landmarks. Mark sharp corners of fixed things, such as a door frame, a window, a hung picture or a socket, never of furniture, in upright original pixels just inside the edge, spread over at least 0.8 m and at different heights, from two walls if you can. If the rooms clearly are not the same place, say so instead. It names a landmark that does not fit: look again and correct it. The landmarks are used for this answer only: say that you marked them. Nothing saved is changed. IDs belong to the recording they are listed under. The plan is in the coordinates of the earlier room; photographs are pairs, earlier on the left, numbered as in changes. Readings whose clock is unknown have no order: give the possible ones.',
       annotations,
       inputSchema: z.strictObject({
         place: z.string().optional().describe('Place name or ID from list_places.'),
         earlier: z.string().optional(),
         later: z.string().optional(),
         sizes: z.array(z.record(z.string(), z.unknown())).max(10).optional().describe('References from measure in the earlier room.'),
+        landmarks: z
+          .array(z.strictObject({ earlier: mark, later: mark, name: z.string().optional() }))
+          .optional()
+          .describe('At least 3, better 5, of the same fixed places in both rooms, when Kumo could not fit them by itself. name says what it is.'),
       }),
     },
     (request) =>
