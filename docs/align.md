@@ -95,7 +95,7 @@ Walls and floor cannot tell two rooms built alike apart. Only what stands in the
 
 For example, a cluttered office may lose or gain many small things. Furniture that was only pushed counts as agreeing when the recordings share walls on all four sides. A large thing carried to another part of the room counts as disagreeing in both places, so enough other furniture has to agree. A dining table in one recording and a sofa in the other, with nothing else in common, is refused.
 
-Two rooms can share a corner and differ in size. So shared walls on four sides are enough, three need one more fixed match, such as a doorway edge, a wall end or three marks, and two need a doorway edge, two wall ends or three marks. Everything else is refused as `weak_overlap`, which says that a room of another size could look the same.
+Two rooms can share a corner and differ in size. So shared walls on four sides are enough, three need a doorway edge or a wall end as well, and two need a doorway edge or two wall ends. Pictures say which wall it is, not how long the room is, so they do not count here. Everything else is refused as `weak_overlap`, which says that a room of another size could look the same.
 
 A scan of any length costs about the same. Two scans of 700 frames, 310 MB each, took 11 seconds and 250 MB of memory on an M1 Max.
 

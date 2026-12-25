@@ -1967,7 +1967,6 @@ const leastHold = 0.02
 const leastWall = 1
 const leastSides = 3
 const nearEnd = 0.6
-const enoughMarks = 3
 const enoughTurns = 2
 
 type Sampled = { recordingId: string; frames: number; ofFrames: number; samples: number; limited: boolean }
@@ -2360,13 +2359,13 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
   const turns = same + openings
   const pinned =
     found.sides > leastSides ||
-    (found.sides === leastSides && (turns > 0 || found.marks >= enoughMarks)) ||
+    (found.sides === leastSides && turns > 0) ||
     (found.sides === leastSides - 1 &&
-      (openings > 0 || same >= enoughTurns || found.marks >= enoughMarks) &&
+      (openings > 0 || same >= enoughTurns) &&
       !misplaced.some((gap) => Math.abs(gap) < nearEnd))
   if (!pinned)
     throw weak(
-      `they share walls on only ${found.sides} ${found.sides === 1 ? 'side' : 'sides'}, too few wall ends, corners or doorways beyond that are at the same place in both, and too few things fixed to those walls match. A room of another size could look the same.`,
+      `they share walls on only ${found.sides} ${found.sides === 1 ? 'side' : 'sides'}, and too few wall ends, corners or doorways beyond that are at the same place in both. A room of another size could look the same.`,
       'Film the shared room until another wall, a doorway or the far end of a shared wall is in view in both.',
     )
   const separate =
