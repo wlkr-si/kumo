@@ -95,6 +95,10 @@ Otherwise it is `cannot_rank`, with a `reason`:
 | `join_unknown` | A recording is joined to the others with an unknown error, whether or not a router or target was named in it |
 | `join_loose` | Moving a recording within the error of its join changes which walls stand between a router and a target |
 
+**Expect `cannot_rank` more often than a ranking.** On generated homes about 1 comparison in 8 was ranked. The walls usually matter more than the places compared, and telling Kumo what they are helps most.
+
+**A router near the edge of a doorway can look much better or worse a few centimetres on**, because this method has no bending round corners. With every wall told to be concrete, moving one 0.15 m changed the estimate by 11 to 16 dB and was ranked. Compare a place a little to each side before you trust such a lead.
+
 When every layout is estimated to reach `enoughDbm` everywhere, the answer says so, because then cable and power matter more than the ranking. It does not say so when a reading is lower, when readings speak against the estimate or when a join is unknown or loose. The default of -67 dBm is what [Cisco plans voice calls for](https://www.cisco.com/en/US/docs/solutions/Enterprise/Mobility/emob30dg/Voice.html).
 
 A phone on a router with a wireless link is counted as no better served than that link.
