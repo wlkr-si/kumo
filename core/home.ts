@@ -692,9 +692,20 @@ function settleWall(readings: WallReading[]): HomeWall {
       .filter((s) => s.to > s.from),
   )
   const groups: OpeningReading[][] = []
+  const isSolidElsewhere = ({ part, kind, width, from, to }: OpeningReading) =>
+    kind === 'opening' &&
+    to - from < settings.passage[0] &&
+    !width?.atLeast &&
+    readings.some(
+      (r) =>
+        r.part !== part &&
+        r.pieces.reduce((sum, p) => sum + (p.status === 'observed' ? Math.max(0, shared(onLine(wall, r, p), { from, to })) : 0), 0) >
+          0.8 * (to - from),
+    )
   for (const reading of readings)
     for (const opening of reading.openings) {
       const placed = { ...opening, ...onLine(wall, reading, opening) }
+      if (isSolidElsewhere(placed)) continue
       const same = groups.find((group) =>
         group.some(
           (o) =>
@@ -822,6 +833,14 @@ function lookAcross(part: Part, [x, z]: Flat, spare: number, heights: number[], 
   })
 }
 
+function isGlassy({ part, normal }: Pick<WallReading, 'part' | 'normal'>, spot: Flat) {
+  const looks = lookAcross(part, spot, settings.seenPast, [0.2, 0.35, 0.5, 0.65, 0.8, 1.1, 1.4, 1.7], normal)
+  while (looks.length && !looks[looks.length - 1].met) looks.pop()
+  looks.pop()
+  const [past, met] = (['past', 'met'] as const).map((what) => looks.reduce((sum, look) => sum + look[what], 0))
+  return past > 1 && past > 0.25 * met
+}
+
 function sawPast(part: Part, spot: Flat, spare: number, normal?: Flat) {
   const looks = lookAcross(part, spot, spare, [0.2, 0.35, 0.5, 0.65, 0.8], normal)
   if (looks.filter(({ past, met }) => met >= past && met).length > 1) return 'met'
@@ -883,8 +902,10 @@ function findLeaves(parts: Part[]): Leaf[] {
         const own = run.length * step <= most + 0.1 ? run : run.filter((n) => n >= past[0] && n <= past[past.length - 1])
         const span = { from: whole.from + own[0] * step, to: whole.from + (own[own.length - 1] + 1) * step }
         if (!past.length || span.to - span.from > most + 0.1) return []
+        const ends: [Flat, Flat] = [point(wall, span.from), point(wall, span.to)]
+        if (wentThrough(other, ends)) return [{ span, by: other }]
         const isPast = past.length >= Math.max(3, 0.55 * own.length)
-        return isPast || wentThrough(other, [point(wall, span.from), point(wall, span.to)]) ? [{ span, by: other }] : []
+        return isPast && share(sightAlong(...ends), (spot) => isGlassy(wall, spot)) < 0.3 ? [{ span, by: other }] : []
       })
     })
   const flat = read.flatMap(({ part, walls }) =>
@@ -2568,14 +2589,9 @@ export function doorSeen(space: Space, door: Doorway) {
 type SeenThrough = { wall: HomeWall; part: Part; ends: [Flat, Flat] }
 
 function findSeenThrough(walls: HomeWall[]): SeenThrough[] {
-  const isSeenPast = (wall: HomeWall, { part, normal }: WallReading, spot: Flat) => {
+  const isInWall = (wall: HomeWall, spot: Flat) => {
     const at = dot(spot, wall.along)
-    if (wall.openings.some((o) => isOpen(o) && at > o.from - 0.1 && at < o.to + 0.1)) return false
-    const looks = lookAcross(part, spot, settings.seenPast, [0.2, 0.35, 0.5, 0.65, 0.8, 1.1, 1.4, 1.7], normal)
-    while (looks.length && !looks[looks.length - 1].met) looks.pop()
-    looks.pop()
-    const [past, met] = (['past', 'met'] as const).map((what) => looks.reduce((sum, look) => sum + look[what], 0))
-    return past > 1 && past > 0.25 * met
+    return !wall.openings.some((o) => isOpen(o) && at > o.from - 0.1 && at < o.to + 0.1)
   }
   const found = walls.flatMap((wall) => {
     const runs = wall.readings.flatMap((reading) =>
@@ -2583,7 +2599,7 @@ function findSeenThrough(walls: HomeWall[]): SeenThrough[] {
         if (status !== 'observed' || to - from < settings.passage[0]) return []
         const spots = sightAlong(point(reading, from), point(reading, to))
         const step = (to - from) / spots.length
-        const past = spots.flatMap((spot, n) => (isSeenPast(wall, reading, spot) ? [{ from: from + n * step, to: from + (n + 1) * step }] : []))
+        const past = spots.flatMap((spot, n) => (isInWall(wall, spot) && isGlassy(reading, spot) ? [{ from: from + n * step, to: from + (n + 1) * step }] : []))
         return united(past)
           .filter((run) => run.to - run.from > 0.9 * settings.passage[0])
           .map((run) => ({ wall, part: reading.part, ends: [point(reading, run.from), point(reading, run.to)] }))
@@ -3255,7 +3271,13 @@ function findPath({ space, open, far }: Walk, starts: number[], goals: number[],
   return { path: path.reverse(), cost }
 }
 
-function surfacesOn({ parts, leaves }: Storey, line: Flat[]) {
+function isSolidAt({ parts, leaves }: Storey, spot: Flat, heights: number[], least: number) {
+  if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)) return false
+  const seen = parts.map((part) => sight(part, spot, heights))
+  return seen.some(({ met }) => met >= least) && !seen.some(({ met, through }) => !met && through >= least)
+}
+
+function surfacesOn(space: Storey, line: Flat[]) {
   const [first, last] = [line[0], line[line.length - 1]]
   return line.slice(1).flatMap((to, n) => {
     const from = line[n]
@@ -3265,9 +3287,7 @@ function surfacesOn({ parts, leaves }: Storey, line: Flat[]) {
       .flatMap(([x, z]): Flat[] => [[x, z], [x + side[0], z + side[1]], [x - side[0], z - side[1]]])
       .filter((spot) => {
         if (gap(spot, first) < 0.15 || gap(spot, last) < 0.15) return false
-        if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)) return false
-        const seen = parts.map((part) => sight(part, spot, [0.3, 0.5, 0.7, 0.9]))
-        return seen.some(({ met }) => met > 1) && !seen.some(({ met, through }) => !met && through > 1)
+        return isSolidAt(space, spot, [0.3, 0.5, 0.7, 0.9], 2)
       })
   })
 }
@@ -3367,7 +3387,8 @@ function onFloor({ space, open, far }: Walk, spot: Spot) {
   const reaches = ({ k }: { k: number }) => {
     const at = centreOf(grid, k)
     const targets = thing ? [nearestIn(thing.corners, at)] : opening ? ends.map((end) => short(at, end)) : [spot.at]
-    return targets.some((to) => !fences.some(([a, b]) => crosses(at, to, a, b)))
+    if (!targets.some((to) => !fences.some(([a, b]) => crosses(at, to, a, b)))) return false
+    return !thing || !isWalledOff(space, thing, at, targets[0])
   }
   const first = near.find(reaches)
   if (!first)
@@ -3379,6 +3400,16 @@ function onFloor({ space, open, far }: Walk, spot: Spot) {
   const beside = near.filter((cell) => cell.away < first.away + 0.3 && reaches(cell))
   const roomy = Math.min(4, beside.reduce((widest, { k }) => Math.max(widest, far[k]), 0))
   return beside.filter(({ k }) => far[k] >= roomy).map(({ k }) => k)
+}
+
+function isWalledOff(space: Storey, thing: ThingReading, from: Flat, to: Flat) {
+  const { grid } = space
+  const top = thing.top - floorOf(thing.part)
+  return sightAlong(from, to).some((spot) => {
+    if (top < 1 && isSolidAt(space, spot, [top + 0.1, top + 0.18], 1)) return true
+    const k = cellAt(grid, spot)
+    return gap(spot, to) > 0.3 && grid.state[k] !== cellState.covered && isSolidAt(space, spot, [0.3, 0.5, 0.7, 0.9], 2)
+  })
 }
 
 const short = (from: Flat, to: Flat) => between(from, to, Math.max(0, 1 - 0.02 / (gap(from, to) || 1)))
