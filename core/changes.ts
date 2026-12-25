@@ -1004,10 +1004,11 @@ async function pairsFor(before: Side, after: Side, relation: Relation, changes: 
   }
   for (const [i, { change, of, points, hidden }] of jobs.entries()) {
     const best = ({ views }: Tally, own: number) => {
-      const worth = (v: View) => v.clear + v.surface + own * v.hidden
+      const worth = (v: View) => v.surface + (own ? v.clear + own * v.hidden : 0)
       const most = Math.max(1, ...views.map(worth))
       const ranked = [...views].sort((p, q) => worth(q) - worth(p)).slice(0, settings.pair)
-      return ranked.map((v) => ({ frame: v.frame, worth: worth(v) / most }))
+      const clear = ranked.filter((v) => worth(v) >= most / 2)
+      return (clear.length ? clear : ranked).map((v) => ({ frame: v.frame, worth: worth(v) / most }))
     }
     const [first, second] = [best(was[i], hidden[0]), best(is[i], hidden[1])]
     let chosen = { a: first[0]?.frame, b: second[0]?.frame, score: -Infinity }
