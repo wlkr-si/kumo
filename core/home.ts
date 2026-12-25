@@ -409,6 +409,7 @@ export type Leaf = {
   id: string
   ends: [Flat, Flat]
   cut?: Span
+  loose?: boolean
   by: Part | 'label' | null
 }
 type ThingReading = {
@@ -908,7 +909,8 @@ function findLeaves(parts: Part[]): Leaf[] {
       return gone.map(({ span: { from, to }, by }) => {
         const span = { from: from < whole.from + 0.2 ? whole.from : from, to: to > whole.to - 0.2 ? whole.to : to }
         const all = span.from === whole.from && span.to === whole.to
-        return { ...leaf, ends: endsOf(span), by, ...(all ? {} : { cut: span }) }
+        const loose = by !== 'label' && by !== part && !isLeaf({ from, to })
+        return { ...leaf, ends: endsOf(span), by, loose, ...(all ? {} : { cut: span }) }
       })
     }),
   )
@@ -2178,7 +2180,12 @@ function findShiftedCorners(walls: HomeWall[]) {
   }
 }
 
-function findMissingWalls(walls: HomeWall[], parts: Part[]) {
+function findMissingWalls(walls: HomeWall[], parts: Part[], leaves: Leaf[]) {
+  for (const { part, id, by, ends, loose } of leaves) {
+    const wall = walls.find((w) => w.readings.some((r) => r.part === part && r.id === id))
+    if (loose && wall && by && by !== 'label')
+      wall.missing.push({ part: by, by: part, metres: gap(...ends), at: between(...ends), beyond: true })
+  }
   for (const wall of walls)
     for (const part of parts) {
       const others = wall.readings.filter((r) => r.part !== part)
@@ -2552,7 +2559,7 @@ function findTaken({ leaves, openings }: Space): Disagreement[] {
     const beside = openings.some(({ ends }) =>
       ends.some((side) => leaf.ends.some((end) => gap(end, side) < settings.hinge + 0.1)),
     )
-    if (leaf.by === 'label' || beside) continue
+    if (leaf.by === 'label' || leaf.loose || beside) continue
     if (told.some((other) => other.part === leaf.part && gap(between(...other.ends), middle) < 0.5)) continue
     told.push(leaf)
   }
@@ -2689,7 +2696,7 @@ function cautionFor({ walls }: Storey, used: Part[]) {
 
 export function buildStorey(parts: Part[]): Storey {
   const space = layOut(parts)
-  findMissingWalls(space.walls, parts)
+  findMissingWalls(space.walls, parts, space.leaves)
   findShiftedCorners(space.walls)
   const things = joinThings(parts, space.leaves)
   for (const thing of things)
