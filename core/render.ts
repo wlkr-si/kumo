@@ -79,6 +79,7 @@ const classColors = [
 ]
 const sun = [0.33, 0.8, 0.5]
 const radians = Math.PI / 180
+const tile = 3
 const round = (v: number) => Math.round(v * 10000) / 10000 + 0
 
 function faceNormals({ positions: p, indices }: Surface) {
@@ -221,11 +222,17 @@ function drawMesh(
   }
 }
 
-function drawCloud({ camera, cut, depth, source, leftOut }: Target, cloud: RoomCloud, rest: boolean) {
+function drawCloud(
+  { camera, cut, depth, source, leftOut }: Target,
+  cloud: RoomCloud,
+  rest: boolean,
+  only?: Uint8Array,
+) {
   const { width, height, pose: m, far } = camera
   const near = rest ? settings.leastNear : camera.near
   const [fx, fy, cx, cy] = camera.intrinsics
   const { positions: p, normals: n, radii } = cloud
+  const reaches = only && tilesOf(only, width, height)
   for (let i = 0; i < radii.length; i++) {
     const at = 3 * i
     const dx = p[at] - m[12],
@@ -250,7 +257,7 @@ function drawCloud({ camera, cut, depth, source, leftOut }: Target, cloud: RoomC
       x1 = Math.min(width - 1, Math.floor(u + rx)),
       y0 = Math.max(0, Math.ceil(v - ry)),
       y1 = Math.min(height - 1, Math.floor(v + ry))
-    if (x0 > x1 || y0 > y1) continue
+    if (x0 > x1 || y0 > y1 || (reaches && !reaches(x0, x1, y0, y1))) continue
     const nx = m[0] * n[at] + m[1] * n[at + 1] + m[2] * n[at + 2],
       ny = m[4] * n[at] + m[5] * n[at + 1] + m[6] * n[at + 2],
       nz = m[8] * n[at] + m[9] * n[at + 1] + m[10] * n[at + 2]
@@ -260,6 +267,7 @@ function drawCloud({ camera, cut, depth, source, leftOut }: Target, cloud: RoomC
       const oy = ((v - y) * d) / fy
       for (let x = x0; x <= x1; x++) {
         const to = y * width + x
+        if (only && !only[to]) continue
         if (rest && (source[to] >= 0 || leftOut[to])) continue
         const ox = ((x - u) * d) / fx
         const rise = -(nx * ox + ny * oy) / tilt
@@ -318,7 +326,61 @@ function backdrop(x: number, y: number, leftOut: number): readonly number[] {
   return (x + y) % 12 < 1 ? [196, 196, 196] : [238, 238, 238]
 }
 
-export function render(camera: PerspectiveCamera, geometry: Geometry, cutY: number | null = null): Render {
+export type Gaps = { wider: RoomCloud; close: (seen: Uint8Array, width: number, height: number) => Uint8Array }
+
+function closeGaps(target: Target, small: PerspectiveCamera, cloud: RoomCloud, { wider, close }: Gaps) {
+  const { camera, cut, source, depth, leftOut } = target
+  const { detail } = settings
+  const seen = new Uint8Array(source.length)
+  for (let k = 0; k < source.length; k++) if (source[k] >= 0) seen[k] = 1
+  const near = close(seen, camera.width, camera.height)
+  const under = targetFor(small, cut)
+  const wanted = new Uint8Array(under.source.length)
+  const each = (use: (k: number, from: number) => void) => {
+    for (let y = 0, k = 0; y < camera.height; y++) {
+      const row = (y >> (detail - 1)) * small.width
+      for (let x = 0; x < camera.width; x++, k++) if (!seen[k]) use(k, row + (x >> (detail - 1)))
+    }
+  }
+  each((k, from) => {
+    if (near[k]) wanted[from] = 1
+  })
+  drawCloud(under, wider, false, wanted)
+  each((k, from) => {
+    if (!near[k] || under.source[from] < 0) return
+    source[k] = under.source[from]
+    depth[k] = under.depth[from]
+    seen[k] = 1
+  })
+  const rest = targetFor(small, cut)
+  wanted.fill(0)
+  each((_, from) => {
+    wanted[from] = 1
+  })
+  drawCloud(rest, cloud, true, wanted)
+  each((k, from) => {
+    leftOut[k] = rest.leftOut[from]
+  })
+}
+
+function tilesOf(mask: Uint8Array, width: number, height: number) {
+  const across = (width >> tile) + 1
+  const tiles = new Uint8Array(across * ((height >> tile) + 1))
+  for (let y = 0, k = 0; y < height; y++)
+    for (let x = 0; x < width; x++, k++) if (mask[k]) tiles[(y >> tile) * across + (x >> tile)] = 1
+  return (x0: number, x1: number, y0: number, y1: number) => {
+    for (let y = y0 >> tile; y <= y1 >> tile; y++)
+      for (let x = x0 >> tile; x <= x1 >> tile; x++) if (tiles[y * across + x]) return true
+    return false
+  }
+}
+
+export function render(
+  camera: PerspectiveCamera,
+  geometry: Geometry,
+  cutY: number | null = null,
+  gaps?: Gaps,
+): Render {
   const { width, height } = camera
   const detail = settings.detail
   const wide = width * detail
@@ -333,7 +395,8 @@ export function render(camera: PerspectiveCamera, geometry: Geometry, cutY: numb
       drawMesh(target, mesh, normals, 'left out')
     } else {
       drawCloud(target, geometry.cloud, false)
-      drawCloud(target, geometry.cloud, true)
+      if (gaps) closeGaps(target, camera, geometry.cloud, gaps)
+      else drawCloud(target, geometry.cloud, true)
       const { colors } = geometry.cloud
       for (let i = 0; i < total; i++)
         if (target.source[i] >= 0)
