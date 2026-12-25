@@ -35,11 +35,13 @@ const settings = {
   least: 6,
   together: 0.1,
   edge: 0.12,
+  atWall: [0.05, 0.1, 0.15, 0.2],
   edgeUp: 0.06,
   edgeDown: 0.1,
 }
 export const edgeOf = 'edge-of-'
 export const endOf = 'end-of-'
+export const flatAt = 'flat-at-'
 export const unlabelled = 'unlabelled'
 const minus = (a: XYZ, b: XYZ): XYZ => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 
@@ -354,7 +356,10 @@ type Lump = { low: number; high: number; cells: Set<string> }
 type Rect = [number, number, number, number]
 export type Body = {
   level: number
-  of: (p: XYZ, normal: XYZ) => { part: 'own' | 'above' | 'beside' } | { part: 'below'; lump: number }
+  of: (
+    p: XYZ,
+    normal: XYZ,
+  ) => { part: 'own' | 'above' | 'beside' } | { part: 'below'; lump: number } | { part: 'flat'; wall: string }
   lumps: Lump[]
   covers: (p: XYZ) => boolean
 }
@@ -476,7 +481,26 @@ function findBody(room: Room, o: RoomObject): Body | null {
     const upper = [...list].filter((key) => Number(key.split(' ')[1]) === last).length
     return list.size > settings.closed * long * tall && upper > settings.closed * long
   })
-  const margins = closed.map((is) => (is ? settings.aside : -0.005))
+  const walls = [0, 1, 2, 3].map((side) => {
+    const axis = side < 2 ? right : front
+    const out = side % 2 ? 1 : -1
+    const normal: XYZ = [axis[0] * out, 0, axis[1] * out]
+    for (const share of [0.5, 0.2, 0.8]) {
+      const u = side < 2 ? [u0, u1][side] : u0 + (u1 - u0) * share
+      const v = side < 2 ? v0 + (v1 - v0) * share : [v0, v1][side - 2]
+      const p: XYZ = [
+        o.box.base[0] + right[0] * u + front[0] * v,
+        floor,
+        o.box.base[2] + right[1] * u + front[1] * v,
+      ]
+      for (const within of settings.atWall) {
+        const wall = structure.lineNear(p, within, normal)
+        if (wall && wall.facing[0] * normal[0] + wall.facing[1] * normal[2] < 0) return wall.id
+      }
+    }
+    return null
+  })
+  const margins = closed.map((is, side) => (is && !walls[side] ? settings.aside : -0.005))
   const cells = new Map<string, Cell>()
   const above = new Set<string>()
   for (const { q, y, normal } of own) {
@@ -491,6 +515,7 @@ function findBody(room: Room, o: RoomObject): Body | null {
   }
   const lumps: Lump[] = []
   const lumpOf = new Map<string, number>()
+  const flatOf = new Map<string, string>()
   for (const group of groupsOf(cells)) {
     const points = group.flatMap((key) => cells.get(key)?.points ?? [])
     const range = (value: (one: (typeof points)[number]) => number) =>
@@ -515,7 +540,15 @@ function findBody(room: Room, o: RoomObject): Body | null {
       by[1 - long] < settings.legReach &&
       reaching > settings.closed &&
       spread[long] > settings.closed * (long === 0 ? u1 - u0 : v1 - v0)
-    if ((leg && !goesOn) || panel) continue
+    if (panel) {
+      const [low, high] = ends[1 - long]
+      const [from, to] = long === 0 ? [v0, v1] : [u0, u1]
+      const side = (long === 0 ? 2 : 0) + (Math.abs(low - from) < Math.abs(to - high) ? 0 : 1)
+      const wall = walls[side]
+      if (wall) for (const key of group) flatOf.set(key, wall)
+      continue
+    }
+    if (leg && !goesOn) continue
     for (const key of group) lumpOf.set(key, lumps.length)
     lumps.push({ low, high, cells: new Set(group) })
   }
@@ -530,7 +563,11 @@ function findBody(room: Room, o: RoomObject): Body | null {
       const q = flat(p)
       if (beside(q, settings.beyond)) return { part: 'beside' }
       if (p[1] > level + settings.overTop) return { part: 'above' }
-      if (p[1] > below + 0.02 || closed[sideOf(q, normal)]) return { part: 'own' }
+      if (p[1] > below + 0.02) return { part: 'own' }
+      const side = sideOf(q, normal)
+      const wall = closed[side] ? walls[side] : flatOf.get(at(q))
+      if (wall) return { part: 'flat', wall }
+      if (closed[side]) return { part: 'own' }
       const lump = lumpOf.get(at(q))
       return lump === undefined ? { part: 'own' } : { part: 'below', lump }
     },
@@ -642,6 +679,7 @@ function leavesOf(room: Room, { ids, with: carried, loose }: Freed): Leaves {
     if (!body) return { as: 'left', who: `${endOf}${o.id}` }
     const found = body.of(p, normal)
     if (found.part === 'own') return own
+    if (found.part === 'flat') return { as: 'left', who: `${flatAt}${found.wall}` }
     if (found.part !== 'below') return left
     const lump = body.lumps[found.lump]
     return lump.low - o.box.base[1] < settings.reachesFloor

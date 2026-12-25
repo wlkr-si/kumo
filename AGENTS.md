@@ -2,7 +2,7 @@
 
 Kumo gives AI agents the ability to see, understand and plan changes to the physical world. Judge a change by the request an agent can now fulfill and the result a person can see.
 
-**Current goal** — [Understand my home](https://github.com/wlkr-si/kumo/milestone/4). An agent can already plan a [router installation](https://github.com/wlkr-si/kumo/issues/64) in one scanned room, with a checked cable route shown on a plan, in 3D and on a photograph. Next it [joins overlapping recordings](https://github.com/wlkr-si/kumo/issues/65) into a home with connected rooms.
+**Current goal** — [Visualize possibilities](https://github.com/wlkr-si/kumo/milestone/6). An agent can already plan a [router installation](https://github.com/wlkr-si/kumo/issues/64), [join recordings](https://github.com/wlkr-si/kumo/issues/65) into a home and [compare two routers](https://github.com/wlkr-si/kumo/issues/66) across it. Next it shows whether a [desk, shelf and lighting](https://github.com/wlkr-si/kumo/issues/68) fit in a scanned room.
 
 The owner records a place and asks a question. Agents handle inspection, alignment, calculations and rendering. Deliver images and supporting data directly to the calling agent. Keep the iPhone focused on capture and reuse external tools such as Blender through Baku where useful. For current operations, see [asking questions](docs/ask.md), [connecting an AI app](docs/connect.md) and [opening a 3D view](docs/view.md).
 

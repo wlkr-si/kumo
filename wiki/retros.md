@@ -124,3 +124,27 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** agents compared two cable runs to one place, not two places. A damaged scan stopped three tools, and my first fix left them silent about it.
 - **Fix:** one line of server instructions, and a reviewer who tried a scan with every section damaged. The demonstration gained a request with a bad idea in it, because nothing in the plain one had to change the plan.
 - **Keep:** judge the reply against the calls that were made, not by how it reads.
+
+## #67 things and visible connections (closed 2026-12-24, #88)
+
+- **Human step-in:** none.
+- **Wrong:** the first two rounds were tuned on generated scenes whose cables were thick enough for the depth sensor. On a real scan eight of eight visible cables could not be followed. The crash on a long scan was also found only there.
+- **Fix:** generated scenes now carry a full photograph beside the small depth picture. The private run comes before the review, not after it.
+- **Slow:** four rounds. The last two chased real cables. A stated stop, "a help for the eye", ended it.
+- **Keep:** false connections are counted first in every sweep, and the reviewer writes new traps each time.
+
+## #66 two routers (closed 2026-12-25, #91)
+
+- **Human step-in:** none.
+- **Faster:** built on the unmerged home plan, so it merged the same hour as #65.
+- **Wrong:** the first version ranked layouts across a join nobody knew, and past readings that contradicted it. The clean demonstration showed neither.
+- **Fix:** the reviewer checked the coefficients at the source and wrote homes with a known answer. Reversed rankings are now counted against the stated odds.
+- **Keep:** a sweep whose truth shares the formulas proves the logic only, and the issue says so.
+
+## #65 a home from separate recordings (closed 2026-12-25, #89)
+
+- **Human step-in:** none.
+- **Slow:** the longest issue of the run, with five rounds on alignment and five on the plan. Each rule that stopped a false join also refused good pairs.
+- **Wrong:** a round that looked better on generated rooms joined only 2 of 6 real pairs. The private run caught it before the review did.
+- **Fix:** the private pairs now run on every candidate, not only the last. The stop was agreed in advance: no false join of really different rooms, and look-alikes that differ in size are a stated limit.
+- **Keep:** split alignment and the plan between two builders with one shared file each way. The merge had one conflict.

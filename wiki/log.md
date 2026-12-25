@@ -79,3 +79,10 @@
 - 2026-12-24 · Finding: asking for even 1 cm of clearance made a cable along a seen wall read almost all unknown. Agents are told to leave clearance out for a cable that runs along a surface.
 - 2026-12-24 · Finding: two identically built rooms with different furniture were joined as one (#65), because one moved piece of any size was forgiven. On a real scan the opposite happened: 2 to 4 cm of ceiling drift was read as a hole.
 - 2026-12-24 · Finding: a real cable is under a pixel wide in the small picture stored with each depth frame, so tracing (#67) needs the full photograph.
+- 2026-12-24 · Merged things and visible connections (#67) as #88 (wlkr-si/kumo@37e2aef). Closed it and milestone 09. Built by Opus 5.6, reviewed by Sonnet 5.6.
+- 2026-12-24 · Decided `verified` stays strict although 14 of 32 true connections in clean scenes read `unproven`. A wrong connection costs more than an honest "cannot tell".
+- 2026-12-24 · Decided photograph tracing stops at a help for the eye. On a real scan seven of eight picks came back marked and none was proven, and later milestones need the list of things, not longer traces.
+- 2026-12-24 · Decided the wall limit for joining recordings (#65) stays at 3.5 cm. 4.5 cm would join about 26 more of 1,012 good pairs, and leave 5 mm before a room 5 cm longer passes.
+- 2026-12-24 · Started #68, and #66 on the unmerged home plan branch, so the network work is ready when #65 merges.
+- 2026-12-25 · Merged the joined home (#65) as #89 (wlkr-si/kumo@41f6477) and the two-router comparison (#66) as #91 (wlkr-si/kumo@ec9e42e). Closed #66 and milestone 08. See [milestone-08](milestone-08.md).
+- 2026-12-25 · The 598 blind pairs of #65 were repeated on main with the same result. Closed #65 and milestone 07. See [milestone-07](milestone-07.md). Milestone 10 is next.
