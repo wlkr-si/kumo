@@ -539,7 +539,7 @@ export async function drawFit(
             told: [
               ...(taken.ids.length
                 ? [
-                    `${out.length ? 'Taken out' : 'Moved'}: ${listed(taken.ids)}. What stood behind was never scanned.`,
+                    `${out.length ? 'Taken out' : 'Moved'}: ${listed(taken.ids)}. What stood behind was never scanned. The rest of what stands there is still shown.`,
                   ]
                 : []),
               ...hung.map((text) => `${text}.`),

@@ -5,6 +5,8 @@ import {
   type Bounds,
   clusters,
   eachSample,
+  edgeOf,
+  endOf,
   enclosure,
   type Freed,
   freedBy,
@@ -90,6 +92,14 @@ const settings = {
   most: 0.05,
   walkError: 0.07,
   kept: 12,
+  offWall: 0.03,
+  stripe: 0.05,
+  stands: 0.01,
+  foot: 0.15,
+  behind: 0.12,
+  fringe: 0.04,
+  pastContact: 0.038,
+  fringeShare: 0.3,
 }
 const round = (v: number) => Math.round(v * 1000) / 1000 + 0
 const spot = (p: XYZ) => p.map(round) as XYZ
@@ -166,6 +176,12 @@ function probesOf(items: Item[], front: number[], sideReach: number) {
       const offset = local(whole, solid.centre)
       const before = probes.length
       const every = [0, 1, 2].map((k) => steps(2 * solid.half[k], settings.solidStep))
+      if (
+        rests.back &&
+        solid.half[2] > settings.contact &&
+        Math.abs(offset[2] - solid.half[2] + whole.half[2]) < 0.01
+      )
+        every[2].push(settings.pastContact - solid.half[2])
       for (const x of every[0])
         for (const y of every[1])
           for (const z of every[2]) {
@@ -221,6 +237,8 @@ type Seen = {
   chairs: Set<string>
   hiddenBy: (p: XYZ) => { who: string; goes: boolean }
   floor: (x: number, z: number) => number
+  off: ('seen' | 'hidden' | null)[]
+  outline: (p: XYZ) => boolean
 }
 
 const isWall = (who: string) => /^(wall-|a wall|a window|a door)/.test(who)
@@ -229,6 +247,57 @@ const called = (who: string) =>
 const plainName = (who: string) => (who.startsWith(unlabelled) ? unlabelled : who)
 const listed = (all: string[]) =>
   all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all[all.length - 1]}` : (all[0] ?? '')
+
+function standsOff({ e, whole, solids }: Item, near: Near[], staying: Near[]) {
+  const rests = e.rests ?? {}
+  if (!rests.back || !isWall(rests.back)) return null
+  const { half } = whole
+  const at = (v: number) => Math.floor(v / settings.stripe)
+  const touching = solids.flatMap((solid) => {
+    const offset = local(whole, solid.centre)
+    return offset[2] - solid.half[2] < settings.offWall - half[2] ? [{ half: solid.half, offset }] : []
+  })
+  const depths: number[] = []
+  const cells = new Map<string, number[]>()
+  const columns = new Set<number>()
+  for (const { at: p, who } of [...near, ...staying]) {
+    const q = local(whole, p)
+    const into = q[2] + half[2]
+    const up = q[1] + half[1]
+    if (Math.abs(into) > settings.nearSurface || Math.abs(q[0]) > half[0] + 0.02) continue
+    if (up > 0.02 && up < settings.foot) columns.add(at(q[0]))
+    if (who === 'floor') continue
+    if (isWall(who) && up > 0.3) depths.push(into)
+    if (rests.bottom === 'floor' && up < 0.04) continue
+    const over = touching.some(({ half, offset }) =>
+      [0, 1].every((k) => Math.abs(q[k] - offset[k]) < half[k] + 0.02),
+    )
+    if (!over) continue
+    const key = `${at(q[0])} ${at(q[1])}`
+    const list = cells.get(key)
+    if (list) list.push(into)
+    else cells.set(key, [into])
+  }
+  const middle = (all: number[]) => all.sort((a, b) => a - b)[all.length >> 1] ?? 0
+  const wall = Math.max(0, middle(depths))
+  let out = 0
+  for (const list of cells.values())
+    if (list.length >= settings.least && middle(list) - wall > settings.stands) out++
+  if (out >= 2) return 'seen'
+  if (rests.bottom !== 'floor') return null
+  const hidden = touching.some(({ half: own, offset }) => {
+    if (offset[1] - own[1] + half[1] > settings.foot) return false
+    let missed = 0,
+      run = 0
+    const [from, to] = [at(offset[0] - own[0]), at(offset[0] + own[0] - 0.001)]
+    for (let k = from; k <= to; k++) {
+      run = columns.has(k) ? 0 : run + 1
+      missed = Math.max(missed, run)
+    }
+    return missed >= Math.min(2, to - from + 1)
+  })
+  return hidden ? 'hidden' : null
+}
 
 async function gather(
   room: Room,
@@ -256,16 +325,21 @@ async function gather(
   const hash = new Hash(0.05),
     goneHash = new Hash(settings.nearSurface),
     chairHash = new Hash(settings.nearSurface)
-  const cleared = listed(freed.roots)
+  const cleared = listed(
+    freed.roots.filter((id) => !freed.ids.has(set.objects.find((o) => o.id === id)?.on ?? '')),
+  )
+  const edges: Near[] = []
   eachSample(room, bounds, settings.sample, (p, normal, t) => {
     if (!hash.add(p, all.length)) return
     const left = leaves.of(t, p, normal)
     const holder = set.owner[t] < 0 ? null : set.objects[set.owner[t]].id
-    if (left && (left.as === 'own' || left.as === 'on top')) {
-      if (left.as === 'own' && holder) enclosed.add(holder, p)
+    if (left?.as === 'own') {
+      if (holder) enclosed.add(holder, p)
       goneHash.add(p, all.length)
+      const edge = leaves.edge(p)
+      if (edge) edges.push({ at: p, who: edge.who, normal, sure: false, mesh: true, as: 'left' })
       all.push({ at: p, who: cleared, normal, sure: true, mesh: true, goes: true })
-    } else if (left && (left.as === 'left' || left.as === 'under'))
+    } else if (left)
       all.push({ at: p, who: left.who, normal, sure: false, mesh: true, as: left.as, high: left.high })
     else {
       if (holder && freed.loose.has(holder)) chairHash.add(p, all.length)
@@ -280,7 +354,7 @@ async function gather(
     0.06,
   )
   const near: Near[] = [],
-    staying: Near[] = []
+    staying: Near[] = edges
   const put = (one: Near) => (one.as ? staying : near).push(one)
   for (const one of all) if (!one.goes) put(one)
   for (const cell of cells) {
@@ -300,6 +374,7 @@ async function gather(
       continue
     }
     const left = leaves.loose(at, normal)
+    if (left?.as === 'own') continue
     const wall = structure.wallNear(at, from ? 0.06 : 0.04, normal)
     if (left) put({ ...one, who: left.who, as: left.as, high: left.high, sure: false })
     else put({ ...one, who: wall ?? (from && isWall(from.who) ? unlabelled : nameOf(at, normal, -1)) })
@@ -313,9 +388,8 @@ async function gather(
   }
   const unknown = Uint8Array.from(probes, ({ p, under, solid }, i) => {
     if (under || spans[i].open[0]) return 0
-    if (goneHash.nearest(p) >= 0) return 0
     if (solid < 0 && chairHash.nearest(p) >= 0) return 0
-    return enclosed.inside(p) ? 0 : 1
+    return leaves.covers(p) && (goneHash.nearest(p) >= 0 || enclosed.inside(p)) ? 0 : 1
   })
   const lonely = new Hash(0.17, true)
   for (const [i, { p }] of probes.entries()) if (unknown[i]) lonely.add(p, i)
@@ -346,6 +420,9 @@ async function gather(
     chairs: freed.loose,
     hiddenBy,
     floor: structure.floor,
+    off: items.map((item) => standsOff(item, near, staying)),
+    outline: (p) =>
+      set.objects.some((o) => freed.ids.has(o.id) && insideBox({ ...o.box, height: 9 }, p, settings.behind)),
   }
 }
 
@@ -433,12 +510,35 @@ type Group = {
   some: Near[]
 }
 
+function fringeOf({ e, whole }: Item, points: Near[]) {
+  if (!isWall(e.rests?.back ?? '')) return () => false
+  const { half } = whole
+  const cells = new Map<string, [number, number]>()
+  const into = (q: XYZ) => q[2] + half[2]
+  const at = (q: XYZ) => `${Math.floor(q[0] / 0.1)} ${Math.floor(q[1] / 0.1)}`
+  for (const one of points) {
+    const q = local(whole, one.at)
+    const deep = into(q)
+    if (deep < settings.stands || deep > settings.nearSurface) continue
+    if (Math.abs(q[0]) > half[0] || Math.abs(q[1]) > half[1]) continue
+    const known = cells.get(at(q)) ?? [0, 0]
+    known[deep < settings.contact ? 0 : 1]++
+    cells.set(at(q), known)
+  }
+  return (q: XYZ) => {
+    if (into(q) > settings.fringe) return false
+    const [skin, past] = cells.get(at(q)) ?? [0, 0]
+    return past < settings.fringeShare * (skin + past)
+  }
+}
+
 function inside(seen: Seen, n: number, points: Near[]) {
   const { e, whole, solids } = seen.items[n]
   const rests = e.rests ?? {}
   const groups = new Map<string, Group>()
   const far = Math.hypot(...whole.half)
   const shapes = solids.map((solid) => ({ solid, offset: local(whole, solid.centre) }))
+  const fringe = fringeOf(seen.items[n], points)
   for (const one of points) {
     if (one.who === 'floor' && !one.sure) continue
     const d = minus(one.at, whole.centre)
@@ -452,7 +552,7 @@ function inside(seen: Seen, n: number, points: Near[]) {
       if (rests[side] === one.who && k !== 2 && into < settings.ownWall && flat > settings.facing) return true
       return into < settings.contact && (whole.half[k >> 1] > settings.thin || flat > settings.sloping)
     })
-    if (contact) continue
+    if (contact || fringe(q)) continue
     for (const { solid, offset } of shapes) {
       const inner = Math.min(...q.map((v, k) => solid.half[k] - Math.abs(v - offset[k])))
       if (inner <= 0.001) continue
@@ -665,6 +765,7 @@ export type FitItem = {
   settle: string[]
   unseen: Unseen[]
   tryMoving?: { shift: Shift; say: string }
+  offWall?: { metres: number; because: string; wall: string }
 }
 
 const words: Record<Side, string> = {
@@ -761,16 +862,20 @@ function toldHit(seen: Seen, n: number, hit: ReturnType<typeof hitsOf>[number], 
   const { whole, e } = seen.items[n]
   const { who, side, metres, error, certain, size, deep } = hit
   const thing = called(who)
-  const where = `${whereOf(seen, whole, deep.at, side)}${photo(at)}`
+  const own = isWall(who) && Object.values(e.rests ?? {}).includes(who)
+  const goes = own && !certain && seen.outline(deep.at) ? `, or it is the back edge of ${seen.cleared}` : ''
+  const where = `${whereOf(seen, whole, deep.at, side)}${photo(at)}${goes}`
   const high = Math.min(size, metres + error)
   const opposite = e.rests?.[facingSide[side]]
   if (!certain) {
     const few = metres > error ? ', though too few readings show it' : `, by up to ${len(high)}`
+    if (own) return `something may stick out of ${thing} there${few}, ${where}`
     return side === 'bottom' && e.rests?.bottom
       ? `${thing} may stick up under it${few}, ${where}`
       : `${thing} may be in the way${few}, ${where}`
   }
   const likely = `likely ${range(Math.max(0, metres - error), high)}`
+  if (own) return `something sticks out of ${thing} by ${len(metres)} (${likely}), ${where}`
   if (metres > 0.98 * size) return `it would stand where ${thing} is, ${where}`
   if (side === 'bottom' && e.rests?.bottom)
     return who === 'floor'
@@ -784,13 +889,17 @@ function toldHit(seen: Seen, n: number, hit: ReturnType<typeof hitsOf>[number], 
 }
 
 async function fitOf(seen: Seen, n: number, limits: number[]) {
-  const { items, probes, spans, cleared } = seen
+  const { items, probes, spans, cleared, freed } = seen
   const { e, whole, solids, name } = items[n]
   const why: FitItem['why'] = []
   const asks: Ask[] = []
   const rests = e.rests ?? {}
   const hits = hitsOf(seen, n).sort((a, b) => Number(b.certain) - Number(a.certain) || b.metres - a.metres)
-  const sides = sideNames.map((_, k) => clearanceOf(seen, n, k, limits[k]))
+  const off = seen.off[n] ? settings.offWall : 0
+  const sides = sideNames.map((side, k) => {
+    const one = clearanceOf(seen, n, k, limits[k])
+    return side === 'front' && !one.touches ? { ...one, low: Math.max(0, one.low - off) } : one
+  })
   const runsInto: Hit[] = []
   for (const hit of hits) {
     if (runsInto.length >= settings.hits) break
@@ -846,23 +955,32 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     why.push({ code: 'too_close', say: `${upper(unsure[0].say)}.` })
     for (const { side, what } of unsure)
       asks.push(
-        side === 'bottom' && rests.bottom
+        isWall(what) && Object.values(rests).includes(what)
           ? {
-              key: 'floor',
+              key: `ledge ${what}`,
               rank: 2,
-              say: `Check that nothing sticks up from the floor where ${name} goes.`,
+              say: `Look whether anything sticks out of ${what} where ${name} goes.`,
             }
-          : tape(sideNames.indexOf(side), what),
+          : side === 'bottom' && rests.bottom
+            ? {
+                key: 'floor',
+                rank: 2,
+                say: `Check that nothing sticks up from the floor where ${name} goes.`,
+              }
+            : tape(sideNames.indexOf(side), what),
       )
   }
   for (const [k, side] of sides.entries()) {
     const { metres, error, to, touches } = side
     if (touches || metres === null || 'proposed' in side || !to || seen.chairs.has(to)) continue
-    if (metres > error || runsInto.some((hit) => hit.side === side.side || hit.what === plainName(to)))
+    if (
+      metres > error + (side.side === 'front' ? off : 0) ||
+      runsInto.some((hit) => hit.side === side.side || hit.what === plainName(to))
+    )
       continue
     why.push({
       code: 'too_close',
-      say: `${upper(called(to))} is ${len(metres)} away ${words[side.side]}, and this scan can be out by ${len(error)}.`,
+      say: `${upper(called(to))} is ${len(metres)} away ${words[side.side]}, and this scan can be out by ${len(error)}${side.side === 'front' && off ? `, and it may stand up to ${len(off)} off the wall` : ''}.`,
     })
     asks.push(tape(k, to))
   }
@@ -881,7 +999,13 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
   }
   const stays = inside(seen, n, seen.staying).groups.sort((a, b) => b.count - a.count)
   const under = stays.filter(({ as }) => as === 'under')
-  const left = stays.filter(({ as }) => as === 'left')
+  const carried = stays.filter(({ who }) => freed.with.includes(who)).map(({ who }) => who)
+  const ends = stays.find(({ who }) => who.startsWith(endOf))
+  const left = stays.filter(
+    ({ as, who }) =>
+      as === 'left' && !who.startsWith(edgeOf) && !who.startsWith(endOf) && !carried.includes(who),
+  )
+  const edge = stays.find(({ who }) => who.startsWith(edgeOf))
   const clearing: Ask = {
     key: 'clear',
     rank: 0,
@@ -905,14 +1029,40 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     })
     asks.push(clearing)
   }
+  if (ends) {
+    const id = ends.who.slice(endOf.length)
+    why.push({
+      code: 'left_there',
+      say: `Kumo cannot tell where ${id} ends and what is only joined to it in the scan, so it does not count ${id} as gone.`,
+    })
+    asks.push(clearing)
+  }
+  if (carried.length) {
+    const one = carried.length === 1
+    why.push({
+      code: 'left_there',
+      say: `${upper(listed(carried))} ${one ? 'stands' : 'stand'} on ${cleared} or just above it: ${one ? 'does it' : 'do they'} go too?`,
+    })
+    asks.push(clearing)
+  }
   if (left.length) {
     const [{ who, deep, some }] = left
+    const others = [...new Set(left.map((one) => plainName(one.who)))].filter((one) => one !== plainName(who))
+    const more = others.length ? ` Is ${listed(others.slice(0, 3).map(called))} too?` : ''
     const at = await seenBest(seen, [deep, ...some])
     why.push({
       code: 'left_there',
       say: who.startsWith(unlabelled)
-        ? `Something the phone did not label is seen where ${cleared} stands, ${whereOf(seen, whole, deep.at)}${photo(at)}: is it part of what goes?`
-        : `${upper(who)} reaches into where ${cleared} stands, ${whereOf(seen, whole, deep.at)}${photo(at)}: does that part go too?`,
+        ? `Something the phone did not label is seen where ${cleared} stands, ${whereOf(seen, whole, deep.at)}${photo(at)}: is it part of what goes?${more}`
+        : `${upper(who)} reaches into where ${cleared} stands, ${whereOf(seen, whole, deep.at)}${photo(at)}: does that part go too?${more}`,
+    })
+    asks.push(clearing)
+  }
+  if (edge) {
+    const at = await seenBest(seen, [edge.deep, ...edge.some])
+    why.push({
+      code: 'left_there',
+      say: `Something sticks out of ${edge.who.slice(edgeOf.length)} ${whereOf(seen, whole, edge.deep.at)}${photo(at)}, or it is the back edge of ${cleared}.`,
     })
     asks.push(clearing)
   }
@@ -941,7 +1091,10 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     )
     if (assumed.length) {
       const list = assumed.map((side) => `${side} of ${say(product.size[side].metres)} m`).join(' and ')
-      why.push({ code: 'assumed_size', say: `Its ${list} is assumed, not read from a source.` })
+      why.push({
+        code: 'assumed_size',
+        say: `The ${list} of ${name} ${assumed.length === 1 ? 'is' : 'are'} assumed, not read from a source.`,
+      })
       asks.push({
         key: `size ${name}`,
         rank: 3,
@@ -1037,11 +1190,13 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
         ? `${listed(chairs.map(({ who }) => who))} stands there: move it and look at the place first`
         : under.length
           ? `what stands under ${cleared} has to move first`
-          : stays.length
+          : left.length || carried.length || ends
             ? 'something seen there may stay, so check that first'
-            : why.length
-              ? why[0].say.charAt(0).toLowerCase() + why[0].say.slice(1).replace(/\.$/, '')
-              : ''
+            : edge
+              ? `look at the wall behind ${cleared} first`
+              : why.length
+                ? why[0].say.charAt(0).toLowerCase() + why[0].say.slice(1).replace(/\.$/, '')
+                : ''
   const lead =
     answer === 'fits'
       ? `${name} fits.`
@@ -1049,7 +1204,7 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
         ? `${name} does not fit there: ${certain[0].say}.`
         : why[0].code === 'too_close'
           ? `Kumo cannot tell whether ${name} fits: ${why[0].say.charAt(0).toLowerCase()}${why[0].say.slice(1)}`
-          : `Kumo cannot tell whether ${name} fits: nothing it saw is in the way${once}, but ${look}.`
+          : `Kumo cannot tell whether ${name} fits: nothing ${edge ? 'else ' : ''}it saw is in the way${once}, but ${look}.`
   asks.sort((a, b) => a.rank - b.rank)
   const item: FitItem = {
     id: e.id,
@@ -1061,6 +1216,7 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     why,
     settle: certain.length ? [] : [...new Set(asks.map((ask) => ask.say))].slice(0, settings.settle),
     unseen: unseen.slice(0, 4),
+    ...(off ? { offWall: { metres: off, because: seen.off[n] as string, wall: rests.back as string } } : {}),
   }
   return { item, sides, moving, asks: certain.length ? [] : asks }
 }
@@ -1160,7 +1316,7 @@ function frontRoom(seen: Seen, n: number, reach: number) {
       best = { near: score, seen: known, at: middle, who: metres <= Math.min(known, reach) ? who : '' }
   }
   const error = errorOver(2 * hz + best.near, !!e.moves)
-  const low = Math.max(0, best.who ? best.near - error : best.near)
+  const low = Math.max(0, (best.who ? best.near - error : best.near) - (seen.off[n] ? settings.offWall : 0))
   return {
     low,
     high: best.who ? best.near + error : null,
@@ -1248,7 +1404,7 @@ function walkTo(seen: Seen, goal: XYZ) {
     const k = indexOf(p[0], p[2])
     if (k >= 0) solid[k] = 1
   })
-  for (const { solids } of items)
+  for (const [n, { solids }] of items.entries())
     for (const s of solids) {
       if (s.centre[1] - s.half[1] > floor + 1.8 || s.centre[1] + s.half[1] < floor + 0.12) continue
       const steps = [Math.ceil((2 * s.half[0]) / 0.04), Math.ceil((2 * s.half[2]) / 0.04)]
@@ -1257,6 +1413,10 @@ function walkTo(seen: Seen, goal: XYZ) {
           const p = placed(s, [(i / steps[0] - 0.5) * 2 * s.half[0], 0, (j / steps[1] - 0.5) * 2 * s.half[2]])
           const k = indexOf(p[0], p[2])
           if (k >= 0) solid[k] = 1
+          if (!seen.off[n] || j < steps[1]) continue
+          const further = p.map((v, a) => v + s.axes[2][a] * settings.offWall)
+          const next = indexOf(further[0], further[2])
+          if (next >= 0) unsure[next] = 1
         }
     }
   const widest = (blocked: (k: number) => boolean) => {
@@ -1419,14 +1579,15 @@ function frontChecks(seen: Seen, n: number, rules: Rules): Check[] {
       const gap = Math.min(...off)
       if (overlap < 0.05 || gap < -0.05 || gap > rules.walkMetres || Math.max(...off) < 0) continue
       const error = errorOver(gap, false)
+      const least = Math.max(0, gap - error - (seen.off[n] ? settings.offWall : 0))
       return [
         {
           check: 'front',
           of: name,
           answer: 'cannot tell',
-          low: round(Math.max(0, gap - error)),
+          low: round(least),
           high: round(gap + error),
-          say: `${name} leaves ${range(Math.max(0, gap - error), gap + error)} in front of ${o.id}, and the scan does not say whether ${o.id} has doors or drawers.`,
+          say: `${name} leaves ${range(least, gap + error)} in front of ${o.id}, and the scan does not say whether ${o.id} has doors or drawers.`,
           settle: `Check that anything that opens on the front of ${o.id} still can.`,
         },
       ]
@@ -1567,7 +1728,7 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
           answer: 'no',
           high: round(above.low),
           wanted: round(tallest.box.height),
-          say: `${upper(tallest.id)}, which stood on ${seen.cleared}, is ${say(tallest.box.height)} m high and would not go between ${name} and ${called(above.to)}.`,
+          say: `${upper(tallest.id)}, which stands on ${seen.cleared}, is ${say(tallest.box.height)} m high and would not go between ${name} and ${called(above.to)}.`,
         })
     }
     checks.push(...openingChecks(seen, item, rules), ...frontChecks(seen, n, rules))
@@ -1719,7 +1880,7 @@ async function workOut(checker: Checker, given: Document, deep: number) {
   const notes = [
     ...(freed.with.length
       ? [
-          `${listed(freed.with)} stood on ${cleared}, so ${freed.with.length === 1 ? 'it goes' : 'they go'} too.`,
+          `${upper(listed(freed.with))} ${freed.with.length === 1 ? 'stands' : 'stand'} on ${cleared} or just above it, and ${freed.with.length === 1 ? 'stays' : 'stay'} in the check and the pictures. Put ${freed.with.length === 1 ? 'it' : 'them'} in takeOut as well if ${freed.with.length === 1 ? 'it goes' : 'they go'} too.`,
         ]
       : []),
     ...(cleared && checks.length
@@ -1736,6 +1897,11 @@ async function workOut(checker: Checker, given: Document, deep: number) {
       ? ['A scan cannot show what is inside a wall or whether it can carry a load.']
       : []),
   ]
+  for (const { name, answer, offWall } of all)
+    if (offWall && answer === 'cannot tell')
+      notes.push(
+        `${name} may stand up to ${len(offWall.metres)} off ${offWall.wall}. The free floor in front of it is counted that way.`,
+      )
   const past = sides.map((own) => own.map((side) => ('past' in side ? side.past : null)))
   return { answer, usable, items: all, checks, notes, withThem: freed.with, past, asks }
 }
@@ -1896,7 +2062,9 @@ export function briefFit(fit: Fit) {
       : []
   })
   const reasons = (code: Reason) =>
-    fit.items.flatMap(({ why }) => why.filter((one) => one.code === code).map((one) => one.say)).slice(0, 1)
+    fit.items
+      .flatMap(({ why }) => why.filter((one) => one.code === code).map((one) => one.say))
+      .slice(0, code === 'left_there' ? 2 : 1)
   const rest = fit.items.flatMap(({ name, answer, runsInto, tryMoving }) => [
     ...(answer === 'does not fit'
       ? runsInto
@@ -1906,21 +2074,53 @@ export function briefFit(fit: Fit) {
       : []),
     ...(tryMoving ? [tryMoving.say] : []),
   ])
+  const wrong = failing.filter((check) => check.answer === 'no')
   const lines = [
     ...rest,
     ...(misses ? [] : [...reasons('move_first'), ...reasons('left_there'), ...reasons('chair')]),
-    ...failing.map((check) => check.say),
+    ...failing.filter((check) => check.answer !== 'no').map((check) => check.say),
     ...(misses ? [] : [summary, ...around]),
   ].filter(Boolean)
-  const spoken: string[] = []
   const same = new Map<string, string[]>()
   for (const { name, answer, say } of fit.items) {
-    const key = answer === 'cannot tell' ? say.replace(name, '\u0000') : say
+    const key =
+      answer === 'cannot tell' ? say.replace(name, '\u0000').replace('nothing else it', 'nothing it') : say
     same.set(key, [...(same.get(key) ?? []), name])
   }
-  for (const [key, names] of same)
-    spoken.push(key.replace('\u0000', () => listed(names).replace(/ and /g, ' or ')))
-  let count = spoken.reduce((sum, line) => sum + sentences(line), 0)
+  const either = (names: string[]) => listed(names).replace(/ and ([^,]*)$/, ' or $1')
+  const verdicts = [...same].map(([key, names]) => {
+    const more = fit.items.some(({ name, say }) => names.includes(name) && say.includes('nothing else it'))
+    return key
+      .replace('\u0000', () => either(names))
+      .replace('nothing it', more ? 'nothing else it' : 'nothing it')
+  })
+  const standing = fit.items.filter(({ answer, offWall }) => answer === 'fits' && offWall)
+  const must = [
+    ...(standing.length
+      ? [
+          `${fit.items.length === 1 ? 'It' : listed(standing.map(({ name }) => name))} may stand up to ${len(settings.offWall)} off the wall.`,
+        ]
+      : []),
+    ...fit.items.flatMap(({ why }) => why.filter((one) => one.code === 'assumed_size').map((one) => one.say)),
+    ...wrong.map((check) => check.say),
+  ]
+  const total = (all: string[]) => all.reduce((sum, line) => sum + sentences(line), 0)
+  const joined = (all: string[]) =>
+    all.length ? [`${all.map((line) => line.replace(/\.$/, '')).join('; ')}.`] : []
+  const having = (answer: Answer) => fit.items.filter((item) => item.answer === answer)
+  const tight = total([...verdicts, ...must]) > settings.sentences
+  const [good, bad, open] = [having('fits'), having('does not fit'), having('cannot tell')]
+  const spoken = tight
+    ? [
+        ...joined(bad.map((item) => item.say)),
+        ...(open.length
+          ? [open[0].say.replace(open[0].name, () => either(open.map(({ name }) => name)))]
+          : []),
+        ...(good.length > 1 ? [`${listed(good.map(({ name }) => name))} fit.`] : good.map(({ say }) => say)),
+      ]
+    : verdicts
+  spoken.push(...(total([...spoken, ...must]) > settings.sentences ? joined(must) : must))
+  let count = total(spoken)
   for (const line of new Set(lines)) {
     const more = sentences(line)
     if (count + more > settings.sentences) continue
@@ -1985,8 +2185,7 @@ export function takenAway(room: Room, document: Document) {
       high: [bounds[3] + 0.1, top + 0.15, bounds[5] + 0.1],
     }
     eachSample(room, region, 0.025, (p, normal, t) => {
-      const as = leaves.of(t, p, normal)?.as
-      hash.add(p, gone.push(as === 'own' || as === 'on top') - 1)
+      hash.add(p, gone.push(leaves.of(t, p, normal)?.as === 'own' && !leaves.edge(p)) - 1)
     })
   }
   const taller = out.map((o) => ({ ...o.box, height: o.box.height + 0.1 }))

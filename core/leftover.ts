@@ -10,8 +10,16 @@ const settings = {
   hollow: 0.25,
   contact: 0.03,
   stoodOn: 0.1,
-  partReach: 0.12,
   underTop: 0.12,
+  overTop: 0.03,
+  beyond: 0.035,
+  aside: 0.05,
+  closed: 0.6,
+  reaches: 0.05,
+  topShare: 0.25,
+  topLike: 0.9,
+  jut: 0.08,
+  jutRun: 0.1,
   legReach: 0.14,
   panel: 0.09,
   floorCell: 0.25,
@@ -26,10 +34,14 @@ const settings = {
   reachesFloor: 0.14,
   least: 6,
   together: 0.1,
+  edge: 0.12,
+  edgeUp: 0.06,
+  edgeDown: 0.1,
 }
+export const edgeOf = 'edge-of-'
+export const endOf = 'end-of-'
 export const unlabelled = 'unlabelled'
 const minus = (a: XYZ, b: XYZ): XYZ => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-const dot = (a: XYZ, b: XYZ) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 export class Hash {
   private cells = new Map<number, number[]>()
@@ -148,7 +160,7 @@ export function freedBy(room: Room, document: Document): Freed {
     ...(document.takeOut ?? []).map((t) => t.object),
     ...document.equipment.flatMap((e) => (e.moves ? [e.moves.object] : [])),
   ])
-  const named = new Set(ids)
+  const going = new Set(ids)
   const restsOn = (o: RoomObject, id: string) => {
     const holder = set.objects.find((other) => other.id === id)
     return !!holder && o.box.base[1] < topOf(holder) + settings.stoodOn
@@ -156,16 +168,16 @@ export function freedBy(room: Room, document: Document): Freed {
   for (let grew = true; grew; ) {
     grew = false
     for (const o of set.objects)
-      if (o.on && ids.has(o.on) && !ids.has(o.id) && restsOn(o, o.on)) {
-        ids.add(o.id)
+      if (o.on && going.has(o.on) && !going.has(o.id) && restsOn(o, o.on)) {
+        going.add(o.id)
         grew = true
       }
   }
   return {
     ids,
-    roots: [...named],
-    with: [...ids].filter((id) => !named.has(id)),
-    loose: new Set(set.objects.filter((o) => !ids.has(o.id) && likeChair(room, o)).map((o) => o.id)),
+    roots: [...ids],
+    with: [...going].filter((id) => !ids.has(id)),
+    loose: new Set(set.objects.filter((o) => !going.has(o.id) && likeChair(room, o)).map((o) => o.id)),
   }
 }
 
@@ -295,19 +307,20 @@ export function structureOf(room: Room) {
       run: [(to.at[0] - from.at[0]) / long, (to.at[1] - from.at[1]) / long],
     }
   })
-  const wallNear = (p: XYZ, within: number, normal?: XYZ) =>
+  const lineNear = (p: XYZ, within: number, normal?: XYZ) =>
     lines.find(({ from, facing, run, long }) => {
       const [x, z] = [p[0] - from[0], p[2] - from[1]]
       if (Math.abs(x * facing[0] + z * facing[1]) > within) return false
       if (normal && Math.abs(normal[0] * facing[0] + normal[2] * facing[1]) < settings.aligned) return false
       const along = x * run[0] + z * run[1]
       return along > -settings.nearWall && along < long + settings.nearWall
-    })?.id
+    })
+  const wallNear = (p: XYZ, within: number, normal?: XYZ) => lineNear(p, within, normal)?.id
   const isFloor = (p: XYZ, normal: XYZ) => {
     const above = p[1] - floor(p[0], p[2])
     return above < settings.level && (above < 0.02 || Math.abs(normal[1]) > settings.upright)
   }
-  return { wallNear, isFloor, floor }
+  return { lineNear, wallNear, isFloor, floor }
 }
 type Structure = ReturnType<typeof structureOf>
 
@@ -336,38 +349,19 @@ function topOf({ kind, box, plan }: RoomObject) {
   return kind === 'table' && plan?.top ? Math.min(whole, box.base[1] + plan.top) : whole
 }
 
-type Lump = { below: number; low: number; high: number; at: (p: XYZ) => string; cells: Set<string> }
+type Cell = { points: { flat: Flat; y: number }[]; high: number }
+type Lump = { low: number; high: number; cells: Set<string> }
+type Rect = [number, number, number, number]
+export type Body = {
+  level: number
+  of: (p: XYZ, normal: XYZ) => { part: 'own' | 'above' | 'beside' } | { part: 'below'; lump: number }
+  lumps: Lump[]
+  covers: (p: XYZ) => boolean
+}
 
-function lumpsUnder(room: Room, o: RoomObject, holds: (t: number) => boolean, skip: Structure) {
-  const cell = 0.05
-  const { right, front } = axesOf(o.box.yawDegrees)
-  const below = topOf(o) - settings.underTop
-  const flat = (p: XYZ): Flat => {
-    const [x, z] = [p[0] - o.box.base[0], p[2] - o.box.base[2]]
-    return [x * right[0] + z * right[1], x * front[0] + z * front[1]]
-  }
-  const at = (p: XYZ) =>
-    flat(p)
-      .map((v) => Math.floor(v / cell))
-      .join()
-  const cells = new Map<string, { flat: Flat; y: number }[]>()
-  const b = o.bounds
-  eachSample(
-    room,
-    { low: [b[0] - 0.05, b[1] - 0.1, b[2] - 0.05], high: [b[3] + 0.05, below, b[5] + 0.05] },
-    0.04,
-    (p, normal, t) => {
-      if (!holds(t) || !insideBox({ ...o.box, height: 9 }, p, settings.outline)) return
-      if (skip.isFloor(p, normal) || skip.wallNear(p, settings.onWall, normal)) return
-      const key = at(p)
-      const list = cells.get(key)
-      const one = { flat: flat(p), y: p[1] }
-      if (list) list.push(one)
-      else cells.set(key, [one])
-    },
-  )
-  const lumps: Lump[] = []
+function groupsOf(cells: { keys: () => Iterable<string>; has: (key: string) => boolean }) {
   const seen = new Set<string>()
+  const groups: string[][] = []
   for (const start of cells.keys()) {
     if (seen.has(start)) continue
     seen.add(start)
@@ -382,34 +376,206 @@ function lumpsUnder(room: Room, o: RoomObject, holds: (t: number) => boolean, sk
           group.push(next)
         }
     }
-    const points = group.flatMap((key) => cells.get(key) ?? [])
+    groups.push(group)
+  }
+  return groups
+}
+
+const bodies = new WeakMap<RoomObject, Body | null>()
+
+export function bodyOf(room: Room, o: RoomObject) {
+  const known = bodies.get(o)
+  if (known !== undefined) return known
+  const body = findBody(room, o)
+  bodies.set(o, body)
+  return body
+}
+
+function findBody(room: Room, o: RoomObject): Body | null {
+  const { set } = room
+  const n = set.objects.indexOf(o)
+  const structure = structureOf(room)
+  const cell = 0.05
+  const { right, front } = axesOf(o.box.yawDegrees)
+  const flat = (p: XYZ): Flat => {
+    const [x, z] = [p[0] - o.box.base[0], p[2] - o.box.base[2]]
+    return [x * right[0] + z * right[1], x * front[0] + z * front[1]]
+  }
+  const at = (q: Flat) => q.map((v) => Math.floor(v / cell)).join()
+  const own: { q: Flat; y: number; normal: XYZ; mine: boolean }[] = []
+  const b = o.bounds
+  eachSample(
+    room,
+    { low: [b[0] - 0.05, b[1] - 0.1, b[2] - 0.05], high: [b[3] + 0.05, b[4] + 0.05, b[5] + 0.05] },
+    0.04,
+    (p, normal, t) => {
+      const mine = set.owner[t] === n
+      if (!mine && (set.owner[t] >= 0 || !insideBox({ ...o.box, height: 9 }, p, settings.outline))) return
+      if (structure.isFloor(p, normal) || structure.wallNear(p, settings.contact, normal)) return
+      own.push({ q: flat(p), y: p[1], normal, mine })
+    },
+  )
+  const floor = o.box.base[1]
+  const levels = new Map<number, Set<string>>()
+  const step = 0.02
+  for (const { q, y, normal, mine } of own) {
+    if (!mine || normal[1] < settings.upright || y < floor + settings.stoodOn) continue
+    const k = Math.round(y / step)
+    for (const near of [k - 1, k, k + 1]) {
+      const list = levels.get(near)
+      if (list) list.add(at(q))
+      else levels.set(near, new Set([at(q)]))
+    }
+  }
+  const most = Math.max(0, ...[...levels.values()].map((list) => list.size))
+  const table = o.kind === 'table' && o.plan?.top
+  const area = (o.box.width * o.box.depth) / cell ** 2
+  if (!table && most < settings.topShare * area) return null
+  const wide = [...levels].filter(([, list]) => list.size >= settings.topLike * most).map(([k]) => k)
+  let level = table ? topOf(o) : Math.min(...wide) * step
+  const near = own.filter(
+    ({ y, normal, mine }) => mine && normal[1] > settings.upright && Math.abs(y - level) < 0.04,
+  )
+  const top = new Map<string, Flat[]>()
+  for (const { q } of near) {
+    const list = top.get(at(q))
+    if (list) list.push(q)
+    else top.set(at(q), [q])
+  }
+  const [widest] = groupsOf(top).sort((a, c) => c.length - a.length)
+  if (!widest) return null
+  const chosen = widest.flatMap((key) => top.get(key) ?? [])
+  const heights = near.map(({ y }) => y).sort((a, c) => a - c)
+  if (!table) level = heights[Math.floor(heights.length * 0.75)]
+  const trimmed = (k: 0 | 1) => {
+    const all = chosen.map((q) => q[k]).sort((a, c) => a - c)
+    return [all[Math.floor(all.length * 0.005)], all[Math.ceil(all.length * 0.995) - 1]]
+  }
+  const [[u0, u1], [v0, v1]] = [trimmed(0), trimmed(1)]
+  const rect: Rect = [u0, v0, u1, v1]
+  if (juts(room, o, chosen, rect)) return null
+  const beside = ([u, v]: Flat, by: number) => u < u0 - by || u > u1 + by || v < v0 - by || v > v1 + by
+  const below = level - settings.underTop
+  const sideOf = ([u, v]: Flat, normal: XYZ) => {
+    const across = Math.abs(normal[0] * right[0] + normal[2] * right[1])
+    const deep = Math.abs(normal[0] * front[0] + normal[2] * front[1])
+    return [u - u0, u1 - u, v - v0, v1 - v].findIndex(
+      (gap, k) => Math.abs(gap) < settings.aside && (k < 2 ? across : deep) > settings.aligned,
+    )
+  }
+  const faces = [0, 1, 2, 3].map(() => new Set<string>())
+  for (const { q, y, normal } of own) {
+    const k = sideOf(q, normal)
+    if (k >= 0 && y < below && !beside(q, settings.beyond))
+      faces[k].add(`${Math.floor((k < 2 ? q[1] - v0 : q[0] - u0) / 0.1)} ${Math.floor((y - floor) / 0.1)}`)
+  }
+  const closed = faces.map((list, k) => {
+    const long = Math.ceil((k < 2 ? v1 - v0 : u1 - u0) / 0.1)
+    const tall = Math.max(1, Math.round((below - floor) / 0.1))
+    const last = Math.floor((below - floor) / 0.1 - 0.5)
+    const upper = [...list].filter((key) => Number(key.split(' ')[1]) === last).length
+    return list.size > settings.closed * long * tall && upper > settings.closed * long
+  })
+  const margins = closed.map((is) => (is ? settings.aside : -0.005))
+  const cells = new Map<string, Cell>()
+  const above = new Set<string>()
+  for (const { q, y, normal } of own) {
+    if (beside(q, settings.beyond)) continue
+    if (y > level + settings.overTop) above.add(at(q))
+    if (y > below || closed[sideOf(q, normal)]) continue
+    const key = at(q)
+    const known = cells.get(key) ?? { points: [], high: -Infinity }
+    known.points.push({ flat: q, y })
+    known.high = Math.max(known.high, y)
+    cells.set(key, known)
+  }
+  const lumps: Lump[] = []
+  const lumpOf = new Map<string, number>()
+  for (const group of groupsOf(cells)) {
+    const points = group.flatMap((key) => cells.get(key)?.points ?? [])
     const range = (value: (one: (typeof points)[number]) => number) =>
       points.reduce(
         (r, one) => [Math.min(r[0], value(one)), Math.max(r[1], value(one))],
         [Infinity, -Infinity],
       )
-    const spread = [0, 1].map((k) => {
-      const [low, high] = range((one) => one.flat[k])
-      return high - low
-    })
-    const near = [o.box.width / 2, o.box.depth / 2].some((half, k) =>
-      points.every((one) => half - Math.abs(one.flat[k]) < settings.legReach),
-    )
-    if (Math.min(...spread) <= settings.panel && (Math.max(...spread) <= settings.legReach || near)) continue
     const [low, high] = range((one) => one.y)
-    lumps.push({ below, low, high, at, cells: new Set(group) })
+    const ends = [0, 1].map((k) => range((one) => one.flat[k]))
+    const spread = ends.map(([from, to]) => to - from)
+    const long = spread[0] > spread[1] ? 0 : 1
+    const by = [
+      Math.min(Math.abs(ends[0][0] - u0), Math.abs(u1 - ends[0][1])),
+      Math.min(Math.abs(ends[1][0] - v0), Math.abs(v1 - ends[1][1])),
+    ]
+    const upTo = below - settings.reaches
+    const reaching = group.filter((key) => (cells.get(key)?.high ?? 0) > upTo).length / group.length
+    const goesOn = group.some((key) => above.has(key))
+    const leg = Math.max(...spread) <= settings.legReach && Math.min(...by) < settings.legReach && high > upTo
+    const panel =
+      spread[1 - long] <= settings.panel &&
+      by[1 - long] < settings.legReach &&
+      reaching > settings.closed &&
+      spread[long] > settings.closed * (long === 0 ? u1 - u0 : v1 - v0)
+    if ((leg && !goesOn) || panel) continue
+    for (const key of group) lumpOf.set(key, lumps.length)
+    lumps.push({ low, high, cells: new Set(group) })
   }
-  return lumps
+  return {
+    level,
+    lumps,
+    covers(p) {
+      const [u, v] = flat(p)
+      return [u - u0, u1 - u, v - v0, v1 - v].every((gap, k) => gap > -margins[k])
+    },
+    of(p, normal) {
+      const q = flat(p)
+      if (beside(q, settings.beyond)) return { part: 'beside' }
+      if (p[1] > level + settings.overTop) return { part: 'above' }
+      if (p[1] > below + 0.02 || closed[sideOf(q, normal)]) return { part: 'own' }
+      const lump = lumpOf.get(at(q))
+      return lump === undefined ? { part: 'own' } : { part: 'below', lump }
+    },
+  }
+}
+
+function juts(room: Room, o: RoomObject, top: Flat[], [u0, v0, u1, v1]: Rect) {
+  const structure = structureOf(room)
+  const { right, front } = axesOf(o.box.yawDegrees)
+  const world = (u: number, v: number): XYZ => [
+    o.box.base[0] + right[0] * u + front[0] * v,
+    o.box.base[1],
+    o.box.base[2] + right[1] * u + front[1] * v,
+  ]
+  const middle: Flat = [(u0 + u1) / 2, (v0 + v1) / 2]
+  const sides = [
+    { k: 0 as const, end: u0, sign: -1, at: world(u0, middle[1]) },
+    { k: 0 as const, end: u1, sign: 1, at: world(u1, middle[1]) },
+    { k: 1 as const, end: v0, sign: -1, at: world(middle[0], v0) },
+    { k: 1 as const, end: v1, sign: 1, at: world(middle[0], v1) },
+  ]
+  return sides.some(({ k, end, sign, at }) => {
+    if (structure.wallNear(at, 0.2)) return false
+    const [from, to] = k === 0 ? [v0, v1] : [u0, u1]
+    const count = Math.max(1, Math.round((to - from) / settings.aside))
+    const reach = new Float64Array(count).fill(-Infinity)
+    for (const q of top) {
+      const i = Math.min(count - 1, Math.max(0, Math.floor(((q[1 - k] - from) / (to - from)) * count)))
+      reach[i] = Math.max(reach[i], sign * q[k])
+    }
+    const short = [...reach].map((v) => sign * end - v > settings.jut)
+    const run = Math.max(2, Math.round(settings.jutRun / settings.aside))
+    return short.slice(0, run).every(Boolean) || short.slice(-run).every(Boolean)
+  })
 }
 
 export type Staying = { as: 'left' | 'under'; who: string; high?: number }
-export type Leaving = Staying | { as: 'own' | 'on top'; who: string }
+export type Leaving = Staying | { as: 'own'; who: string }
 const own: Leaving = { as: 'own', who: '' }
-const onTop: Leaving = { as: 'on top', who: '' }
 
 export type Leaves = {
   of: (t: number, p: XYZ, normal: XYZ) => Leaving | null
-  loose: (p: XYZ, normal: XYZ) => Staying | null
+  loose: (p: XYZ, normal: XYZ) => Leaving | null
+  edge: (p: XYZ) => Staying | null
+  covers: (p: XYZ) => boolean
 }
 const worked = new WeakMap<Room, Map<string, Leaves>>()
 
@@ -422,36 +588,29 @@ export function leavesFor(room: Room, freed: Freed) {
   return leaves
 }
 
-function leavesOf(room: Room, { ids, roots, loose }: Freed): Leaves {
+function leavesOf(room: Room, { ids, with: carried, loose }: Freed): Leaves {
   const { set } = room
   const structure = structureOf(room)
-  const out = set.objects.filter((o) => ids.has(o.id))
-  const base = out.filter((o) => roots.includes(o.id))
-  const parts: { p: XYZ; normal: XYZ }[] = []
-  const hash = new Hash(settings.partReach, true)
-  for (const { bounds: b } of out)
-    eachSample(room, { low: [b[0], b[1], b[2]], high: [b[3], b[4], b[5]] }, 0.04, (p, normal, t) => {
-      if (set.owner[t] >= 0 && ids.has(set.objects[set.owner[t]].id))
-        hash.add(p, parts.push({ p, normal }) - 1)
+  const base = set.objects.filter((o) => ids.has(o.id))
+  const stands = new Set(base.filter((o) => o.on && ids.has(o.on)).map((o) => o.id))
+  const mains = base
+    .filter((o) => !stands.has(o.id))
+    .map((o) => {
+      const body = bodyOf(room, o)
+      const top = body?.level ?? topOf(o)
+      const tallest = Math.max(
+        top + settings.above,
+        o.box.base[1] + o.box.height,
+        ...set.objects.flatMap((other) =>
+          carried.includes(other.id) || stands.has(other.id) ? [other.box.base[1] + other.box.height] : [],
+        ),
+      )
+      return { o, body, top, box: { ...o.box, height: tallest - o.box.base[1] } }
     })
-  const partOf = (p: XYZ, normal: XYZ) =>
-    out.some((o) => insideBox(o.box, p, 0.03)) &&
-    hash.some(p, (id) => {
-      const one = parts[id]
-      return dot(one.normal, normal) > 0.9 && Math.abs(dot(minus(p, one.p), one.normal)) < settings.contact
-    })
-  const outlines = base.map((o) => {
-    const top = topOf(o)
-    const tallest = Math.max(
-      top + settings.above,
-      ...out.flatMap((other) => (other === o ? [] : [other.box.base[1] + other.box.height])),
-    )
-    return { ...o.box, height: tallest - o.box.base[1] }
-  })
-  const inOutline = (p: XYZ, by: number) => outlines.some((box) => insideBox(box, p, by))
-  const standing = new Map<string, Staying>()
+  const outlineAt = (p: XYZ, by: number) => mains.find(({ box }) => insideBox(box, p, by))
+  const standing = new Map<string, Staying>(carried.map((id) => [id, { as: 'left', who: id }]))
   for (const o of set.objects) {
-    if (ids.has(o.id) || loose.has(o.id)) continue
+    if (ids.has(o.id) || loose.has(o.id) || standing.has(o.id)) continue
     const { right, front } = axesOf(o.box.yawDegrees)
     let inside = 0
     for (let i = 0; i < 5; i++)
@@ -462,63 +621,62 @@ function leavesOf(room: Room, { ids, roots, loose }: Freed): Leaves {
           o.box.base[1] + 0.01,
           o.box.base[2] + right[1] * a + front[1] * b,
         ]
-        if (inOutline(p, settings.outline)) inside++
+        if (outlineAt(p, settings.outline)) inside++
       }
     if (inside / 25 < settings.mostly) continue
-    const under = o.standing && base.some((b) => o.box.base[1] + o.box.height < topOf(b))
+    const under = o.standing && mains.some(({ top }) => o.box.base[1] + o.box.height < top)
     standing.set(o.id, { as: under ? 'under' : 'left', who: o.id, high: o.box.height })
   }
-  const tables = base.filter((o) => o.kind === 'table')
-  const lumps = tables.flatMap((o) => {
-    const n = set.objects.indexOf(o)
-    return [
-      ...lumpsUnder(room, o, (t) => set.owner[t] === n, structure),
-      ...lumpsUnder(room, o, (t) => set.owner[t] < 0, structure),
-    ]
-  })
-  const named = lumps.map((lump, i): Staying => {
-    const floor = Math.min(...tables.map((o) => o.box.base[1]))
-    return lump.low - floor < settings.reachesFloor
-      ? { as: 'under', who: `${unlabelled}-under-${i + 1}`, high: lump.high - floor }
-      : { as: 'left', who: unlabelled }
-  })
-  const lumpAt = (p: XYZ) => {
-    const i = lumps.findIndex((lump) => p[1] < lump.below + 0.02 && lump.cells.has(lump.at(p)))
-    return i < 0 ? null : named[i]
-  }
   const left: Staying = { as: 'left', who: unlabelled }
-  const looseAt = (p: XYZ, normal: XYZ) => {
-    if (!inOutline(p, settings.outline)) return null
-    if (structure.isFloor(p, normal) || structure.wallNear(p, settings.onWall, normal)) return null
-    return lumpAt(p) ?? left
+  const edgeAt = (p: XYZ): Staying | null => {
+    const level = mains.filter(({ top }) => p[1] > top - settings.edgeDown && p[1] < top + settings.edgeUp)
+    if (!level.length || structure.wallNear(p, settings.contact)) return null
+    const wall = structure.lineNear(p, settings.edge)
+    if (!wall) return null
+    const { facing } = wall
+    const nearer: XYZ = [p[0] + facing[0] * settings.edge, p[1], p[2] + facing[1] * settings.edge]
+    const held = level.some(({ box }) => [p, nearer].some((q) => insideBox(box, q, settings.outline)))
+    return held ? { as: 'left', who: `${edgeOf}${wall.id}` } : null
+  }
+  const within = ({ o, body }: (typeof mains)[number], p: XYZ, normal: XYZ): Leaving => {
+    if (!body) return { as: 'left', who: `${endOf}${o.id}` }
+    const found = body.of(p, normal)
+    if (found.part === 'own') return own
+    if (found.part !== 'below') return left
+    const lump = body.lumps[found.lump]
+    return lump.low - o.box.base[1] < settings.reachesFloor
+      ? {
+          as: 'under',
+          who: `${unlabelled}-under-${mains.findIndex((m) => m.o === o) + 1}-${found.lump + 1}`,
+          high: lump.high - o.box.base[1],
+        }
+      : left
+  }
+  const looseAt = (p: XYZ, normal: XYZ): Leaving | null => {
+    if (structure.isFloor(p, normal)) return null
+    const edge = edgeAt(p)
+    if (edge) return edge
+    const main = outlineAt(p, settings.outline)
+    if (!main || structure.wallNear(p, settings.onWall, normal)) return null
+    return main.body ? within(main, p, normal) : left
   }
   return {
     of(t, p, normal) {
       const holder = set.owner[t]
-      if (holder >= 0) {
-        const { id } = set.objects[holder]
-        if (ids.has(id)) {
-          if (!roots.includes(id)) return own
-          const held = set.objects[holder]
-          return held.kind === 'table' && p[1] > topOf(held) + settings.stoodOn ? left : (lumpAt(p) ?? own)
-        }
-        if (loose.has(id)) return null
-        return standing.get(id) ?? (inOutline(p, 0) ? { as: 'left', who: id } : null)
-      }
-      if (structure.isFloor(p, normal)) return null
-      if (partOf(p, normal)) return own
-      if (structure.wallNear(p, settings.onWall, normal)) return null
-      const label = set.label[t]
-      if (label === 0 || label === 4) {
-        const above = out.some((o) => {
-          const top = topOf(o)
-          return p[1] > top - 0.02 && p[1] < top + settings.stoodOn && insideBox({ ...o.box, height: 9 }, p)
-        })
-        if (above) return onTop
-      }
-      return looseAt(p, normal)
+      if (holder < 0) return looseAt(p, normal)
+      const { id } = set.objects[holder]
+      if (loose.has(id)) return null
+      if (stands.has(id)) return own
+      const main = mains.find(({ o }) => o.id === id)
+      if (!main) return standing.get(id) ?? (outlineAt(p, 0) ? { as: 'left', who: id } : null)
+      if (structure.isFloor(p, normal) || structure.wallNear(p, settings.contact, normal)) return own
+      return within(main, p, normal)
     },
     loose: looseAt,
+    edge: edgeAt,
+    covers: (p) =>
+      mains.some(({ body }) => body?.covers(p)) ||
+      base.some((o) => stands.has(o.id) && insideBox(o.box, p, settings.aside)),
   }
 }
 

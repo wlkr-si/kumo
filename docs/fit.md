@@ -65,13 +65,15 @@ Without `parts`, a product is one solid box. With `clearUnder` it is a top on fo
 
 Add `height` for metres above the floor, `gap` for metres away from the wall, and `shift` with `right`, `front` and `up` to nudge it. List what holds something before what it holds.
 
-A thing that is taken out takes along what stands on it. Its place counts as free, but what it hid does not: nobody saw that. Anything else that is still seen in that place, up to 0.8 m above it, makes the answer `cannot tell` and never `does not fit`. Kumo asks whether it goes too, and names what stands under it as something that has to move first.
+Only the thing itself goes: its own top, legs, sides and back, as far as the scan shows them clearly. What it hid does not count as free, because nobody saw that. Whatever else is seen on, under, inside, beside, behind or up to 0.8 m above it stays in the check and in the pictures, even when the scan joined it to the old thing. If the product would touch it, the answer is `cannot tell` and never `does not fit`, and Kumo asks whether it goes too. To say that something on it goes as well, put its ID in `takeOut`. When Kumo cannot tell where the old thing ends, it says so and counts none of it as gone.
 
 ## The answer
 
 **`fits`** means that every part has room, by more than the scan can be out, and that a camera saw all of that space. **`does not fit`** names what is in the way, where, by how much and the photograph that shows it. When a thing is short of room between two others it says by how many centimetres. Everything else is **`cannot tell`**. The first sentence then says whether anything seen is in the way and where to look.
 
-- `say` is ready to pass on: the verdict for each product, then what decides it, in about six sentences.
+- `say` is ready to pass on: the verdict for each product, then what decides it, in about six sentences. A check that fails and an assumed size are always in it. Several products share a sentence when it gets long.
+- “It may stand up to 3 cm off the wall” means that a skirting board or something else that shallow was seen behind it, or that the foot of the wall was hidden. Those 3 cm are already taken off the free floor in front.
+- Something at the wall at the height of the old top is either a ledge or the back edge of the old thing. A scan often melts the two together, so Kumo says both and leaves it at `cannot tell`.
 - `settle` holds at most three things to do, most useful first. One look that settles it comes before any tape.
 - `detail` holds every side with its clearance and range, each hit and each place that was not seen.
 - A range is 2 cm and 1% of the distance either way, and 2 cm more for a thing that was scanned and then moved.
@@ -80,7 +82,7 @@ A thing that is taken out takes along what stands on it. Its place counts as fre
 
 **The phone's labels never excuse anything.** They only help to name it. Floor is a level surface less than 3 cm above the floor around it. Whatever stands higher is a thing, whether the phone called it floor, wall or seat. A chair in the place makes the answer `cannot tell`: move it and look.
 
-`usable` is a separate answer: `yes`, `no` or `cannot tell`. It covers pulling a chair out, walking to it, knees, the space above, whether what stood on the old thing still has room, and standing in front of a door, window, opening or cupboard. It rests on four numbers that are assumptions and not facts:
+`usable` is a separate answer: `yes`, `no` or `cannot tell`. It covers pulling a chair out, walking to it, knees, the space above, whether what stands on the old thing would still have room, and standing in front of a door, window, opening or cupboard. It rests on four numbers that are assumptions and not facts:
 
 | Rule | Metres | Where it comes from |
 | --- | --- | --- |
@@ -120,12 +122,12 @@ With two layouts, or two revisions of one, the camera is the same for both. The 
 
 ## What it cannot know
 
-- Glass, shiny things and anything thinner than about 1 cm can be missing from a scan. Things that stand out less than 3 cm from the wall or floor something rests on are not counted.
+- Glass, shiny things and anything thinner than about 1 cm can be missing from a scan. Things that stand out less than 3 cm from the wall or floor something rests on do not count as in the way.
 - An unseen pocket smaller than about 10 cm is not reported.
 - What is inside a wall, and whether it can carry a shelf.
 - Which way a door opens, and whether a cupboard has doors or drawers. Kumo reports the space in front of it.
 - Whether a thing that looks like a chair is one. The chair and walking checks assume it can move, and the notes name it. In clearances it counts like everything else.
-- What the phone joined to the thing you take out. If a drawer unit became part of the old desk, it leaves with it in the pictures, and the answer says that something tall under it has to move first.
+- Whether something flush with the thing you take out, at the same height and depth, is part of it. A scan shows them as one.
 - Doors and windows are known only when the phone labelled them or the camera saw a gap in the wall.
 - Whether the product gets through the door on its way in.
 
@@ -135,4 +137,4 @@ With two layouts, or two revisions of one, the camera is the same for both. The 
 
 ## For code
 
-`core/product.ts` reads a specification. `core/lengths.ts` reads sizes as pages print them. `arrange` and `changed` in `core/layout.ts` work out places. `core/leftover.ts` decides what is floor, wall, part of what is taken out, or something that stays. `checkFit` in `core/fit.ts` takes its surfaces and its seen space from `surroundings` in `core/obstruct.ts`, the same evidence a [route](routes.md) is checked against. `drawFit` in `core/drawfit.ts` makes the pictures.
+`core/product.ts` reads a specification. `core/lengths.ts` reads sizes as pages print them. `arrange` and `changed` in `core/layout.ts` work out places. `core/leftover.ts` decides what is floor, wall, the body of what is taken out, or something that stays. `checkFit` in `core/fit.ts` takes its surfaces and its seen space from `surroundings` in `core/obstruct.ts`, the same evidence a [route](routes.md) is checked against. `drawFit` in `core/drawfit.ts` makes the pictures.
