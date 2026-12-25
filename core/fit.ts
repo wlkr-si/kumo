@@ -8,6 +8,7 @@ import {
   edgeOf,
   endOf,
   enclosure,
+  flatAt,
   type Freed,
   freedBy,
   Hash,
@@ -532,11 +533,11 @@ function fringeOf({ e, whole }: Item, points: Near[]) {
   }
 }
 
-function inside(seen: Seen, n: number, points: Near[]) {
+function inside(seen: Seen, n: number, points: Near[], by = 0) {
   const { e, whole, solids } = seen.items[n]
   const rests = e.rests ?? {}
   const groups = new Map<string, Group>()
-  const far = Math.hypot(...whole.half)
+  const far = Math.hypot(...whole.half) + by
   const shapes = solids.map((solid) => ({ solid, offset: local(whole, solid.centre) }))
   const fringe = fringeOf(seen.items[n], points)
   for (const one of points) {
@@ -544,7 +545,7 @@ function inside(seen: Seen, n: number, points: Near[]) {
     const d = minus(one.at, whole.centre)
     if (Math.abs(d[0]) > far || Math.abs(d[1]) > far || Math.abs(d[2]) > far) continue
     const q = local(whole, one.at)
-    if (q.some((v, k) => Math.abs(v) >= whole.half[k])) continue
+    if (q.some((v, k) => Math.abs(v) >= whole.half[k] + by)) continue
     const contact = sideNames.some((side, k) => {
       if (!rests[side]) return false
       const into = whole.half[k >> 1] - (k % 2 ? 1 : -1) * q[k >> 1]
@@ -554,7 +555,7 @@ function inside(seen: Seen, n: number, points: Near[]) {
     })
     if (contact || fringe(q)) continue
     for (const { solid, offset } of shapes) {
-      const inner = Math.min(...q.map((v, k) => solid.half[k] - Math.abs(v - offset[k])))
+      const inner = by + Math.min(...q.map((v, k) => solid.half[k] - Math.abs(v - offset[k])))
       if (inner <= 0.001) continue
       const group = groups.get(one.who) ?? {
         who: one.who,
@@ -997,7 +998,18 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
       say: `Move ${ids} away, film the place where ${chairs.length === 1 ? 'it' : 'they'} stood, and ask again.`,
     })
   }
-  const stays = inside(seen, n, seen.staying).groups.sort((a, b) => b.count - a.count)
+  const isFlat = ({ who }: { who: string }) => who.startsWith(flatAt)
+  const [flat] = inside(
+    seen,
+    n,
+    seen.staying.filter(isFlat),
+    errorOver(2 * Math.max(...whole.half), !!e.moves),
+  ).groups.sort((a, b) => b.count - a.count)
+  const stays = inside(
+    seen,
+    n,
+    seen.staying.filter((one) => !isFlat(one)),
+  ).groups.sort((a, b) => b.count - a.count)
   const under = stays.filter(({ as }) => as === 'under')
   const carried = stays.filter(({ who }) => freed.with.includes(who)).map(({ who }) => who)
   const ends = stays.find(({ who }) => who.startsWith(endOf))
@@ -1026,6 +1038,14 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     why.push({
       code: 'move_first',
       say: `Under ${cleared}, ${listed(under.length > 2 ? [...things, 'more'] : things)} ${under.length === 1 ? 'has' : 'have'} to move first.`,
+    })
+    asks.push(clearing)
+  }
+  if (flat) {
+    const at = await seenBest(seen, [flat.deep, ...flat.some])
+    why.push({
+      code: 'left_there',
+      say: `Something flat stands at ${flat.who.slice(flatAt.length)} where ${cleared} stands, ${whereOf(seen, whole, flat.deep.at)}${photo(at)}: is it part of what goes?`,
     })
     asks.push(clearing)
   }
@@ -1181,7 +1201,9 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
     )
   }
   const once =
-    stays.length || unseen.some(({ goes }) => goes) ? ` once ${cleared} and what stands there are gone` : ''
+    stays.length || flat || unseen.some(({ goes }) => goes)
+      ? ` once ${cleared} and what stands there are gone`
+      : ''
   const look = unseen.some(({ goes }) => goes)
     ? `${cleared} hid part of the place, so look behind it first`
     : first
@@ -1190,7 +1212,7 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
         ? `${listed(chairs.map(({ who }) => who))} stands there: move it and look at the place first`
         : under.length
           ? `what stands under ${cleared} has to move first`
-          : left.length || carried.length || ends
+          : left.length || carried.length || ends || flat
             ? 'something seen there may stay, so check that first'
             : edge
               ? `look at the wall behind ${cleared} first`
@@ -1204,7 +1226,7 @@ async function fitOf(seen: Seen, n: number, limits: number[]) {
         ? `${name} does not fit there: ${certain[0].say}.`
         : why[0].code === 'too_close'
           ? `Kumo cannot tell whether ${name} fits: ${why[0].say.charAt(0).toLowerCase()}${why[0].say.slice(1)}`
-          : `Kumo cannot tell whether ${name} fits: nothing ${edge ? 'else ' : ''}it saw is in the way${once}, but ${look}.`
+          : `Kumo cannot tell whether ${name} fits: nothing ${edge || flat ? 'else ' : ''}it saw is in the way${once}, but ${look}.`
   asks.sort((a, b) => a.rank - b.rank)
   const item: FitItem = {
     id: e.id,

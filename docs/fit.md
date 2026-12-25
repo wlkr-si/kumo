@@ -67,7 +67,9 @@ Add `height` for metres above the floor, `gap` for metres away from the wall, an
 
 Only the thing itself goes: its own top, legs, sides and back, as far as the scan shows them clearly. What it hid does not count as free, because nobody saw that. Whatever else is seen on, under, inside, beside, behind or up to 0.8 m above it stays in the check, even when the scan joined it to the old thing. If the product would touch it, the answer is `cannot tell` and never `does not fit`, and Kumo asks whether it goes too. To say that something on it goes as well, put its ID in `takeOut`. When Kumo cannot tell where the old thing ends, it says so and counts none of it as gone.
 
-So replacing something mostly gives `cannot tell`: the old thing hid the wall and the floor behind it, and often something still stands there. Clear the place, film it and ask again for a firm answer. A place that is already free gives one far more often.
+A flat panel or face on a side that stands at a wall can be the old thing's own back or a radiator. A scan does not tell them apart. If the product needs that place, the answer is `cannot tell` and Kumo asks whether it is part of what goes.
+
+So when you replace something, the answer is mostly `cannot tell`: the old thing hid the wall and the floor behind it, and often something still stands there. The first sentence says whether anything seen is in the way. Clear the place, film it and ask again for a firm answer. A place that is already free gives one far more often.
 
 ## The answer
 
@@ -82,7 +84,7 @@ So replacing something mostly gives `cannot tell`: the old thing hid the wall an
 - `needs` lists missing dimensions and how much room there is for each. `matters` is false when the number would not change the answer. A layout with a missing dimension is not saved.
 - `tryMoving` is a change that makes a product fit. Kumo checked the moved place first, and leaves the suggestion out unless it fits there.
 
-**The phone's labels never excuse anything.** They only help to name it. Floor is a level surface less than 3 cm above the floor around it. Whatever stands higher is a thing, whether the phone called it floor, wall or seat. A chair in the place makes the answer `cannot tell`: move it and look.
+**The phone's labels do not excuse anything.** They help to name it, with one small exception under [what it cannot know](#what-it-cannot-know). Floor is a level surface less than 3 cm above the floor around it. Whatever stands higher is a thing, whether the phone called it floor, wall or seat. A chair in the place makes the answer `cannot tell`: move it and look.
 
 `usable` is a separate answer: `yes`, `no` or `cannot tell`. It covers pulling a chair out, walking to it, knees, the space above, whether what stands on the old thing would still have room, and standing in front of a door, window, opening or cupboard. It rests on four numbers that are assumptions and not facts:
 
@@ -127,7 +129,7 @@ With two layouts, or two revisions of one, the camera is the same for both. The 
 ## What it cannot know
 
 - Glass, shiny things and anything thinner than about 1 cm can be missing from a scan. Things that stand out less than 3 cm from the wall or floor something rests on do not count as in the way.
-- An overlap smaller than the scan's own error, against something the phone labelled as wall, can pass as `fits`. In generated rooms with wrong labels it was up to 2 cm.
+- An overlap smaller than the scan's own error, about 2 cm, with something the phone labelled as wall can pass as `fits`.
 - An unseen pocket smaller than about 10 cm is not reported.
 - What is inside a wall, and whether it can carry a shelf.
 - Which way a door opens, and whether a cupboard has doors or drawers. Kumo reports the space in front of it.
