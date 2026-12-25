@@ -3382,7 +3382,10 @@ function onFloor({ space, open, far }: Walk, spot: Spot) {
     if (away < most) near.push({ k, away })
   }
   near.sort((p, q) => p.away - q.away || p.k - q.k)
-  const fences = fencesIn(space)
+  const unproven = space.walls.flatMap((wall) => wall.openings).filter(
+    (o) => o !== opening && o !== opening?.other && isOpen(o) && !o.walked.length && !o.clear.length,
+  )
+  const fences = [...fencesIn(space), ...unproven.map((o) => o.ends)]
   const ends = opening ? [opening, ...(opening.other ? [opening.other] : [])].map((o) => between(...o.ends)) : []
   const reaches = ({ k }: { k: number }) => {
     const at = centreOf(grid, k)
