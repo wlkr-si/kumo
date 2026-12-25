@@ -382,7 +382,7 @@ type OpeningReading = Span & {
 }
 export type HomeWall = Omit<WallReading, 'part' | 'openings' | 'pieces' | 'length' | 'top'> & {
   readings: WallReading[]
-  missing: { part: Part; by: Part; metres: number; at: Flat; beyond: boolean }[]
+  missing: { part: Part; by: Part; metres: number; at: Flat; beyond: boolean; asDoor?: boolean }[]
   shifted: { part: Part; metres: number; at: Flat; beyond: boolean }[]
   seen: Span[]
   openings: HomeOpening[]
@@ -2184,7 +2184,7 @@ function findMissingWalls(walls: HomeWall[], parts: Part[], leaves: Leaf[]) {
   for (const { part, id, by, ends, loose } of leaves) {
     const wall = walls.find((w) => w.readings.some((r) => r.part === part && r.id === id))
     if (loose && wall && by && by !== 'label')
-      wall.missing.push({ part: by, by: part, metres: gap(...ends), at: between(...ends), beyond: true })
+      wall.missing.push({ part: by, by: part, metres: gap(...ends), at: between(...ends), beyond: true, asDoor: true })
   }
   for (const wall of walls)
     for (const part of parts) {
@@ -2559,7 +2559,7 @@ function findTaken({ leaves, openings }: Space): Disagreement[] {
     const beside = openings.some(({ ends }) =>
       ends.some((side) => leaf.ends.some((end) => gap(end, side) < settings.hinge + 0.1)),
     )
-    if (leaf.by === 'label' || leaf.loose || beside) continue
+    if (leaf.by === 'label' || beside) continue
     if (told.some((other) => other.part === leaf.part && gap(between(...other.ends), middle) < 0.5)) continue
     told.push(leaf)
   }
@@ -2574,7 +2574,7 @@ function findTaken({ leaves, openings }: Space): Disagreement[] {
 
 function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[]): Disagreement[] {
   const out: Disagreement[] = walls.flatMap((wall) =>
-    wall.missing.map(({ part, by, metres, at }) => ({
+    wall.missing.filter(({ asDoor }) => !asDoor).map(({ part, by, metres, at }) => ({
       about: [wall.id],
       at,
       message: `${by.name} saw a wall here and ${part.name} looked straight through ${metres.toFixed(1)} m of it. Unless that is a door or glass, the join between them may be wrong.`,
@@ -2730,12 +2730,17 @@ function conflictsIn(walls: HomeWall[]): Conflict[] {
     pairs.set(name, known)
   }
   for (const { missing, shifted, readings } of walls) {
-    for (const { part, by, metres, at, beyond } of missing)
-      add(part, by, beyond ? 'gone' : 'near', metres, at, `${part.name} looked straight through ${metres.toFixed(1)} m of a wall ${by.name} saw`)
+    for (const { part, by, metres, at, beyond, asDoor } of missing)
+      if (!asDoor) add(part, by, beyond ? 'gone' : 'near', metres, at, `${part.name} looked straight through ${metres.toFixed(1)} m of a wall ${by.name} saw`)
     const [{ part: by }] = readings
     for (const { part, metres, at, beyond } of shifted)
       if (beyond || metres > settings.noted)
         add(part, by, beyond ? 'shifts' : 'near', metres, at, `${part.name} and ${by.name} put the same corner ${metres.toFixed(2)} m apart`)
+  }
+  for (const { part, by, metres, at } of walls.flatMap(({ missing }) => missing.filter(({ asDoor }) => asDoor))) {
+    const known = [...pairs.values()].find(({ pair }) => pair.includes(part) && pair.includes(by))
+    if (known?.gone.length)
+      add(part, by, 'gone', metres, at, `${part.name} looked straight through ${metres.toFixed(1)} m of a wall ${by.name} saw`)
   }
   return [...pairs.values()].map(({ pair, gone, shifts, why }) => {
     const [worst] = why.sort((a, b) => b.metres - a.metres)
@@ -3718,6 +3723,7 @@ function doubtsOf({ groups }: Home, name: string) {
     walls
       .flatMap(({ readings, [key]: list }) =>
         list
+          .filter((item) => !('asDoor' in item && item.asDoor))
           .filter(({ beyond, metres }) => beyond || key === 'missing' || metres > settings.noted)
           .map(({ part, metres }) => ({ metres, by: part.name, of: readings[0].part.name })),
       )

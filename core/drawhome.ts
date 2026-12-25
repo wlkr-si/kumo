@@ -107,7 +107,7 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number): 
   }
   if (apart?.apart && names.length < 2) return [shown, `${level}  ·  not joined, ${why[apart.apart.code] ?? 'so drawn apart'}`]
   const doubts = storey.parts.map(worstDoubt)
-  if (names.length > 1 && storey.walls.some((w) => w.missing.length || w.shifted.length))
+  if (names.length > 1 && storey.walls.some((w) => w.missing.some(({ asDoor }) => !asDoor) || w.shifted.length))
     return [shown, `${level}  ·  joined, but the walls disagree`]
   const joined = doubts.includes(null)
     ? '  ·  joined, with an unknown error'
