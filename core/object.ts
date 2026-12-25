@@ -117,8 +117,14 @@ const noMesh = (recordingId: string) =>
     { recordingId },
   )
 
-const points = (set: ObjectSet, t: number): XYZ[] =>
-  [0, 3, 6].map((k) => Array.from(set.corners.subarray(9 * t + k, 9 * t + k + 3)) as XYZ)
+function points({ corners: c }: ObjectSet, t: number): XYZ[] {
+  const i = 9 * t
+  return [
+    [c[i], c[i + 1], c[i + 2]],
+    [c[i + 3], c[i + 4], c[i + 5]],
+    [c[i + 6], c[i + 7], c[i + 8]],
+  ]
+}
 function cross(set: ObjectSet, t: number): XYZ {
   const [a, b, c] = points(set, t)
   const u = b.map((v, k) => v - a[k]),
