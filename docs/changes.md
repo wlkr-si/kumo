@@ -100,11 +100,25 @@ Each statement is a new version and keeps the earlier ones. For every reading an
 - Depth does not settle flat things such as papers, rugs and pictures. Kumo notices when the colour at their place differs and says `unsure`.
 - Kumo lists things by shape. Things that touch may be listed as one, and very small ones not at all. See [the inventory](inventory.md).
 - Depth passes through glass, so a glass thing can look gone.
+- An opened door is missed when the depth sensor reaches nothing behind it, such as a wall more than 5 m away.
 - Two scans are compared at a time. `notCompared` names the others in the place.
 
 ## How far to trust it
 
-SWEEP
+This was checked on generated rooms only. No real home has been compared by someone who knew what had changed.
+
+400 random pairs of rooms had clutter, wrong and patchy labels, noisy depth, heights that drifted by up to 4 cm, a different light and a later scan of only part of the room.
+
+| Claim | Result |
+| --- | --- |
+| `gone`, 631 times | None was still there |
+| `new`, 495 times | None had been there before |
+| `moved`, 105 times | One was wrong, and three were another thing of the same size and colour |
+| 823 things that moved or went, with their place in view | 639 were named. 120 were never listed in the earlier scan, 35 were unsure and 29 were too flat |
+| 140 doors opened or shut in view | 129 were noticed, and none was claimed that had not changed |
+| `still holds`, 1,366 times | One place had been seen again only in part |
+
+About one thing in eight was `unsure`. Of 130 pairs joined wrongly on purpose, by 0.3 m or 5 degrees, 124 were refused and nothing was called gone in the other 6.
 
 ## Refusals
 
