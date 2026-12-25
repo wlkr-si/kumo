@@ -303,11 +303,12 @@ export function tell({ rooms }: Storey, things: HomeThing[]) {
 const worthSaying = 0.05
 const percent = (share: number) => (share > 0 && share < 0.01 ? 'under 1%' : `${Math.round(share * 100)}%`)
 
-function describeStation({ sources, scenes, storey, told }: Walk, station: Station, n: number, landmarks: ReturnType<typeof findLandmarks>) {
+function describeStation({ sources, scenes, storey, told }: Walk, station: Station, n: number, landmarks: ReturnType<typeof findLandmarks>, wanted?: readonly WalkState[]) {
   const small = cellSized(station.camera, measured)
   const states = scenes.map((scene) => ({ scene, shown: look(small, scene) }))
+  const withChange = !wanted || wanted.includes('proposed')
   const shares = Object.fromEntries(
-    states.map(({ scene, shown }) => {
+    states.filter(({ scene }) => scene.state === 'now' || withChange).map(({ scene, shown }) => {
       const [scan, drawn] = [sharesOf(shown.detailed), sharesOf(shown.architectural)]
       return [scene.state, { detailed: { notSeen: scan.notSeen, otherSideOnly: scan.otherSideOnly }, architectural: drawn, ...shareApart(shown.detailed, shown.architectural) }]
     }),
@@ -325,11 +326,12 @@ function describeStation({ sources, scenes, storey, told }: Walk, station: Stati
   const now = shares.now
   const called = photograph && (photograph.recording.length > shortest ? `recording ${told.recordings.indexOf(photograph.recording) + 1}` : photograph.recording)
   const more = shares.proposed ? shares.proposed.detailed.notSeen - now.detailed.notSeen : 0
+  const changed = shares.proposed ? `With the change it is ${percent(shares.proposed.detailed.notSeen)}, because nobody saw behind what goes.` : ''
   const parts = [
     `Stop ${n}, ${station.name[0].toLowerCase()}${station.name.slice(1)}.`.replace(', room', ', Room'),
     ...(now.detailed.notSeen > worthSaying ? [`About ${percent(now.detailed.notSeen)} of this view was never recorded.`] : []),
     ...(now.detailed.otherSideOnly > worthSaying ? [`About ${percent(now.detailed.otherSideOnly)} was recorded only from the other side.`] : []),
-    ...(more > worthSaying ? [`With the change it is ${percent(shares.proposed.detailed.notSeen)}, because nobody saw behind what goes.`] : []),
+    ...(more > worthSaying ? [changed] : []),
     ...(now.architectural.leftOut > worthSaying ? [`The simple picture leaves out what covers ${percent(now.architectural.leftOut)} of the view, shaded violet.`] : []),
     photograph ? `The nearest photograph is frame ${photograph.frame} of ${called}, ${photograph.metresAway.toFixed(1)} m away.` : 'No photograph was taken near here.',
     ...(agreement.agrees === false
@@ -348,7 +350,7 @@ function describeStation({ sources, scenes, storey, told }: Walk, station: Stati
     photograph,
     agreement,
     say: parts.join(' '),
-    shown: parts.slice(1).join(' '),
+    shown: { now: parts.slice(1).filter((text) => text !== changed).join(' '), proposed: parts.slice(1).join(' ') },
   }
 }
 
@@ -366,7 +368,7 @@ export function describeWalk(walk: Walk, only?: number, states?: readonly WalkSt
   const [now, proposed] = scenes
   const then = states && !states.includes('proposed') ? undefined : proposed
   const landmarks = findLandmarks(walk.storey, now)
-  const list = stations.flatMap((station, n) => (only === undefined || only === n + 1 ? [describeStation(walk, station, n + 1, landmarks)] : []))
+  const list = stations.flatMap((station, n) => (only === undefined || only === n + 1 ? [describeStation(walk, station, n + 1, landmarks, states)] : []))
   const checked = list.flatMap((s) => s.agreement.landmarks)
   const limit = list[0]?.agreement.limitCentimetres
   const landed = new Map(checked.map((c) => [c.landmark, c.centimetres]))

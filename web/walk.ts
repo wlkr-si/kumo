@@ -101,7 +101,7 @@ function paint() {
   const said = at.look === 'photograph' ? kinds.photograph : kinds[at.look]
   const state = at.look !== 'photograph' && at.state === 'proposed' ? `Proposed: ${page.layouts.join(', ')}` : 'As it is'
   picture.alt = `Stop ${at.station}, ${name}. ${state}. ${said}.`
-  find('shown').textContent = at.look === 'photograph' ? '' : sentences
+  find('shown').textContent = at.look === 'photograph' ? '' : sentences[proposed ? at.state : 'now']
   find('kind').textContent = said
   find('stop').textContent = name
   find('changes').textContent = state
