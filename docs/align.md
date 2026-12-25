@@ -100,19 +100,21 @@ A scan of any length costs about the same. Two scans of 700 frames, 310 MB each,
 
 ## How far to trust it
 
-The limits were tuned on made-up homes and then scored once on 628 new pairs. The homes have noisy depth with smeared edges, range error that grows with distance, dropped thin and dark things, glossy screens, curtains and clutter. The recordings drift, in height too, and gravity and light differ.
+The limits were tuned on made-up homes and then scored once on 598 new pairs. The homes have noisy depth with smeared edges and holes, range error that grows with distance, dropped thin and dark things, glossy screens, curtains and clutter. The recordings drift, in height too, and gravity and light differ.
 
 | Scored blind | Result |
 | --- | --- |
-| Pairs that must not join | 0 of 236 joined |
-| Of those, rooms built alike with other furniture | 0 of 40 joined |
-| Of those, copies of a room with a wall moved 5 to 60 cm, or with other contents | 0 of 140 joined |
-| One room on two walks | 64 of 100 joined |
-| One room with things pushed, moved or taken away | 67 of 120 joined |
-| Two parts of one walk that share frames | 14 of 20 joined |
-| Two parts of one walk that share no frames | 6 of 60 joined, most of the rest share too few walls |
-| Joins of the right room whose error is beyond the stated metres | 0 of 190. Three were beyond the stated degrees, by less than 0.1 |
-| Error at the pivot | Median 5 mm, 95 in 100 within 16 mm, worst 28 mm |
+| Rooms that really differ: built alike with other furniture, refurnished, with a wall moved and other pictures, or simply other rooms | 0 of 134 joined |
+| Copies with the same furniture in the same places, only longer or wider | 16 of 47 joined |
+| Copies whose ceiling or floor differs by 5 to 40 cm, all over or in part | 26 of 90 joined. In 18 of them too little ceiling was filmed in both, and the answer lists it in `notCompared` |
+| A small room filmed from its middle, two parts of one walk that share frames | 19 of 20 joined |
+| The same, first and second half | 16 of 20 joined |
+| The same, first and last third | 9 of 20 joined |
+| One room on two walks, some with things pushed, moved or taken away | 88 of 147 joined |
+| Two parts of one walk through larger rooms that share frames | 10 of 15 joined |
+| The same without shared frames | 4 of 39 joined, most of the rest share too few walls |
+| Joins of the right room whose error is beyond the stated metres or degrees | 0 of 183 |
+| Error at the pivot | Median 4 mm, 95 in 100 within 16 mm, worst 28 mm |
 
 Kumo refuses many joins that are right, about four in ten here. The usual reasons are walls that drift put 3.5 cm or more apart, and too few shared walls. That is the price of not accepting wrong ones.
 
