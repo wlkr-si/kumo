@@ -495,9 +495,11 @@ export function furnitureIn(s: Patches, { walls }: Shell, fixed: Uint8Array) {
 }
 
 export type Level = { metres: number; squareMetres: number }
+type Part = Level & { surface: 'floor' | 'ceiling'; at: Vec }
 export type Heights = {
   floor: Level | null
   ceiling: Level | null
+  part: Part | null
   typical: number
   levels: {
     surface: 'floor' | 'ceiling'
@@ -511,6 +513,8 @@ const plot = 0.4
 const plotLeast = 3
 const mostGap = 0.42
 const leastLevel = 1.5
+export const mostDrift = 0.08
+const leastEdge = 0.04
 const headroom = 1.9
 
 type Place = (x: number, y: number, z: number) => Vec
@@ -562,29 +566,72 @@ function wallTop({ middle: { at }, shell }: Room, place: Place) {
   return tall.sort((p, q) => q - p)[plotLeast] ?? null
 }
 
+type Rise = Level & { at: Vec }
+
+function around(key: string) {
+  const [x, z] = key.split(',').map(Number)
+  return [-1, 0, 1].flatMap((a) => [-1, 0, 1].map((b) => [x + a, z + b].join()))
+}
+
+function raisedPart(gaps: Map<string, Rise>) {
+  const met = new Set<string>()
+  let widest: Rise | null = null
+  for (const [first, { metres }] of gaps) {
+    if (met.has(first) || Math.abs(metres) <= mostDrift) continue
+    const way = Math.sign(metres)
+    const own = [first]
+    const edges: number[] = []
+    met.add(first)
+    for (let k = 0; k < own.length; k++)
+      for (const key of around(own[k])) {
+        const next = gaps.get(key)
+        if (!next) continue
+        if (next.metres * way <= mostDrift)
+          edges.push(((gaps.get(own[k]) as Rise).metres - next.metres) * way)
+        else if (!met.has(key)) {
+          met.add(key)
+          own.push(key)
+        }
+      }
+    const part = own.map((key) => gaps.get(key) as Rise)
+    const squareMetres = part.reduce((n, g) => n + g.squareMetres, 0)
+    edges.sort((p, q) => p - q)
+    if (squareMetres < Math.max(leastLevel, widest?.squareMetres ?? 0)) continue
+    if (!edges.length || edges[edges.length >> 2] <= leastEdge) continue
+    widest = { metres: atShare(0.5, part), squareMetres, at: average(part.map((g) => g.at)) }
+  }
+  return widest
+}
+
 export function compareHeights(mine: Room, theirs: Room, place: Place): Heights {
   const every: Level[] = []
   const levels: Heights['levels'] = []
+  const parts: Part[] = []
   const usual = (plots: ReturnType<typeof levelPlots>) =>
     plots.size ? average([...plots.values()].map((p) => p.at))[1] : null
   const [floor, ceiling] = ([1, -1] as const).map((facing) => {
+    const surface = facing > 0 ? 'floor' : 'ceiling'
     const theirPlots = levelPlots(theirs, facing, asIs)
     const minePlots = levelPlots(mine, facing, place)
     const [own, other] = [usual(minePlots), usual(theirPlots)]
     const top =
       facing > 0 ? null : own === null ? wallTop(mine, place) : other === null ? wallTop(theirs, asIs) : null
     const beyond = top === null ? null : own === null ? top - (other ?? top) : own - top
-    levels.push({ surface: facing > 0 ? 'floor' : 'ceiling', mine: own, theirs: other, atLeast: beyond })
-    const gaps: Level[] = []
+    levels.push({ surface, mine: own, theirs: other, atLeast: beyond })
+    const compared = new Map<string, Rise>()
     for (const [key, { at, area }] of minePlots) {
       const beside = theirPlots.get(key)
       if (!beside || Math.abs(at[1] - beside.at[1]) > mostGap) continue
-      gaps.push({ metres: at[1] - beside.at[1], squareMetres: Math.min(area, beside.area) })
+      compared.set(key, { metres: at[1] - beside.at[1], squareMetres: Math.min(area, beside.area), at })
     }
+    const gaps = [...compared.values()]
     const squareMetres = gaps.reduce((n, g) => n + g.squareMetres, 0)
     if (squareMetres < leastLevel) return null
     every.push(...gaps)
+    const part = raisedPart(compared)
+    if (part) parts.push({ surface, ...part })
     return { metres: atShare(0.5, gaps), squareMetres }
   })
-  return { floor, ceiling, typical: atShare(0.9, every, Math.abs), levels }
+  const [part = null] = parts.sort((p, q) => q.squareMetres - p.squareMetres)
+  return { floor, ceiling, part, typical: atShare(0.9, every, Math.abs), levels }
 }

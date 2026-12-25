@@ -8,6 +8,7 @@ import {
   findShell,
   fixedIn,
   furnitureIn,
+  mostDrift,
   type Heights,
   type Shell,
   type Verdict,
@@ -2049,9 +2050,7 @@ function residual(spots: Spot[]): Residual {
   }
 }
 
-const mostDrift = 0.08
-
-function heightFault({ heights: { floor, ceiling, levels }, patches }: Survey) {
+function heightFault({ heights: { floor, ceiling, part, levels }, patches }: Survey) {
   const by = (gap: number) => `${round(Math.abs(gap) * 100, 0)} cm ${gap > 0 ? 'higher' : 'lower'}`
   const said = 'in the first recording than in the second'
   const over = (area: number) => `over most of the ${round(area, 1)} square metres that both saw well`
@@ -2060,6 +2059,8 @@ function heightFault({ heights: { floor, ceiling, levels }, patches }: Survey) {
   const taller = ceiling && ceiling.metres - (floor?.metres ?? 0)
   if (ceiling && taller && Math.abs(taller) > mostDrift)
     return `the ceiling is ${by(taller)} ${said}, ${over(ceiling.squareMetres)}`
+  if (part)
+    return `part of the ${part.surface} is ${by(part.metres)} ${said}, over ${round(part.squareMetres, 1)} connected square metres around ${part.at.map((v) => round(v, 1)).join(', ')} in the frame of the second`
   const [hole] = largest(seenPatches(patches), opened)
   if (!hole || opened(hole) <= mostPatch.seenThrough) return null
   for (const { surface, mine, theirs, atLeast } of levels) {
@@ -2254,7 +2255,7 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       seenThrough: p.through > 0.5,
       seenIn: p.seenIn,
     }))
-  const { floor = null, ceiling = null } = found?.heights ?? {}
+  const { floor = null, ceiling = null, part = null } = found?.heights ?? {}
   const heights = {
     floorMetres: floor && round(floor.metres),
     ceilingMetres: ceiling && round(ceiling.metres),
@@ -2264,7 +2265,20 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     refuse(
       'heights_disagree',
       `Much of the two recordings fits, but ${what}. Either the phone drifted in height, or these are two rooms. ${rescan}`,
-      { nextView: rescan, heights, contents, sampled },
+      {
+        nextView: rescan,
+        heights: {
+          ...heights,
+          part: part && {
+            surface: part.surface,
+            at: part.at.map((v) => round(v, 2)),
+            metresHigher: round(part.metres),
+            squareMetres: round(part.squareMetres, 1),
+          },
+        },
+        contents,
+        sampled,
+      },
     )
   const uneven = found && best && !best.against.length ? heightFault(found) : null
   if (uneven && best && best.evidence >= leastEvidence / 2 && best.conflict <= 0.2)

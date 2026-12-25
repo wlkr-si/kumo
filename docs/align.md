@@ -49,7 +49,7 @@ A wrong join is worse than none, so Kumo refuses unless the evidence is strong. 
 | --- | --- | --- |
 | `no_overlap` | No placement satisfies both recordings | Film from the doorway so both rooms are in one shot |
 | `walls_disagree` | Most of it fits, but one wall does not: the recordings put it 3.5 cm or more apart, or one looked past a connected piece of wall, floor or ceiling that the other saw. The phone may have drifted, something as tall as a wall may have been moved, or these are two rooms. `walls` or `patches` says where | Scan the room again in one recording, slowly, ending where you began. If they are two rooms, film the way between them |
-| `heights_disagree` | The walls fit, but the floor or ceiling is over 8 cm higher in one recording than in the other, over most of what both saw well. The message says which, by how many centimetres and over what area. The phone may have drifted in height, or these are two rooms | Scan the room again in one recording, slowly, ending where you began. If they are two rooms, film the way between them |
+| `heights_disagree` | The walls fit, but the floor or ceiling is over 8 cm higher in one recording than in the other, over most of what both saw well or over one connected part of it with sharp edges, such as a step. The message says which, by how many centimetres and over what area. For a part it also says where, and `heights.part` has it. The phone may have drifted in height, or these are two rooms | Scan the room again in one recording, slowly, ending where you began. If they are two rooms, film the way between them |
 | `contents_disagree` | The walls fit, but more furniture disagrees than agrees, or the walls carry other things. `contents` has the areas and `patches` lists the largest | As above |
 | `ambiguous_alignment` | It fits two or more places about equally well, or the walls fit and the furniture does not settle whether this is the same room. `candidates` lists the placements. `look` gives a frame and a point that only one of them has, and `contents` the areas | Film the same part again until that point is in the recording too, or film the way from one room to the other |
 | `weak_overlap` | One placement looks right, but too little pins it, or the parts kept aside do not fit. `candidates` has it, unproven | Film another wall, a doorway or the far end of a shared wall in both |
@@ -84,6 +84,7 @@ Walls and floor cannot tell two rooms built alike apart. Only what stands in the
 | --- | --- |
 | One wall 3.5 cm or more off, or walls that make the room a different size | Refused |
 | A floor or ceiling over 8 cm higher in one recording, over most of what both saw at a fair angle, and that is at least 1.5 square metres | Refused |
+| One connected part of a floor or ceiling, 1.5 square metres or more, over 8 cm higher or lower with a sharp edge, such as a step or a lowered part | Refused |
 | A connected piece of wall, floor or ceiling over 0.2 square metres that the other recording saw clearly past | Refused |
 | Over 0.15 square metres of wall in one piece, or 0.25 in all, that carries something else | Refused |
 | Less than 0.15 square metres of agreeing furniture | Refused |
@@ -121,7 +122,7 @@ Kumo refuses many joins that are right, about four in ten here. The usual reason
 - The table is from generated scans. Real depth is harder, so compare one distance with a tape before relying on a join.
 - **Identically built rooms that share most of their furniture can still be joined.** Two hotel rooms or two offices fitted out alike look like one room in which a few things changed. The same goes for two rooms with the same furniture in the same places where only the far end, which one recording did not show, is further away. Film through the doorway between them in one recording, so that both rooms are in it.
 - **A room that differs only where one recording did not look can still be joined wrongly.** Tuning runs joined two copies that were 10 and 13 cm longer, and copies with a higher or lower ceiling that nobody had filmed. Look for `ceiling` in `notCompared`. Film all four sides and the ceiling when two rooms are built alike.
-- A step in the floor, a sloped ceiling or a lowered part of one that covers less than half of what both saw does not refuse a join. It widens the stated error.
+- A ceiling that slopes in one room and not in the other does not refuse a join when less than half of it is over 8 cm off. A gap that grows evenly looks the same as drift. The same goes for a step or a lowered part that is 8 cm or less, or of which both saw under 1.5 square metres. These gaps widen the stated error when both saw enough of the surface.
 - If the recordings drift as the phone moves, no single rigid placement is exact. The uncertainty is for the shared part. It cannot see drift that both recordings have in common, or drift further along one of them.
 - Kumo takes a wall painted a slightly different colour for a change of light, so fresh paint is not reported.
 - If a home has two identical corners and one recording saw only the wrong one, nothing in the data can show the mistake. Kumo only knows about places it was shown.
