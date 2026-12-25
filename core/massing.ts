@@ -30,13 +30,14 @@ const settings = {
   halfWall: 0.15,
   mostDoubt: 0.1,
   jamb: 0.6,
+  leafHigh: 2.1,
 }
 
 export const cellIs = { open: 0, seen: 1, unseen: 2, worked: 3, back: 4, air: 5, window: 6, door: 7, leftOut: 8 } as const
 type Cells = Uint8Array
 export type Face = {
   id: string
-  of: 'wall' | 'jamb' | 'floor' | 'ceiling' | 'block'
+  of: 'wall' | 'jamb' | 'door' | 'floor' | 'ceiling' | 'block'
   corner: XYZ
   u: XYZ
   v: XYZ
@@ -57,6 +58,7 @@ export type Massing = {
   edges: Edge[]
   blocks: Block[]
   small: HomeThing[]
+  doors: number
   ceiling: boolean
   floor: number
   heads: Map<HomeOpening, number | null>
@@ -289,6 +291,7 @@ function quad(
 const paint = {
   wall: [236, 232, 222],
   jamb: [222, 216, 204],
+  door: [214, 188, 156],
   floor: [205, 196, 180],
   ceiling: [246, 244, 239],
   block: [184, 194, 187],
@@ -422,6 +425,19 @@ function legsOf({ surfaces, spare }: Evidence, thing: Solid & { id: string }, bo
       return quad(thing.id, 'block', corner, [run, settings.leg], [up, top - bottom], normal, rgb.map((c) => c * 0.8), () => cellIs.seen)
     })
   })
+}
+
+function leafFace({ surfaces, spare }: Evidence, n: number, [a, b]: [Flat, Flat], floor: number): Face[] {
+  const long = gap(a, b)
+  if (long < 0.2) return []
+  const u: XYZ = [(b[0] - a[0]) / long, 0, (b[1] - a[1]) / long]
+  const normal: XYZ = [-u[2], 0, u[0]]
+  const other: XYZ = [u[2], 0, -u[0]]
+  const face = quad(`door-${n + 1}`, 'door', [a[0], floor, a[1]], [u, long], [up, settings.leafHigh], normal, paint.door, (at) =>
+    surfaces.near(at, normal, settings.onBlock + spare).length || surfaces.near(at, other, settings.onBlock + spare).length ? cellIs.seen : cellIs.open, true)
+  const { cells, columns, rows } = face
+  smooth(cells, columns, rows)
+  return cells.reduce((sum, v) => sum + Number(v === cellIs.seen), 0) > 0.15 * cells.length ? [face] : []
 }
 
 function headFace(evidence: Evidence, opening: HomeOpening, y: number): Face[] {
@@ -689,17 +705,19 @@ function blockFaces(evidence: Evidence, thing: Solid & Pick<HomeThing, 'id' | 'k
 export type Taken = (thing: HomeThing) => boolean
 
 export function buildMassing(storey: Storey, surfaces: Surfaces, cloud: RoomCloud, taken: Taken = () => false): Massing {
-  const { parts, walls, things, grid, room, levels, levelOf, jambs } = storey
+  const { parts, walls, things, grid, room, levels, levelOf, jambs, leaves } = storey
   const evidence: Evidence = { parts, surfaces, spare: parts.length > 1 ? Math.max(...parts.map(spareOf)) / 2 : 0 }
   const main = levels.reduce((a, b) => (b.cells > a.cells ? b : a), levels[0])
   const floor = main?.y ?? Math.min(...parts.map(groundOf))
-  const massing: Massing = { faces: [], edges: [], blocks: [], small: [], ceiling: false, floor, heads: new Map() }
+  const massing: Massing = { faces: [], edges: [], blocks: [], small: [], doors: 0, ceiling: false, floor, heads: new Map() }
   const { faces } = massing
   for (const wall of walls) faces.push(...wallFaces(evidence, wall, floor, massing))
   const tops = faces.filter((f) => f.of === 'wall').map((f) => floor + f.high)
   const high = tops.length ? Math.max(...tops) : floor + 2.4
   const alone = jambs.filter(([a, b], n) => !jambs.slice(0, n).some(([c, d]) => (gap(a, c) < 0.04 && gap(b, d) < 0.04) || (gap(a, d) < 0.04 && gap(b, c) < 0.04)))
   for (const [n, jamb] of alone.entries()) faces.push(...jambFace(evidence, n, jamb, floor, high))
+  for (const [n, { ends }] of leaves.entries()) faces.push(...leafFace(evidence, n, ends, floor))
+  massing.doors = faces.filter((f) => f.of === 'door').length
   for (const [opening, y] of massing.heads) if (y !== null) faces.push(...headFace(evidence, opening, y))
   const shown: number[] = [cellState.floor, cellState.covered, cellState.unseen]
   const flat = (y: number, normal: XYZ, of: 'floor' | 'ceiling', is: (at: XYZ, k: number) => number) =>

@@ -33,23 +33,14 @@ function urlOf(station: number, look: Look, state: State) {
   return url
 }
 
-const percent = (share: number) => (share > 0 && share < 0.01 ? 'under 1%' : `${Math.round(100 * share)}%`)
-
 function facts() {
-  const { share, photograph, agreement } = page.stations[at.station - 1]
-  const rows: [string, string][] = []
-  if (at.look === 'photograph' && photograph)
-    rows.push(['Recording', photograph.recording], ['Frame', `${photograph.frame}, at ${photograph.time.toFixed(1)} s`], ['From this stop', `${photograph.metresAway.toFixed(2)} m, turned ${photograph.degreesOff}°`])
-  else {
-    const one = share[at.state] ?? share.now
-    const own = one[at.look === 'architectural' ? 'architectural' : 'detailed']
-    rows.push(['Never seen', percent(own.notSeen)])
-    if (own.otherSideOnly > 0.001) rows.push(['Seen from the other side', percent(own.otherSideOnly)])
-    if (at.look === 'architectural' && one.architectural.leftOut > 0.001) rows.push(['Left out', percent(one.architectural.leftOut)])
-    rows.push(['Nearest photograph', photograph ? `${photograph.recording}, frame ${photograph.frame}` : 'None near enough'])
-    if (agreement.worstCentimetres !== null) rows.push(['Scan and simple differ', `${agreement.worstCentimetres.toFixed(1)} cm at most`])
-  }
-  return rows
+  const { photograph } = page.stations[at.station - 1]
+  if (at.look !== 'photograph' || !photograph) return []
+  return [
+    ['Recording', photograph.recording],
+    ['Frame', `${photograph.frame}, at ${photograph.time.toFixed(1)} s`],
+    ['From this stop', `${photograph.metresAway.toFixed(2)} m, turned ${photograph.degreesOff}°`],
+  ]
 }
 
 function keys() {
@@ -104,14 +95,16 @@ function drawPlan() {
 }
 
 function paint() {
-  const { name } = page.stations[at.station - 1]
+  const { name, shown: sentences } = page.stations[at.station - 1]
   const picture = find<HTMLImageElement>('picture')
   picture.src = urlOf(at.station, at.look, at.state)
   const said = at.look === 'photograph' ? kinds.photograph : kinds[at.look]
-  picture.alt = `Stop ${at.station}, ${name}. ${said}.`
+  const state = at.look !== 'photograph' && at.state === 'proposed' ? `Proposed: ${page.layouts.join(', ')}` : 'As it is'
+  picture.alt = `Stop ${at.station}, ${name}. ${state}. ${said}.`
+  find('shown').textContent = at.look === 'photograph' ? '' : sentences
   find('kind').textContent = said
   find('stop').textContent = name
-  find('changes').textContent = at.look === 'photograph' ? 'As it is' : at.state === 'proposed' ? `Proposed: ${page.layouts.join(', ')}` : 'As it is'
+  find('changes').textContent = state
   find('changes').dataset.state = at.look === 'photograph' ? 'now' : at.state
   find('count').textContent = `${at.station} / ${page.stations.length}`
   const scrub = find<HTMLInputElement>('scrub')
@@ -211,5 +204,6 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault()
   void move()
 })
+find('walk-says').replaceChildren(...page.say.map((text) => element('p', text)))
 drawPlan()
 paint()

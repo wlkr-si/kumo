@@ -484,7 +484,7 @@ function walkTool(server: McpServer) {
     'walk_home',
     {
       description:
-        'Walk through joined rooms along floor a camera saw, as they are and with proposed layouts. Returns one strip of pictures: each stop drawn from the scan and as a simplified model with plain blocks, from the same camera, now and proposed. Give the rooms to join, or a place. Without from and to it visits every room it can reach. Room numbers are those of draw_home for the same rooms. proposed names saved layouts from place_products or create_proposal, up to one of each thing. To see stops larger, pass reference back with station, and looks or states to choose: photograph is the nearest original. page true also writes one offline page the person can step through: give them its file. Say its say lines. No picture here is a photograph unless its kind says so. Hatching was never recorded, so never describe what is there. Orange was worked out and not seen. Violet was seen but left out of the simple drawing. Pink is proposed and not in the home. If it refuses with still_comparing, call it again the same way.',
+        'Walk through joined rooms along floor a camera saw, as they are and with proposed layouts. Returns one strip of pictures: each stop drawn from the scan and as a simplified model with plain blocks, from the same camera, now and proposed. Give the rooms to join, or a place. Without from and to it visits every room it can reach. Room numbers are those of draw_home for the same rooms. proposed names saved layouts from place_products or create_proposal, up to one of each thing. To see stops larger, pass reference back with station, and looks or states to choose: photograph is the nearest original. page true also writes one offline page the person can step through: give them its file. It takes about 2 seconds more for each stop, so for a long walk ask for the page in a second call with reference. Say its say lines. No picture here is a photograph unless its kind says so. Hatching was never recorded, so never describe what is there. Orange was worked out and not seen. A tan panel is a door that stood open. Violet was seen but left out of the simple drawing. Pink is proposed and not in the home. If it refuses with still_comparing, call it again the same way.',
       annotations,
       inputSchema: z.strictObject({
         place: z.string().optional().describe('Place name or ID from list_places.'),
@@ -529,6 +529,7 @@ function walkTool(server: McpServer) {
         const result = reply({
           ...answer,
           ...(made.page ? { page: made.page } : {}),
+          seconds: made.seconds,
           ...(made.missing.length ? { missing: made.missing } : {}),
           pictures: shown.map(({ structuredContent }) => {
             const { recordingId: _, ...one } = structuredContent as Record<string, unknown>

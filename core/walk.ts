@@ -13,6 +13,7 @@ import {
   type Part,
   routeBetween,
   type Storey,
+  worstDoubt,
 } from './home.ts'
 import { roomFor } from './layout.ts'
 import { buildMassing, boxOf, cellIs, cleaned, drawMassing, hatched, looked, type Massing, type Simple, type Solid, onWall, spareOf, type Surfaces, surfacesOf, within } from './massing.ts'
@@ -65,7 +66,7 @@ export type Layout = {
 export type Station = {
   name: string
   room: number | null
-  kind: 'around' | 'walk' | 'doorway' | 'given'
+  kind: 'around' | 'walk' | 'doorway' | 'opening' | 'given'
   shot: Shot
   camera: PerspectiveCamera
 }
@@ -74,6 +75,8 @@ type Line = { id: string; name: string; at: XYZ[] }
 export type Scene = {
   state: WalkState
   cloud: RoomCloud
+  from: Uint8Array
+  parts: Part[]
   flipped: RoomCloud
   wider: RoomCloud
   surfaces: Surfaces
@@ -125,7 +128,7 @@ function goneSince({ things }: Storey) {
 
 type Piece = { part: Part; cloud: RoomCloud }
 
-function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): RoomCloud {
+function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): { cloud: RoomCloud; from: Uint8Array } {
   const { leaves, openings, parts } = storey
   const entries = pieces.map(({ cloud }) => {
     const of = new Int32Array(cloud.radii.length)
@@ -210,9 +213,11 @@ function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): RoomCloud
     confidence: new Uint8Array(total),
     reached: [],
   }
+  const from = new Uint8Array(total)
   let to = 0
   for (const [i, { cloud }] of pieces.entries())
     for (const k of keep[i]) {
+      from[to] = i
       for (let c = 0; c < 3; c++) {
         out.positions[3 * to + c] = cloud.positions[3 * k + c]
         out.normals[3 * to + c] = cloud.normals[3 * k + c]
@@ -221,7 +226,7 @@ function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): RoomCloud
       out.radii[to] = cloud.radii[k]
       out.confidence[to++] = cloud.confidence[k]
     }
-  return out
+  return { cloud: out, from }
 }
 
 function placed(shape: Shape, m: number[]): Shape {
@@ -282,13 +287,15 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     }
   }
   const pieces = sources.map(({ part }) => ({ part, cloud: inHome(part, clouds.get(part) as RoomCloud) }))
-  const cloud = merged(storey, pieces, gone)
+  const { cloud, from } = merged(storey, pieces, gone)
   const surfaces = surfacesOf(cloud)
   const without = new Set([...taken, ...gone.map(({ thing }) => thing)])
   const drawn = layouts.map(({ part, document }) => ({ m: part.placement.transform, shapes: shapesOf(document), geometry: geometryOf(document) }))
   return {
     state: layouts.length ? 'proposed' : 'now',
     cloud,
+    from,
+    parts: sources.map(({ part }) => part),
     flipped: { ...cloud, normals: cloud.normals.map((v) => -v) },
     wider: { ...cloud, radii: cloud.radii.map((v) => v * settings.wider) },
     surfaces,
@@ -303,16 +310,19 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
   }
 }
 
-export type Shown = { width: number; height: number; rgba: Uint8Array; depth: Float32Array; is: Uint8Array }
+export type Shown = { width: number; height: number; rgba: Uint8Array; depth: Float32Array; is: Uint8Array; by?: Part[] }
 
-function detailed(camera: PerspectiveCamera, { cloud, flipped, wider }: Scene, drawn: Shown): Shown {
+function detailed(camera: PerspectiveCamera, { cloud, flipped, wider, from, parts }: Scene, drawn: Shown): Shown {
   const picture = render(camera, { look: 'colour', cloud }, null, {
     wider,
     close: (seen, width, height) => {
       const near = cleaned(seen, width, height, Math.max(3, Math.round(width / 90)), settings.dense)
       const by = width / drawn.width
-      for (let y = 0, k = 0; y < height; y++)
-        for (let x = 0; x < width; x++, k++) if (drawn.is[Math.floor(y / by) * drawn.width + Math.floor(x / by)] === cellIs.seen) near[k] = 1
+      const across = Int32Array.from({ length: width }, (_, x) => Math.floor(x / by))
+      for (let y = 0, k = 0; y < height; y++) {
+        const row = Math.floor(y / by) * drawn.width
+        for (let x = 0; x < width; x++, k++) if (drawn.is[row + across[x]] === cellIs.seen) near[k] = 1
+      }
       return near
     },
   })
@@ -322,6 +332,9 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider }: Scene, d
   for (let k = 0; k < depth.length; k++) before[k] = Number(other[k] < depth[k] * 0.99 - settings.hidden && Number.isFinite(depth[k]))
   const back = cleaned(before, width, height, Math.max(1, Math.round(width / 400)))
   const is = new Uint8Array(depth.length)
+  const counts = parts.map(() => 0)
+  for (const k of source) if (k >= 0) counts[from[k]]++
+  const by = parts.filter((_, n) => counts[n] > 0.02 * depth.length)
   for (let y = 0, k = 0; y < height; y++)
     for (let x = 0; x < width; x++, k++) {
       is[k] = back[k] || (source[k] < 0 && leftOut[k]) ? cellIs.back : source[k] < 0 ? cellIs.unseen : cellIs.seen
@@ -330,7 +343,7 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider }: Scene, d
       const rgb = hatched(x, y, is[k], width)
       for (let c = 0; c < 3; c++) rgba[4 * k + c] = rgb[c]
     }
-  return { width, height, rgba, depth, is }
+  return { width, height, rgba, depth, is, by }
 }
 
 function agreed(made: Simple, scan: Shown): Shown {
@@ -401,7 +414,7 @@ export function look(camera: PerspectiveCamera, scene: Scene): Record<WalkLook, 
     for (let k = 0; k < is.length; k++) if (painted.depth[k] !== shown.depth[k]) is[k] = cellIs.seen
     return { ...painted, is }
   }
-  return { detailed: add(scan), architectural: add(drawn) }
+  return { detailed: add(scan), architectural: add({ ...drawn, by: scan.by }) }
 }
 
 export function sharesOf({ is }: Shown) {
@@ -441,7 +454,8 @@ export function findRoutes(home: Home, stops: string[] | undefined) {
     } catch (e) {
       if (!(e instanceof Refusal)) throw e
       const next = (e.details as { nextView?: string | null }).nextView
-      skipped.push(`No way to ${spot.text} was seen, so its stops are not on the path.${next ? ` ${next}` : ''}`)
+      const why = e.issue.code === 'door_in_the_way' ? `A door, or something like one, stood in the way to ${spot.text}` : `No way to ${spot.text} was seen`
+      skipped.push(`${why}, so its stops are not on the path.${next ? ` ${next}` : ''}`)
       apart.push(spot.room)
     }
   return { storey, routes, skipped, stops: reached, apart }
@@ -652,14 +666,14 @@ export function stationsAlong(storey: Storey, scene: Scene, { routes, stops, apa
     const doors = doorways
       .flatMap((door) => {
         const at = door.openings.map((o) => crossingAt(line, o.ends)).filter((v) => v !== null)
-        return at.length ? [{ at: at.reduce((a, b) => a + b, 0) / at.length }] : []
+        return at.length ? [{ at: at.reduce((a, b) => a + b, 0) / at.length, kind: door.walked.length ? ('doorway' as const) : ('opening' as const) }] : []
       })
       .sort((a, b) => a.at - b.at)
-    const marks: { at: number; kind: 'walk' | 'doorway'; name: string }[] = []
-    for (const { at } of doors) {
+    const marks: { at: number; kind: 'walk' | 'doorway' | 'opening'; name: string }[] = []
+    for (const { at, kind } of doors) {
       const [from, into] = [roomAt(alongLine(line, at - 0.35)), roomAt(alongLine(line, at + 0.35))]
-      if (at > 0.3) marks.push({ at: Math.max(0, at - settings.before), kind: 'walk', name: `Before the doorway to ${called(into)}` })
-      marks.push({ at, kind: 'doorway', name: from === into ? `In an opening of ${called(into)}` : `In the doorway to ${called(into)}` })
+      if (at > 0.3) marks.push({ at: Math.max(0, at - settings.before), kind: 'walk', name: `Before the ${kind} to ${called(into)}` })
+      marks.push({ at, kind, name: from === into ? `In an opening of ${called(into)}` : `In the ${kind} to ${called(into)}` })
     }
     const fixed = [0, ...marks.map((m) => m.at), long].sort((a, b) => a - b)
     for (const [n, to] of fixed.slice(1).entries()) {
@@ -789,6 +803,12 @@ export function nearestPhotograph(sources: Source[], { pose }: PerspectiveCamera
     }
   }
   return best?.found ?? null
+}
+
+export function joinDoubt(parts: Part[]) {
+  if (parts.length < 2) return 0
+  const doubts = parts.map(worstDoubt)
+  return doubts.includes(null) ? null : Math.max(...doubts.map((d) => d ?? 0))
 }
 
 export type Landmark = { id: string; kind: 'door jamb' | 'wall corner' | 'wall end' | 'table corner' | 'corner of a thing'; simple: XYZ; scan: XYZ; metres: number }
@@ -929,7 +949,7 @@ export function findLandmarks(storey: Storey, { cloud, massing }: Scene): Landma
   return out
 }
 
-export function agreementAt(camera: PerspectiveCamera, landmarks: Landmark[], scan: Shown) {
+export function agreementAt(camera: PerspectiveCamera, landmarks: Landmark[], scan: Shown, doubt: number | null = 0) {
   const seen = landmarks.flatMap(({ id, kind, simple, scan: at, metres }) => {
     const [a, b] = [project(camera, simple), project(camera, at)]
     if (!a?.inside || !b?.inside) return []
@@ -955,7 +975,7 @@ export function agreementAt(camera: PerspectiveCamera, landmarks: Landmark[], sc
     ]
   })
   const worst = seen.reduce((most, { centimetres }) => Math.max(most, centimetres), 0)
-  return { landmarks: seen, worstCentimetres: seen.length ? worst : null, limitCentimetres: settings.limit * 100, agrees: seen.length ? worst <= settings.limit * 100 : null }
+  return { landmarks: seen, worstCentimetres: seen.length ? worst : null, limitCentimetres: settings.limit * 100, agrees: !seen.length ? null : worst > settings.limit * 100 ? false : seen.length > 1 || (doubt !== null && doubt < settings.limit) ? true : null }
 }
 
 export function shareApart(scan: Shown, drawn: Shown) {
@@ -983,7 +1003,7 @@ export function stripStops(stations: Station[]) {
       first.add(room)
       return 0
     }
-    return { given: 1, doorway: 1, around: 2, walk: 3 }[kind]
+    return { given: 1, doorway: 1, opening: 1, around: 2, walk: 3 }[kind]
   })
   return stations
     .map((_, n) => n)
@@ -995,7 +1015,9 @@ export function stripStops(stations: Station[]) {
 export type WalkReference = {
   kind: 'walk'
   version: 1
-  recordings: { recordingId: string; mark: string; transform: number[] }[]
+  title: string
+  place: { id: string; name: string } | null
+  recordings: { recordingId: string; name: string; mark: string; transform: number[] }[]
   metres: number | null
   line: Flat[][]
   notes: string[]
@@ -1012,27 +1034,32 @@ export function readWalkReference(value: unknown): WalkReference {
   const wrong = () => request('invalid_reference', 'This is not a walk reference this version of Kumo can draw. Pass the reference a walk returned.')
   if (ref.kind !== 'walk' || ref.version !== 1 || ![ref.recordings, ref.stations, ref.proposed].every(Array.isArray) || !ref.recordings.length || !ref.stations.length || ref.stations.length > 40) throw wrong()
   const text = (v: unknown): v is string => typeof v === 'string' && v.length < 300
-  if (!ref.recordings.every((r) => text(r?.recordingId) && text(r.mark) && Array.isArray(r.transform) && r.transform.length === 16 && r.transform.every(Number.isFinite))) throw wrong()
+  if (!text(ref.title) || !(ref.place === null || (text(ref.place?.id) && text(ref.place.name))) || !ref.recordings.every((r) => text(r?.recordingId) && text(r.name) && text(r.mark) && Array.isArray(r.transform) && r.transform.length === 16 && r.transform.every(Number.isFinite))) throw wrong()
   if (![ref.line, ref.notes].every(Array.isArray) || !ref.notes.every((note) => typeof note === 'string') || !ref.line.every((leg) => Array.isArray(leg) && leg.every((at) => Array.isArray(at) && at.length === 2 && at.every(Number.isFinite)))) throw wrong()
   if (!ref.proposed.every((p) => text(p?.recordingId) && text(p.proposal) && text(p.alternative) && Number.isInteger(p.revision))) throw wrong()
   return {
     kind: 'walk',
     version: 1,
-    recordings: ref.recordings.map(({ recordingId, mark, transform }) => ({ recordingId, mark, transform })),
+    title: ref.title,
+    place: ref.place && { id: ref.place.id, name: ref.place.name },
+    recordings: ref.recordings.map(({ recordingId, name, mark, transform }) => ({ recordingId, name, mark, transform })),
     metres: Number.isFinite(ref.metres) ? ref.metres : null,
     line: ref.line,
     notes: ref.notes,
-    stations: ref.stations.map((s) => {
-      if (!text(s?.name) || !['around', 'walk', 'doorway', 'given'].includes(s.kind)) throw wrong()
+    stations: ref.stations.map((s, n) => {
+      if (!text(s?.name) || !['around', 'walk', 'doorway', 'opening', 'given'].includes(s.kind)) throw wrong()
       const { eye, target, fov } = s
       if (![eye, target].every((at) => Array.isArray(at) && at.length === 3) || typeof fov !== 'number') throw wrong()
-      return { name: s.name, room: Number.isInteger(s.room) ? s.room : null, kind: s.kind, eye, target, fov }
+      return { name: s.name.trim() || `Stop ${n + 1}`, room: Number.isInteger(s.room) ? s.room : null, kind: s.kind, eye, target, fov }
     }),
     proposed: ref.proposed.map(({ recordingId, proposal, alternative, revision }) => ({ recordingId, proposal, alternative, revision })),
   }
 }
 
 export function sameJoin(ref: WalkReference, parts: Part[], marks: Map<string, string>) {
+  const added = parts.filter((p) => !ref.recordings.some((r) => r.recordingId === p.recordingId))
+  if (added.length)
+    throw request('other_recordings', `This walk was drawn from ${listed(ref.recordings.map((r) => r.name))}, and ${listed(added.map((p) => p.name))} ${added.length === 1 ? 'is' : 'are'} joined to the home now too, so it would not be the same walk. Ask for a new walk.`, { added: added.map((p) => p.recordingId) })
   for (const { recordingId, mark, transform } of ref.recordings) {
     const part = parts.find((p) => p.recordingId === recordingId)
     if (!part) throw request('rooms_not_joined', 'The recordings of this walk are no longer joined, so it cannot be drawn again. Ask for a new walk.', { recordingId })

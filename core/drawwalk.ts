@@ -142,7 +142,7 @@ function keyRow(keys: Key[], y: number, size: number, width: number): Mark[] {
   return marks
 }
 
-export type Told = { recordings: string[]; layouts: string[]; taken: string }
+export type Told = { recordings: string[]; layouts: string[]; taken: string; joined: string }
 
 function shorten(text: string, size: number, width: number, bold = false) {
   if (textWidth(text, size, bold) <= width) return text
@@ -164,7 +164,7 @@ export function drawStation(
   shown: Shown,
   scene: Scene,
   which: WalkLook,
-  { recordings, layouts, taken }: Told,
+  { layouts, taken, joined }: Told,
   plain = false,
 ): Sheet {
   const { width, height } = shown
@@ -176,11 +176,14 @@ export function drawStation(
   const state = stateWords(scene.state, layouts)
   const right = textWidth(state, 20, true)
   const small = leftOutWords(scene)
+  const by = (shown.by ?? []).map((part) => part.name)
+  const from = by.length ? ` ${listed(by)}${by.length > 1 && joined ? `, ${joined}` : ''}` : ''
+  const scans = `the scan${by.length > 1 ? 's' : ''}${from}`
   const what =
     which === 'detailed'
-      ? `Drawn from the scan${recordings.length > 1 ? 's' : ''} ${listed(recordings)}. Not a photograph.`
-      : `Simplified from the scan: flat walls and plain blocks, not a photograph.${small ? ` ${small} left out.` : ''}`
-  const gone = taken ? ` Taken out: ${taken}.` : ''
+      ? `Drawn from ${scans}. Not a photograph.`
+      : `Simplified from ${scans}, with flat walls and plain blocks. Not a photograph.${small ? ` ${small} left out.` : ''}`
+  const gone = taken && scene.state === 'proposed' ? ` Taken out: ${taken}.` : ''
   const y = height + 30
   const heading = `${n} of ${total}  ${name}`
   const beside = textWidth(heading, page.title, true) + right + 3 * page.left < width
