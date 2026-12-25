@@ -132,3 +132,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Fix:** generated scenes now carry a full photograph beside the small depth picture. The private run comes before the review, not after it.
 - **Slow:** four rounds. The last two chased real cables. A stated stop, "a help for the eye", ended it.
 - **Keep:** false connections are counted first in every sweep, and the reviewer writes new traps each time.
+
+## #66 two routers (closed 2026-12-25, #91)
+
+- **Human step-in:** none.
+- **Faster:** built on the unmerged home plan, so it merged the same hour as #65.
+- **Wrong:** the first version ranked layouts across a join nobody knew, and past readings that contradicted it. The clean demonstration showed neither.
+- **Fix:** the reviewer checked the coefficients at the source and wrote homes with a known answer. Reversed rankings are now counted against the stated odds.
+- **Keep:** a sweep whose truth shares the formulas proves the logic only, and the issue says so.
