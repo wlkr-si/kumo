@@ -1,7 +1,18 @@
 import { observations, type Frame, type Scan } from './capture.ts'
 import { added, type mapSpace, reach, restsOn, rigid, type SpaceVersion } from './places.ts'
 import { Refusal } from './recording.ts'
-import { type Against, compareShells, findShell, fixedIn, type Shell } from './shell.ts'
+import {
+  type Against,
+  compareHeights,
+  compareShells,
+  findShell,
+  fixedIn,
+  furnitureIn,
+  mostDrift,
+  type Heights,
+  type Shell,
+  type Verdict,
+} from './shell.ts'
 
 const mostFrames = 96
 const depthColumns = 160
@@ -10,6 +21,7 @@ const farthest = 5
 const fine = 0.025
 const middle = 0.05
 const coarse = 0.1
+const fairAngle = 0.25
 const mostSurfels = 800000
 const blockSize = 0.4
 const columnSize = 0.8
@@ -44,9 +56,11 @@ export type Reading = {
   fine: Surface
   middle: Surface
   coarse: Surface
+  level: Surface
   room: Room
   shell: Shell
   fixed: Record<'fine' | 'middle' | 'coarse', Uint8Array>
+  furniture: Uint8Array
 }
 
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
@@ -277,6 +291,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
       { recordingId },
     )
   const cloud = gather(fine, Math.min(mostSurfels, chosen.length * depthColumns * depthColumns))
+  const flat = gather(coarse, mostSurfels / 8)
   const views: View[] = []
   let samples = 0
   for (const index of chosen) {
@@ -312,7 +327,11 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     const facing = normals(points, depth, width, height, pose)
     for (let i = 0; i < depth.length; i++) {
       if (!facing[3 * i] && !facing[3 * i + 1] && !facing[3 * i + 2]) continue
-      cloud.put(points, facing, tones, 3 * i, 1 / (1 + (depth[i] / 2.5) ** 4))
+      const sure = 1 / (1 + (depth[i] / 2.5) ** 4)
+      cloud.put(points, facing, tones, 3 * i, sure)
+      const away = [0, 1, 2].map((k) => points[3 * i + k] - pose[12 + k])
+      if (Math.abs(facing[3 * i + 1]) > 0.8 && Math.abs(away[1]) > fairAngle * Math.hypot(...away))
+        flat.put(points, facing, tones, 3 * i, sure)
       samples++
     }
     views.push({ index, pose, width, height, lens, depth })
@@ -326,7 +345,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     )
   const next = coarser(surface, middle)
   const wide = coarser(next, coarse)
-  const shell = findShell(next)
+  const shell = findShell(next, (at) => look(views, ...at))
   return {
     recordingId,
     frames: scan.frames.length,
@@ -336,8 +355,10 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     fine: surface,
     middle: next,
     coarse: wide,
+    level: flat.finish(0.8, 1),
     room: carve(views, wide),
     shell,
+    furniture: furnitureIn(next, shell, fixedIn(next, shell)),
     fixed: { fine: fixedIn(surface, shell), middle: fixedIn(next, shell), coarse: fixedIn(wide, shell) },
   }
 }
@@ -696,6 +717,41 @@ function look(views: View[], x: number, y: number, z: number) {
   return through > met ? -1 : met ? 1 : 0
 }
 
+const sure = { behind: 0.1, growth: 0.02, facing: 0.3, near: 3.5, drift: 0.03, gaps: 0.25 }
+
+function seenClear(views: View[], [x, y, z]: Vec, [nx, ny, nz]: Vec, rule = sure) {
+  let [through, met] = [0, 0]
+  for (const { pose, width, height, lens, depth } of views) {
+    const [dx, dy, dz] = [x - pose[12], y - pose[13], z - pose[14]]
+    const ahead = -(pose[8] * dx + pose[9] * dy + pose[10] * dz)
+    if (ahead < nearest || ahead > farthest) continue
+    const u = Math.round(lens[2] + (lens[0] * (pose[0] * dx + pose[1] * dy + pose[2] * dz)) / ahead)
+    const v = Math.round(lens[3] - (lens[1] * (pose[4] * dx + pose[5] * dy + pose[6] * dz)) / ahead)
+    if (u < 1 || v < 1 || u >= width - 1 || v >= height - 1) continue
+    const lean = Math.abs(dx * nx + dy * ny + dz * nz) / ahead
+    const facing = (lean * ahead) / Math.hypot(dx, dy, dz)
+    const least = rule.behind + rule.growth * ahead
+    const middle = depth[v * width + u]
+    if (!middle) continue
+    if (middle >= ahead - 0.08 - 0.03 * ahead && (middle - ahead) * lean <= least) {
+      met++
+      continue
+    }
+    if (middle < ahead || ahead > rule.near || facing < rule.facing) continue
+    const reach = Math.min(5, 1 + Math.ceil((rule.drift * lens[0]) / ahead))
+    let [seen, lost, first] = [0, 0, Infinity]
+    for (let b = Math.max(0, v - reach); b <= Math.min(height - 1, v + reach); b++)
+      for (let a = Math.max(0, u - reach); a <= Math.min(width - 1, u + reach); a++) {
+        const d = depth[b * width + a]
+        seen++
+        if (d) first = Math.min(first, d)
+        else lost++
+      }
+    if (lost <= rule.gaps * seen && (first - ahead) * lean > least) through++
+  }
+  return through > met
+}
+
 function judge(source: Surface, list: Int32Array, move: Move, target: Reading, quick: boolean, gain: Vec) {
   const level = quick ? target.coarse : target.middle
   const { low, size, shape, free } = target.room
@@ -736,7 +792,7 @@ function judge(source: Surface, list: Int32Array, move: Move, target: Reading, q
           }
         }
     if (agree) states[k] = 1
-    else if (touching) states[k] = -1
+    else if (touching) states[k] = quick ? -1 : -2
     else if (quick) {
       const a = Math.floor((x - low[0]) / size)
       const b = Math.floor((y - low[1]) / size)
@@ -1178,10 +1234,15 @@ type Survey = {
   pivot: Vec
   spread: Spread | null
   spots: Spot[]
-  shift: { metres: number; degrees: number; hold: number } | null
+  shift: { metres: number | null; degrees: number; hold: number } | null
   hold: number
   matched: number
   sides: number
+  ends: Verdict['ends']
+  marks: number
+  patches: Record<'from' | 'to', Contradictions>
+  nudged: number
+  heights: Heights
   wallSpread: number
   conflict: number
   shared: { from: number; to: number }
@@ -1266,6 +1327,7 @@ function locate(
     move: last.move,
     hold: holdOf(last.stiffness),
     metres: Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]),
+    rise: Math.abs(p[1] - q[1]),
     found: agree >= 15 && agree >= 0.6 * (agree + conflict),
   }
 }
@@ -1295,6 +1357,8 @@ function objectsIn(reading: Reading) {
   return { group, groups }
 }
 
+const mostRise = 0.1
+
 function movedIn(source: Reading, target: Reading, move: Move, gain: Vec) {
   const { group, groups } = objectsIn(source)
   const moved = new Map<number, { at: Vec; metres: number }>()
@@ -1314,10 +1378,13 @@ function movedIn(source: Reading, target: Reading, move: Move, gain: Vec) {
       gain,
       0.48,
     )
-    if (found?.found && found.metres > 0.025 && rich(source.middle, list))
+    if (!found?.found || found.metres < 0.025 || found.rise > mostRise || !rich(source.middle, list)) continue
+    const here = judge(source.middle, spaced(own, 600), move, target, false, gain)
+    const [stay, gone] = [here.filter((v) => v > 0).length, here.filter((v) => v < 0).length]
+    if (found.metres < 0.08 || stay < 0.7 * (stay + gone))
       moved.set(id, { at: apply(move, ...middlePoint(source.middle, own)), metres: found.metres })
   }
-  return { group, moved }
+  return { group, groups, moved }
 }
 
 function finer(reading: Reading, list: Int32Array) {
@@ -1335,6 +1402,79 @@ function finer(reading: Reading, list: Int32Array) {
     ),
     1200,
   )
+}
+
+type Patch = {
+  at: Vec
+  area: number
+  fixed: number
+  through: number
+  wide: number
+}
+type Contradictions = { patches: Patch[]; agreed: number; places: number }
+
+function patchesIn(
+  source: Reading,
+  target: Reading,
+  move: Move,
+  gain: Vec,
+  keep: (i: number) => boolean,
+  place: (p: Vec) => Vec,
+  rule = sure,
+): Contradictions {
+  const { middle: s, fixed } = source
+  const list = Int32Array.from(indices(s.count, keep))
+  const states = judge(s, list, move, target, false, gain)
+  const wrong = new Map<number, number>()
+  let agreed = 0
+  const stands = new Map<string, number>()
+  list.forEach((i, k) => {
+    const at = apply(move, s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2])
+    if (states[k] > 0 && source.furniture[i]) {
+      agreed++
+      const key = [Math.floor(at[0] / columnSize), Math.floor(at[2] / columnSize)].join()
+      stands.set(key, (stands.get(key) ?? 0) + s.size * s.size)
+    }
+    if (states[k] >= 0) return
+    const facing = rotate(move, s.normal[3 * i], s.normal[3 * i + 1], s.normal[3 * i + 2])
+    if (states[k] === -2 || seenClear(target.views, at, facing, rule)) wrong.set(i, states[k])
+  })
+  const met = new Set<number>()
+  const patches: Patch[] = []
+  for (const first of wrong.keys()) {
+    if (met.has(first)) continue
+    const own = [first]
+    met.add(first)
+    for (let k = 0; k < own.length; k++) {
+      const [x, y, z] = [0, 1, 2].map((c) => Math.floor(s.at[3 * own[k] + c] / s.size))
+      for (let a = -1; a <= 1; a++)
+        for (let b = -1; b <= 1; b++)
+          for (let c = -1; c <= 1; c++) {
+            const j = s.find(x + a, y + b, z + c)
+            if (j < 0 || met.has(j) || !wrong.has(j)) continue
+            met.add(j)
+            own.push(j)
+          }
+    }
+    if (own.length < 12) continue
+    const span = [0, 1, 2].map((c) => {
+      const values = own.map((i) => s.at[3 * i + c]).sort((p, q) => p - q)
+      return values[values.length - 1] - values[0]
+    })
+    const share = (test: (i: number) => boolean) => own.filter(test).length / own.length
+    patches.push({
+      at: place(middlePoint(s, own)),
+      area: own.length * s.size * s.size,
+      fixed: share((i) => !!fixed.middle[i]),
+      through: share((i) => wrong.get(i) === -1),
+      wide: Math.max(...span),
+    })
+  }
+  return {
+    patches: patches.sort((p, q) => q.area - p.area),
+    agreed: agreed * s.size * s.size,
+    places: [...stands.values()].filter((area) => area >= leastAgreeing).length,
+  }
 }
 
 function contested(
@@ -1382,6 +1522,38 @@ function beside({ middle: s, shell }: Reading, [x, y, z]: Vec, [ox, oz]: [number
   return null
 }
 
+function marksIn(source: Reading, target: Reading, move: Move, gain: Vec) {
+  const { middle: s, fixed } = source
+  const list = Int32Array.from(
+    indices(s.count, (i) => {
+      if (!fixed.middle[i] || Math.abs(s.normal[3 * i + 1]) > 0.3) return false
+      if (Math.hypot(s.slope[3 * i], s.slope[3 * i + 1], s.slope[3 * i + 2]) * s.size < 0.08) return false
+      const [x, y, z] = [0, 1, 2].map((c) => Math.floor(s.at[3 * i + c] / s.size))
+      for (let a = -2; a <= 2; a++)
+        for (let b = -2; b <= 2; b++)
+          for (let c = -2; c <= 2; c++) {
+            const j = s.find(x + a, y + b, z + c)
+            if (j >= 0 && !fixed.middle[j]) return false
+          }
+      return true
+    }),
+  )
+  const states = judge(s, list, move, target, false, gain)
+  const spots: { at: Vec; agree: number; against: number }[] = []
+  list.forEach((i, k) => {
+    if (!states[k]) return
+    const at: Vec = [s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2]]
+    let own = spots.find((o) => Math.hypot(...o.at.map((v, c) => v - at[c])) < 0.5)
+    if (!own) {
+      own = { at, agree: 0, against: 0 }
+      spots.push(own)
+    }
+    if (states[k] > 0) own.agree++
+    else own.against++
+  })
+  return spots.filter((o) => o.agree >= 12 && o.agree > 4 * o.against).length
+}
+
 function shellsAt(a: Reading, b: Reading, move: Move) {
   const reverse = back(move)
   const ways = [
@@ -1402,7 +1574,9 @@ function shellsAt(a: Reading, b: Reading, move: Move) {
   return {
     matched: Math.min(first.matched, second.matched),
     sides: Math.min(first.sides, second.sides),
+    ends: first.ends,
     spread: Math.max(first.spread, second.spread),
+    gaps: [...first.gaps, ...second.gaps],
     against: [...first.against, ...second.against].sort((p, q) => q.area - p.area),
   }
 }
@@ -1602,7 +1776,7 @@ function survey(a: Reading, b: Reading): Survey | null {
       const list = spaced(own, 500)
       if (own.length < 40 || !rich(s, list)) return []
       const states = judge(s, list, move, a, false, gain)
-      const seen = states.reduce((n, state) => n + Math.abs(state), 0)
+      const seen = states.reduce((n, state) => n + Number(state !== 0), 0)
       if (seen < 30 || seen < 0.4 * list.length) return []
       const found = locate(b, { middle: list, fine: finer(b, Int32Array.from(own)) }, a, move, 3, gain)
       return [
@@ -1642,13 +1816,23 @@ function survey(a: Reading, b: Reading): Survey | null {
   }
   const aside = heldShift(a, b, chosen.move, gain, (i) => held.has(columns[i]))
   const states = statesAt(chosen.move, gain)
+  const stays = [still, (i: number) => !theirsMoved.moved.has(theirsMoved.group[i])]
+  const patches = {
+    from: patchesIn(b, a, chosen.move, gain, stays[0], (p) => apply(chosen.move, ...p)),
+    to: patchesIn(a, b, back(chosen.move), opposite(gain), stays[1], (p) => p),
+  }
+  const nudged = [
+    { reading: b, ...mineMoved },
+    { reading: a, ...theirsMoved },
+  ].map(({ reading, groups, moved }) =>
+    [...moved.keys()].reduce((n, id) => n + groups[id].filter((i) => reading.furniture[i]).length, 0),
+  )
   const shell = shellsAt(a, b, chosen.move)
   best.against = shell.against
-  const skips = [still, (i: number) => !theirsMoved.moved.has(theirsMoved.group[i])]
   let [agree, conflict] = [0, 0]
   states.forEach((own, at) => {
     own.forEach((state, k) => {
-      if (!state || !skips[at](sides[at].sample[k])) return
+      if (!state || !stays[at](sides[at].sample[k])) return
       if (state > 0) agree += sides[at].weight[k]
       else conflict += sides[at].weight[k]
     })
@@ -1687,6 +1871,11 @@ function survey(a: Reading, b: Reading): Survey | null {
     hold: holdOf(chosen.stiffness),
     matched: shell.matched,
     sides: shell.sides,
+    ends: shell.ends,
+    marks: Math.min(marksIn(b, a, chosen.move, gain), marksIn(a, b, back(chosen.move), opposite(gain))),
+    patches,
+    nudged: Math.min(...nudged) * s.size * s.size,
+    heights: compareHeights(b, a, (x, y, z) => apply(chosen.move, x, y, z)),
     wallSpread: shell.spread,
     conflict: conflict / Math.max(1e-9, agree + conflict),
     shared: { from: portion(states[0]), to: portion(states[1]) },
@@ -1704,14 +1893,14 @@ function survey(a: Reading, b: Reading): Survey | null {
       ...contested(
         sides[0],
         states[0],
-        (i) => !skips[0](i),
+        (i) => !stays[0](i),
         (p) => apply(chosen.move, ...p),
         'from',
       ),
       ...contested(
         sides[1],
         states[1],
-        (i) => !skips[1](i),
+        (i) => !stays[1](i),
         (p) => p,
         'to',
       ),
@@ -1769,25 +1958,41 @@ function heldShift(
   )
   if (!found) return null
   return {
-    metres: found.found ? found.metres : searchReach,
+    metres: found.found ? found.metres : null,
     degrees: apart(move, found.move, [0, 0, 0]).degrees,
     hold: found.hold,
   }
 }
 
-export const alignMethod = 'kumo-align/2'
+export const alignMethod = 'kumo-align/4'
 const leastEvidence = 45
-const mostConflict = 0.03
-const leastPlaces = 4
-const leastFound = 0.5
+const leastPlaces = 2
+const leastFound = 0.3
+const enoughHeld = 5
+const speck = 0.04
+const mostPatch = { seenThrough: 0.2, changedWall: 0.15, changedWalls: 0.25 }
+const allowed = { share: 0.35, first: 0.1, always: 0.25, sparse: 0.5, piece: 1, pieceShare: 0.2 }
+const leastAgreeing = 0.15
+const mostDoubt = 0.09
 const mostHeldMetres = 0.04
+const mostPlaceMetres = 0.06
 const leastHold = 0.02
 const leastWall = 1
 const leastSides = 3
+const nearEnd = 0.6
+const enoughTurns = 2
+const enoughMarks = 3
+const enoughThings = { places: 3, squareMetres: 1, against: 0.2 }
 
 type Sampled = { recordingId: string; frames: number; ofFrames: number; samples: number; limited: boolean }
 export type Candidate = { transform: number[]; yawDegrees: number; evidence: number; conflictShare: number }
-type Residual = { places: number; found: number; share: number; medianMetres: number; worstMetres: number }
+type Residual = {
+  places: number
+  found: number
+  share: number
+  medianMetres: number | null
+  worstMetres: number | null
+}
 export type Alignment = {
   method: string
   from: string
@@ -1795,11 +2000,22 @@ export type Alignment = {
   transform: number[]
   yawDegrees: number
   uncertainty: { metresAtPivot: number; degrees: number; pivot: number[] }
-  residual: { heldOut: Residual & { shiftMetres: number }; fit: Residual }
+  residual: { heldOut: Residual & { shiftMetres: number | null }; fit: Residual }
   places: number
   overlap: { ofFrom: number; ofTo: number }
   tilt: { degrees: number; corrected: boolean }
-  walls: { sharedSquareMetres: number; mismatchMetres: number }
+  walls: {
+    sharedSquareMetres: number
+    mismatchMetres: number
+    sides: number
+    ends: number
+    openings: number
+    marks: number
+    floorMetres: number | null
+    ceilingMetres: number | null
+    notCompared: string[]
+  }
+  contents: Contents
   moved: Shifted[]
   disagreeing: Contested[]
   runnerUp: (Candidate & { metresApart: number }) | null
@@ -1832,22 +2048,127 @@ function residual(spots: Spot[]): Residual {
     places: spots.length,
     found: found.length,
     share: round(found.length / Math.max(1, spots.length), 3),
-    medianMetres: round(metres[(metres.length - 1) >> 1] ?? 0),
-    worstMetres: round(metres.at(-1) ?? 0),
+    medianMetres: metres.length ? round(metres[(metres.length - 1) >> 1]) : null,
+    worstMetres: metres.length ? round(metres[metres.length - 1]) : null,
   }
+}
+
+function heightFault({ heights: { floor, ceiling, part, levels }, patches }: Survey) {
+  const by = (gap: number) => `${round(Math.abs(gap) * 100, 0)} cm ${gap > 0 ? 'higher' : 'lower'}`
+  const said = 'in the first recording than in the second'
+  const over = (area: number) => `over most of the ${round(area, 1)} square metres that both saw well`
+  if (floor && Math.abs(floor.metres) > mostDrift)
+    return `the floor is ${by(floor.metres)} ${said}, ${over(floor.squareMetres)}`
+  const taller = ceiling && ceiling.metres - (floor?.metres ?? 0)
+  if (ceiling && taller && Math.abs(taller) > mostDrift)
+    return `the ceiling is ${by(taller)} ${said}, ${over(ceiling.squareMetres)}`
+  if (part?.surface === 'floor') {
+    const [high, low] = part.metres > 0 ? ['first', 'second'] : ['second', 'first']
+    return `the ${high} recording has a flat surface ${round(Math.abs(part.metres) * 100, 0)} cm above the floor, over ${round(part.squareMetres, 1)} connected square metres around ${part.at.map((v) => round(v, 1)).join(', ')} in the frame of the second, where the ${low} saw floor: large furniture, a step or another room`
+  }
+  if (part)
+    return `part of the ${part.surface} is ${by(part.metres)} ${said}, over ${round(part.squareMetres, 1)} connected square metres around ${part.at.map((v) => round(v, 1)).join(', ')} in the frame of the second`
+  const [hole] = largest(seenPatches(patches), opened)
+  if (!hole || opened(hole) <= mostPatch.seenThrough) return null
+  for (const { surface, mine, theirs, atLeast } of levels) {
+    const own = hole.seenIn === 'from' ? mine : theirs
+    if (own === null || Math.abs(hole.at[1] - own) > 0.1) continue
+    const past = `one recording saw ${round(opened(hole), 1)} square metres of ${surface} and the other saw clearly past it`
+    const gap = mine === null || theirs === null ? atLeast : mine - theirs
+    if (gap === null || Math.abs(gap) <= mostDrift) return past
+    return `the ${surface} is ${atLeast === null ? '' : 'at least '}${by(gap)} ${said}: ${past}`
+  }
+  return null
+}
+
+type Seen = Patch & { seenIn: 'from' | 'to' }
+
+type Fault = { code: 'walls_disagree' | 'contents_disagree'; what: string; patches: Seen[] }
+export type Contents = {
+  agreeingSquareMetres: number
+  disagreeingSquareMetres: number
+  allowedSquareMetres: number
+  largestPieceSquareMetres: number
+}
+
+const onWall = (p: Patch) => p.area * p.fixed * (1 - p.through)
+const loose = (p: Patch) => p.area * (1 - p.fixed)
+const opened = (p: Patch) => p.area * p.fixed * p.through
+const seenPatches = (patches: Survey['patches']): Seen[] =>
+  (['from', 'to'] as const).flatMap((seenIn) => patches[seenIn].patches.map((p) => ({ ...p, seenIn })))
+const total = (patches: Patch[], size: (p: Patch) => number) =>
+  patches.reduce((n, p) => n + (p.area >= speck ? size(p) : 0), 0)
+const largest = (patches: Seen[], size: (p: Patch) => number) =>
+  patches
+    .filter((p) => size(p) >= speck)
+    .sort((p, q) => size(q) - size(p))
+    .slice(0, 8)
+
+function weighContents({ patches, nudged, sides }: Survey): Contents {
+  const all = seenPatches(patches)
+  const pushed = sides > leastSides ? nudged : 0
+  const agreeing = Math.sqrt((patches.from.agreed + pushed) * (patches.to.agreed + pushed))
+  return {
+    agreeingSquareMetres: round(agreeing, 2),
+    disagreeingSquareMetres: round(total(all, loose) + total(all, onWall), 2),
+    largestPieceSquareMetres: round(Math.max(0, ...all.map(loose)), 2),
+    allowedSquareMetres: round(
+      allowed.share * agreeing +
+        Math.min(
+          allowed.always,
+          allowed.first * agreeing,
+          2 * allowed.first * Math.max(0, agreeing - allowed.sparse),
+        ),
+      2,
+    ),
+  }
+}
+
+const undecided = (c: Contents) =>
+  c.agreeingSquareMetres < leastAgreeing ||
+  c.disagreeingSquareMetres > c.allowedSquareMetres ||
+  c.largestPieceSquareMetres > Math.max(allowed.piece, allowed.pieceShare * c.agreeingSquareMetres)
+
+function faultIn(found: Survey, contents: Contents): Fault | null {
+  const all = seenPatches(found.patches)
+  const hole = Math.max(0, ...all.map(opened))
+  if (hole > mostPatch.seenThrough)
+    return {
+      code: 'walls_disagree',
+      what: `one recording saw ${round(hole, 1)} square metres of wall, floor or ceiling in one piece, and the other saw clearly past it`,
+      patches: largest(all, opened),
+    }
+  const changed = total(all, onWall)
+  if (all.some((p) => onWall(p) > mostPatch.changedWall) || changed > mostPatch.changedWalls)
+    return {
+      code: 'contents_disagree',
+      what: `${round(changed, 1)} square metres of wall carry something else`,
+      patches: largest(all, onWall),
+    }
+  const { agreeingSquareMetres: agreeing, disagreeingSquareMetres: against } = contents
+  if (undecided(contents) && against > agreeing)
+    return {
+      code: 'contents_disagree',
+      what: `${round(against, 1)} square metres of furniture are in only one recording, and ${round(agreeing, 1)} agree`,
+      patches: largest(all, loose),
+    }
+  return null
 }
 
 function doubt(found: Survey, spread: Spread, spots: Spot[]) {
   const { pivot, tilt } = found
-  const n = spots.length
-  const rms = Math.sqrt(spots.reduce((sum, s) => sum + s.metres ** 2, 0) / n)
+  const n = Math.max(1, spots.length)
+  const rms = spots.length
+    ? Math.sqrt(spots.reduce((sum, s) => sum + s.metres ** 2, 0) / n)
+    : mostHeldMetres / 2
   const arm = Math.sqrt(
     spots.reduce((sum, s) => sum + (s.at[0] - pivot[0]) ** 2 + (s.at[2] - pivot[2]) ** 2, 0) / n,
   )
   const each = Math.hypot(rms * Math.sqrt(1 / n + 0.1), (found.shift?.metres ?? 0) / 3, found.wallSpread / 3)
   const turn = ((each / Math.max(0.3, arm)) * 180) / Math.PI
   return {
-    metresAtPivot: round(3.5 * Math.hypot(each, spread.metres) + 0.004),
+    level: round(3.5 * Math.hypot(each, spread.metres) + 0.004),
+    metresAtPivot: round(3.5 * Math.hypot(each, spread.metres, found.heights.typical / 3) + 0.004),
     degrees: round(
       2 * Math.hypot(turn, spread.degrees, turn, tilt?.spread ?? 1) +
         0.1 +
@@ -1911,15 +2232,16 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       m.move,
       apply(back((best as Survey['modes'][number]).move), ...(found as Survey).pivot),
     )
+  const rescan =
+    'If this is one room, scan it again in one recording, slowly, ending where you began, and align that. If they are two rooms, film the way from one to the other.'
+  const contents = found && weighContents(found)
   if (found && best?.against.length && best.evidence >= leastEvidence / 2 && best.conflict <= 0.2) {
     const [worst] = best.against
-    const nextView =
-      'If this is one room, scan all of it again in one recording, with every wall in view, and align that. If it is two rooms, film from the doorway between them.'
     throw refuse(
       'walls_disagree',
-      `The furniture looks alike, but a wall does not fit: ${worst.metres === null ? `one recording saw ${round(worst.area, 1)} square metres of it and the other looked straight through` : `the two recordings put it ${round(Math.abs(worst.metres) * 100, 0)} cm apart`}. These are probably different rooms. ${nextView}`,
+      `Much of the two recordings fits, but one wall does not: ${worst.metres === null ? `one recording saw ${round(worst.area, 1)} square metres of it and the other looked straight through` : `the two recordings put it ${round(Math.abs(worst.metres) * 100, 0)} cm apart`}. Either the phone drifted, something as tall as a wall such as a wardrobe was moved, or these are two rooms. ${rescan}`,
       {
-        nextView,
+        nextView: rescan,
         walls: best.against.slice(0, 8).map((w) => ({
           at: w.at.map((v) => round(v, 2)),
           squareMetres: round(w.area, 1),
@@ -1927,31 +2249,55 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
           ...(w.metres === null ? {} : { metresApart: round(Math.abs(w.metres), 3) }),
           seenIn: w.seenIn,
         })),
+        contents,
         sampled,
       },
     )
   }
-  if (
-    found &&
-    best &&
-    !best.against.length &&
-    found.conflict > mostConflict &&
-    best.evidence >= leastEvidence
-  ) {
-    const nextView =
-      'If this is one room, scan all of it again in one recording and align that. If it is two rooms, film from the doorway between them.'
-    throw refuse(
-      'contents_disagree',
-      `The walls and some furniture fit, but too much of the rest does not: ${round(found.conflict * 100, 0)} per cent of what both recordings saw contradicts the other. These may be different rooms. ${nextView}`,
+  const listed = (patches: Seen[]) =>
+    patches.map((p) => ({
+      at: p.at.map((v) => round(v, 2)),
+      squareMetres: round(p.area, 2),
+      onWallOrFloor: p.fixed > 0.5,
+      seenThrough: p.through > 0.5,
+      seenIn: p.seenIn,
+    }))
+  const { floor = null, ceiling = null, part = null } = found?.heights ?? {}
+  const heights = {
+    floorMetres: floor && round(floor.metres),
+    ceilingMetres: ceiling && round(ceiling.metres),
+    notCompared: [...(floor ? [] : ['floor']), ...(ceiling ? [] : ['ceiling'])],
+  }
+  const apartInHeight = (what: string) =>
+    refuse(
+      'heights_disagree',
+      `Much of the two recordings fits, but ${what}. Either the phone drifted in height, or these are two rooms. ${rescan}`,
       {
-        nextView,
-        disagreeing: found.contested.map(({ at, seenIn }) => ({ at: at.map((v) => round(v, 2)), seenIn })),
-        conflictShare: round(found.conflict, 3),
+        nextView: rescan,
+        heights: {
+          ...heights,
+          part: part && {
+            surface: part.surface,
+            at: part.at.map((v) => round(v, 2)),
+            metresHigher: round(part.metres),
+            squareMetres: round(part.squareMetres, 1),
+          },
+        },
+        contents,
         sampled,
       },
     )
-  }
-  if (!found || !best || best.against.length || found.conflict > mostConflict || best.evidence < 6)
+  const uneven = found && best && !best.against.length ? heightFault(found) : null
+  if (uneven && best && best.evidence >= leastEvidence / 2 && best.conflict <= 0.2)
+    throw apartInHeight(uneven)
+  const fault = found && contents && best && !best.against.length ? faultIn(found, contents) : null
+  if (fault && best && best.evidence >= leastEvidence)
+    throw refuse(
+      fault.code,
+      `Much of the two recordings fits, but ${fault.what}. Either things were moved or taken away between the recordings, or these are two rooms built alike. ${rescan}`,
+      { nextView: rescan, contents, patches: listed(fault.patches), sampled },
+    )
+  if (!found || !contents || !best || best.against.length || uneven || fault || best.evidence < 6)
     throw refuse(
       'no_overlap',
       `Kumo found no way to place one recording against the other that both agree with, so they stay apart. ${doorway}`,
@@ -1996,13 +2342,21 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     )
   }
   const good = spots.filter((s) => s.found)
-  const shiftMetres = round(found.shift?.metres ?? searchReach)
+  const shiftMetres = typeof found.shift?.metres === 'number' ? round(found.shift.metres) : null
   const residuals = {
     heldOut: { ...residual(spots.filter((s) => s.held)), shiftMetres },
     fit: residual(spots.filter((s) => !s.held)),
   }
   const { heldOut } = residuals
-  const walls = { sharedSquareMetres: round(found.matched, 1), mismatchMetres: round(found.wallSpread, 3) }
+  const walls = {
+    sharedSquareMetres: round(found.matched, 1),
+    mismatchMetres: round(found.wallSpread, 3),
+    sides: found.sides,
+    ends: found.ends.same,
+    openings: found.ends.openings,
+    marks: found.marks,
+    ...heights,
+  }
   const weak = (reason: string, nextView: string) =>
     refuse(
       'weak_overlap',
@@ -2012,6 +2366,7 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
         candidates: [candidateOf(best)],
         residual: residuals,
         walls,
+        contents,
         places: good.length,
         sampled,
       },
@@ -2022,23 +2377,64 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       corner,
     )
   if (
-    (heldOut.places > 0 && heldOut.share < leastFound) ||
-    heldOut.medianMetres > mostHeldMetres ||
-    shiftMetres > mostHeldMetres
+    shiftMetres === null ||
+    shiftMetres > mostHeldMetres ||
+    (heldOut.places >= enoughHeld &&
+      (heldOut.share < leastFound || (heldOut.medianMetres ?? 0) > mostPlaceMetres))
   )
     throw weak(
-      `the parts kept aside to check it do not fit: ${heldOut.found} of ${heldOut.places} places were found where they should be, and their walls and floor want to be ${round(shiftMetres, 2)} m away.`,
+      `the parts kept aside to check it do not fit: ${heldOut.found} of ${heldOut.places} places were found where they should be, and their walls and floor ${shiftMetres === null ? `have no match within ${searchReach} m` : `want to be ${round(shiftMetres, 2)} m away`}.`,
       again,
     )
-  if (found.sides < leastSides)
+  const { same, openings, apart: misplaced } = found.ends
+  const turns = same + openings
+  const furnished =
+    Math.min(found.patches.from.places, found.patches.to.places) >= enoughThings.places &&
+    contents.agreeingSquareMetres >= enoughThings.squareMetres &&
+    contents.disagreeingSquareMetres <= enoughThings.against * contents.agreeingSquareMetres
+  const pinned =
+    found.sides > leastSides ||
+    (found.sides === leastSides && (turns > 0 || found.marks >= enoughMarks || furnished)) ||
+    (found.sides === leastSides - 1 &&
+      (openings > 0 || same >= enoughTurns || found.marks >= enoughMarks || furnished) &&
+      !misplaced.some((gap) => Math.abs(gap) < nearEnd))
+  if (!pinned)
     throw weak(
-      'they share walls on only two sides, so a room of another size with the same corner would look the same.',
-      'Film the shared room until walls on at least three sides of it are in view.',
+      `they share walls on only ${found.sides} ${found.sides === 1 ? 'side' : 'sides'}, too few wall ends, corners or doorways beyond that are at the same place in both, and too little furniture agrees to settle it. A room of another size could look the same.`,
+      'Film the shared room until another wall, a doorway or the far end of a shared wall is in view in both.',
     )
-  const moved = found.moved.filter((m) => m.seenIn === 'from').length
-  if (!found.spread || best.evidence < leastEvidence || good.length + moved < leastPlaces)
-    throw weak(`only ${good.length + moved} separate places support it.`, again)
-  const uncertainty = doubt(found, found.spread, good)
+  const separate =
+    good.length +
+    found.moved.filter((m) => m.seenIn === 'from').length +
+    found.ends.same +
+    found.ends.openings
+  if (!found.spread || best.evidence < leastEvidence || (separate < leastPlaces && found.sides <= leastSides))
+    throw weak(
+      `only ${separate} separate corners, doorways or things support it beside the ${found.sides} shared walls.`,
+      again,
+    )
+  if (undecided(contents)) {
+    const nextView =
+      'If this is one room, film it again in one recording with the furniture as it is now. If they are two rooms, film the way from one to the other in one recording.'
+    throw refuse(
+      'ambiguous_alignment',
+      `The walls fit, but the furniture does not settle whether this is one room: ${round(contents.agreeingSquareMetres, 1)} square metres of it agree and ${round(contents.disagreeingSquareMetres, 1)} do not. Two rooms built alike look the same from their walls. Kumo will not choose. ${nextView}`,
+      {
+        nextView,
+        candidates: [candidateOf(best)],
+        contents,
+        patches: listed(largest(seenPatches(found.patches), loose)),
+        walls,
+        sampled,
+      },
+    )
+  }
+  const { level, ...uncertainty } = doubt(found, found.spread, good)
+  if (level > mostDoubt)
+    throw weak(
+      `the position is known only to within ${round(level * 100, 0)} cm, and a room that much longer would fit as well.`,
+      'Scan the shared part again slowly, ending where you began, so the phone drifts less.',
+    )
   const runnerUp = found.modes[1]
   return {
     method: alignMethod,
@@ -2052,6 +2448,7 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     overlap: { ofFrom: round(found.shared.from, 3), ofTo: round(found.shared.to, 3) },
     tilt: { degrees: round(found.tilt?.degrees ?? 0, 3), corrected: !!found.tilt?.used },
     walls,
+    contents,
     moved: found.moved
       .filter((m) => m.metres > Math.max(0.03, uncertainty.metresAtPivot))
       .map((m) => ({ at: m.at.map((v) => round(v, 2)), metres: round(m.metres, 3), seenIn: m.seenIn })),
@@ -2140,6 +2537,9 @@ export const mappingNeeded = (mapping: string, others: string[]) =>
     { mapping, recordings: others },
   )
 
+const told = (name: string, { places, medianMetres }: Residual) =>
+  places ? ` ${name} residual ${medianMetres} m median at ${places} places.` : ''
+
 export function inPlace(found: Alignment, target: Extract<Mapped, { known: true }>) {
   const { metresAtPivot, degrees, pivot } = target.uncertainty
   const { uncertainty, residual: checked, frames } = found
@@ -2151,6 +2551,6 @@ export function inPlace(found: Alignment, target: Extract<Mapped, { known: true 
     pivot: centre.map((v) => round(v)),
     uncertaintyMetres: added(reach(own, centre), uncertainty.metresAtPivot),
     uncertaintyDegrees: added(degrees, uncertainty.degrees),
-    evidence: `${found.method} against ${found.to}, mapping ${target.mapping}. Held-out residual ${checked.heldOut.medianMetres} m median, ${checked.heldOut.worstMetres} m worst at ${checked.heldOut.places} places. Fit residual ${checked.fit.medianMetres} m at ${checked.fit.places} places. Clearest frames ${list(frames.from)} here and ${list(frames.to)} there. ${found.sampled.from.frames} and ${found.sampled.to.frames} frames used.`,
+    evidence: `${found.method} against ${found.to}, mapping ${target.mapping}. Walls and floor kept out of the fit are ${checked.heldOut.shiftMetres} m off.${told('Held-out', checked.heldOut)}${told('Fit', checked.fit)} ${found.contents.agreeingSquareMetres} square metres of furniture agree and ${found.contents.disagreeingSquareMetres} do not. Clearest frames ${list(frames.from)} here and ${list(frames.to)} there. ${found.sampled.from.frames} and ${found.sampled.to.frames} frames used.`,
   }
 }
