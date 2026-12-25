@@ -65,7 +65,9 @@ Without `parts`, a product is one solid box. With `clearUnder` it is a top on fo
 
 Add `height` for metres above the floor, `gap` for metres away from the wall, and `shift` with `right`, `front` and `up` to nudge it. List what holds something before what it holds.
 
-Only the thing itself goes: its own top, legs, sides and back, as far as the scan shows them clearly. What it hid does not count as free, because nobody saw that. Whatever else is seen on, under, inside, beside, behind or up to 0.8 m above it stays in the check and in the pictures, even when the scan joined it to the old thing. If the product would touch it, the answer is `cannot tell` and never `does not fit`, and Kumo asks whether it goes too. To say that something on it goes as well, put its ID in `takeOut`. When Kumo cannot tell where the old thing ends, it says so and counts none of it as gone.
+Only the thing itself goes: its own top, legs, sides and back, as far as the scan shows them clearly. What it hid does not count as free, because nobody saw that. Whatever else is seen on, under, inside, beside, behind or up to 0.8 m above it stays in the check, even when the scan joined it to the old thing. If the product would touch it, the answer is `cannot tell` and never `does not fit`, and Kumo asks whether it goes too. To say that something on it goes as well, put its ID in `takeOut`. When Kumo cannot tell where the old thing ends, it says so and counts none of it as gone.
+
+So replacing something mostly gives `cannot tell`: the old thing hid the wall and the floor behind it, and often something still stands there. Clear the place, film it and ask again for a firm answer. A place that is already free gives one far more often.
 
 ## The answer
 
@@ -112,9 +114,11 @@ Layouts are ordinary [proposals](proposals.md). `proposal show`, `compare`, `hid
 | Picture | What it is |
 | --- | --- |
 | `before` | The room as scanned, drawn from where one of the photographs was taken |
-| `after` | The same camera with the layout in it, and without what was taken out |
+| `after` | The same camera with the layout in it. What was taken out is cleared, with what stands on it |
 | `plan` | From above, to scale, with the free distances beside it |
 | `photograph` | An original photograph with the layout marked on a copy. What is taken out can still be seen in it |
+
+**The check and the picture are not the same.** The picture shows what you asked for, so it clears the old thing and what stands on it, even when the check cannot tell whether all of that goes. What stands under or beside it stays. The caption names what was cleared and what the check still counts. The plan clears the same things and outlines what you took out. Go by the answer and not by the empty place in the picture.
 
 Pink outlines are proposed. Shapes are simple, and colours and light are illustrative. The glow shows where a light goes and its colour. It says nothing about how bright it is. Hatching was never scanned, often because the thing that was taken out hid it.
 
@@ -123,6 +127,7 @@ With two layouts, or two revisions of one, the camera is the same for both. The 
 ## What it cannot know
 
 - Glass, shiny things and anything thinner than about 1 cm can be missing from a scan. Things that stand out less than 3 cm from the wall or floor something rests on do not count as in the way.
+- An overlap smaller than the scan's own error, against something the phone labelled as wall, can pass as `fits`. In generated rooms with wrong labels it was up to 2 cm.
 - An unseen pocket smaller than about 10 cm is not reported.
 - What is inside a wall, and whether it can carry a shelf.
 - Which way a door opens, and whether a cupboard has doors or drawers. Kumo reports the space in front of it.

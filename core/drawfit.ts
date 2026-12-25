@@ -1,6 +1,7 @@
 import { lookAt, type PerspectiveCamera, project } from './camera.ts'
 import { photo, type XYZ } from './capture.ts'
 import { type Drawing, dimension, type Mark, type Point, textWidth } from './drawing.ts'
+import { lettering } from './overlaylabels.ts'
 import {
   finish,
   type Key,
@@ -14,7 +15,8 @@ import {
 import { ink } from './drawplan.ts'
 import { type Fit, takenAway } from './fit.ts'
 import { axesOf, type Room } from './layout.ts'
-import type { OrientedBox } from './object.ts'
+import { bodyOf, type Bounds, eachSample, freedBy, Hash, insideBox, structureOf } from './leftover.ts'
+import type { OrientedBox, RoomObject } from './object.ts'
 import {
   chooseFrame,
   chooseView,
@@ -48,7 +50,7 @@ export type Drawn = {
   more: Record<string, unknown>
 }
 type Box = ReturnType<typeof geometryOf>['boxes'][number]
-type Taken = ReturnType<typeof takenAway>
+type Taken = ReturnType<typeof clearing>
 
 const settings = {
   height: 860,
@@ -61,6 +63,19 @@ const settings = {
   glowMetres: 0.42,
   glow: 0.72,
   above: 0.12,
+  clear: {
+    step: 0.025,
+    cell: 0.05,
+    outline: 0.04,
+    wall: 0.04,
+    offWall: 0.08,
+    edge: 0.06,
+    above: 0.8,
+    underTop: 0.12,
+    leg: 0.14,
+    panel: 0.09,
+    floor: 0.14,
+  },
 }
 const sun: XYZ = [0.35, 0.8, 0.49]
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -168,6 +183,223 @@ function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY
       }
   }
   return { ...picture, rgba, depth }
+}
+
+function standsUnder(room: Room, o: RoomObject, level: number) {
+  const { clear } = settings
+  const { set } = room
+  const { box, bounds: b } = o
+  if (o.kind !== 'table') {
+    const body = bodyOf(room, o)
+    return (p: XYZ, normal: XYZ) => {
+      const found = body?.of(p, normal)
+      if (!body || !found || p[1] > level) return false
+      return (
+        found.part === 'beside' ||
+        (found.part === 'below' && body.lumps[found.lump].low - box.base[1] < clear.floor)
+      )
+    }
+  }
+  const structure = structureOf(room)
+  const { right, front } = axesOf(box.yawDegrees)
+  const flat = (p: XYZ) => {
+    const [x, z] = [p[0] - box.base[0], p[2] - box.base[2]]
+    return [x * right[0] + z * right[1], x * front[0] + z * front[1]]
+  }
+  const at = (p: XYZ) =>
+    flat(p)
+      .map((v) => Math.floor(v / clear.cell))
+      .join()
+  const below = level - clear.underTop
+  const mine = set.objects.indexOf(o)
+  const layers = [new Map<string, number[][]>(), new Map<string, number[][]>()]
+  eachSample(
+    room,
+    { low: [b[0] - 0.05, b[1] - 0.1, b[2] - 0.05], high: [b[3] + 0.05, below, b[5] + 0.05] },
+    clear.step,
+    (p, normal, t) => {
+      const owned = set.owner[t] === mine
+      if ((!owned && set.owner[t] >= 0) || !insideBox({ ...box, height: 9 }, p, clear.outline)) return
+      if (structure.isFloor(p, normal) || structure.wallNear(p, clear.wall, normal)) return
+      const cells = layers[owned ? 0 : 1]
+      const one = [...flat(p), p[1]]
+      const list = cells.get(at(p))
+      if (list) list.push(one)
+      else cells.set(at(p), [one])
+    },
+  )
+  const stays = new Set<string>()
+  for (const cells of layers) {
+    const seen = new Set<string>()
+    for (const start of cells.keys()) {
+      if (seen.has(start)) continue
+      seen.add(start)
+      const group = [start]
+      for (const key of group) {
+        const [i, j] = key.split(',').map(Number)
+        for (const next of [-1, 0, 1].flatMap((a) => [-1, 0, 1].map((c) => `${i + a},${j + c}`)))
+          if (cells.has(next) && !seen.has(next)) {
+            seen.add(next)
+            group.push(next)
+          }
+      }
+      const low = [Infinity, Infinity, Infinity],
+        high = [-Infinity, -Infinity, -Infinity]
+      for (const key of group)
+        for (const one of cells.get(key) ?? [])
+          for (let k = 0; k < 3; k++) {
+            low[k] = Math.min(low[k], one[k])
+            high[k] = Math.max(high[k], one[k])
+          }
+      const spread = [high[0] - low[0], high[1] - low[1]]
+      const near = [box.width / 2, box.depth / 2].some(
+        (half, k) => half - Math.min(Math.abs(low[k]), Math.abs(high[k])) < clear.leg && low[k] * high[k] > 0,
+      )
+      const part = Math.min(...spread) <= clear.panel && (Math.max(...spread) <= clear.leg || near)
+      if (part || low[2] - box.base[1] >= clear.floor) continue
+      const tall = (key: string) => (cells.get(key) ?? []).some((one) => one[2] > below - clear.cell)
+      const mostly = group.filter(tall).length > group.length / 2
+      for (const key of group) {
+        const [x, z] = key.split(',').map((v) => (Number(v) + 0.5) * clear.cell)
+        const corner = box.width / 2 - Math.abs(x) < clear.leg && box.depth / 2 - Math.abs(z) < clear.leg
+        if (mostly || !corner || !tall(key)) stays.add(key)
+      }
+    }
+  }
+  return (p: XYZ) => p[1] < below + 0.02 && stays.has(at(p))
+}
+
+function clearing(room: Room, document: Document) {
+  const { clear } = settings
+  const { set } = room
+  const counted = takenAway(room, document)
+  const freed = freedBy(room, document)
+  const roots = set.objects.filter((o) => freed.ids.has(o.id))
+  const mains = roots.map((o) => {
+    const whole = o.box.base[1] + o.box.height
+    const level =
+      o.kind === 'table' && o.plan?.top
+        ? Math.min(whole, o.box.base[1] + o.plan.top)
+        : (bodyOf(room, o)?.level ?? whole)
+    const height = Math.max(level + clear.above, whole) - o.box.base[1]
+    return { o, level, box: { ...o.box, height }, stays: standsUnder(room, o, level) }
+  })
+  const structure = structureOf(room)
+  const carried = set.objects.filter((o) => {
+    if (freed.with.includes(o.id)) return true
+    const under = !freed.ids.has(o.id) && !o.standing && mains.find((main) => main.o.id === o.on)
+    if (!under || o.box.base[1] > under.level + clear.above / 2) return false
+    return boxCorners(o.box).every((p) => !structure.wallNear(p, clear.offWall))
+  })
+  const out = [...roots, ...carried]
+  const chairs = set.objects.filter((o) => o.kind === 'seat' && !out.includes(o))
+  const seated = (p: XYZ, t: number) => set.label[t] === 5 || chairs.some((o) => insideBox(o.box, p, 0.03))
+  const hash = new Hash(clear.cell)
+  const gone: boolean[] = []
+  const standing = new Map<string, number[]>()
+  const reached: string[] = []
+  const place = (p: XYZ) => p.map((v) => Math.floor(v / clear.cell)).join()
+  const regions = [
+    ...mains.map(({ o, box }) => ({ bounds: o.bounds, top: box.base[1] + box.height })),
+    ...carried.map((o) => ({ bounds: o.bounds, top: o.bounds[4] })),
+  ].map(
+    ({ bounds: b, top }): Bounds => ({
+      low: [b[0] - 0.1, b[1] - 0.1, b[2] - 0.1],
+      high: [b[3] + 0.1, Math.max(top, b[4]) + 0.1, b[5] + 0.1],
+    }),
+  )
+  for (const region of regions)
+    eachSample(room, region, clear.step, (p, normal, t) => {
+      const holder = set.owner[t] < 0 ? null : set.objects[set.owner[t]]
+      const own = mains.find(({ o }) => o === holder)
+      const main = own ?? mains.find(({ box }) => insideBox(box, p, clear.outline))
+      const goes = own
+        ? !own.stays(p, normal) &&
+          (Math.abs(p[1] - own.level) < clear.edge || !chairs.some((o) => insideBox(o.box, p, 0.03)))
+        : holder
+          ? carried.includes(holder)
+          : !!main &&
+            p[1] < main.level + 0.02 &&
+            !seated(p, t) &&
+            !structure.isFloor(p, normal) &&
+            !structure.wallNear(p, clear.wall, normal) &&
+            !main.stays(p, normal)
+      const id = gone.push(goes) - 1
+      if (!hash.add(p, id)) return
+      if (!main || p[1] < main.level - 0.02) return
+      if (goes) reached.push(place(p))
+      else if (
+        !own &&
+        (!holder || (holder.on && freed.ids.has(holder.on))) &&
+        !structure.wallNear(p, clear.wall, normal)
+      ) {
+        const list = standing.get(place(p))
+        if (list) list.push(id)
+        else standing.set(place(p), [id])
+      }
+    })
+  const joined = new Set(reached)
+  for (const key of joined) {
+    const [i, j, k] = key.split(',').map(Number)
+    for (let a = i - 1; a <= i + 1; a++)
+      for (let b = j - 1; b <= j + 1; b++)
+        for (let c = k - 1; c <= k + 1; c++) {
+          const next = `${a},${b},${c}`
+          if (standing.has(next)) joined.add(next)
+        }
+    for (const id of standing.get(key) ?? []) gone[id] = true
+  }
+  const near = [...mains.map(({ box }) => box), ...carried.map((o) => o.box)]
+  const test = (p: XYZ) => {
+    if (!near.some((box) => insideBox(box, p, 0.1))) return false
+    const n = hash.nearest(p)
+    return (n >= 0 && gone[n]) || (n < 0 && carried.some((o) => insideBox(o.box, p, 0.02))) || counted.test(p)
+  }
+  return {
+    ids: out.map((o) => o.id),
+    named: roots.map((o) => o.id),
+    carried: carried.map((o) => o.id),
+    boxes: out.map((o) => o.box),
+    test,
+  }
+}
+
+function clearedWords({ named, carried }: Taken, { items }: Fit) {
+  if (!named.length) return null
+  const says = items.flatMap(({ why }) =>
+    why.flatMap(({ code, say }) => (code === 'move_first' || code === 'left_there' ? [say] : [])),
+  )
+  const asked = [...new Set(says)]
+  const hits = items.flatMap(({ runsInto }) =>
+    runsInto.map(({ what }) => (what === 'unlabelled' ? 'something the phone did not label' : what)),
+  )
+  const ways = [...new Set(hits)]
+  const more = carried.length
+    ? ` and what stands on ${named.length === 1 ? 'it' : 'them'} (${listed(carried)})`
+    : ''
+  const cleared = `Cleared in this picture: ${listed(named)}${more}.`
+  const unsure = carried.length || asked.length
+  return {
+    cleared: unsure ? `${cleared} Kumo cannot tell whether all of that goes, see the answer.` : cleared,
+    told: [
+      ...(asked.length ? [`Still in the check: ${asked.slice(0, 3).join(' ')}`] : []),
+      ...(ways.length ? [`In the way: ${listed(ways.slice(0, 4))}.`] : []),
+    ],
+  }
+}
+
+function broken(lines: string[], width: number, s: number) {
+  const most = width - 56 * s
+  return lines.flatMap((line) => {
+    const rows = ['']
+    for (const word of line.split(' ')) {
+      const last = rows[rows.length - 1]
+      const longer = last ? `${last} ${word}` : word
+      if (last && textWidth(longer, lettering.small * s) > most) rows.push(word)
+      else rows[rows.length - 1] = longer
+    }
+    return rows
+  })
 }
 
 const emptied = new WeakMap<Taken, Map<Geometry, Geometry>>()
@@ -446,7 +678,7 @@ export async function drawFit(
     ...layout,
     proposed: { ...layout.proposed, geometry: geometryOf(layout.document) },
     shapes: shapesOf(layout.document),
-    taken: takenAway(room, layout.document),
+    taken: clearing(room, layout.document),
     name: layout.proposed.alternative.name,
   }))
   let reference: unknown = null
@@ -505,7 +737,7 @@ export async function drawFit(
         }
       })
     if (pictures.includes('after'))
-      for (const { nth, proposed, shapes, taken, name, document } of prepared)
+      for (const { nth, proposed, shapes, taken, name, document, fit } of prepared)
         await attempt('after', name, async () => {
           const geometry = without(opening.geometry, taken)
           const bare = await openView(opened, scan, { saved: from }, geometry)
@@ -526,8 +758,8 @@ export async function drawFit(
           )
           const keys: Key[] = []
           colourNote(shapes, keys)
-          const out = (document.takeOut ?? []).map((t) => t.object)
           const { shown, hung } = apart(document, shapes)
+          const words = clearedWords(taken, fit)
           const { drawing, shared } = finish(camera, proposed, {
             ...page,
             items: shown.map(({ whole }) => whole),
@@ -536,14 +768,14 @@ export async function drawFit(
             glow: shapes.find(({ light }) => light)?.light ?? undefined,
             subject: outlines(items, traces, wholes, shapes, scaleOf(camera)),
             onlyVisible: wholes.every(({ shares }) => shares.visible >= settings.mostlyHidden),
-            told: [
-              ...(taken.ids.length
-                ? [
-                    `${out.length ? 'Taken out' : 'Moved'}: ${listed(taken.ids)}. What stood behind was never scanned. The rest of what stands there is still shown.`,
-                  ]
-                : []),
-              ...hung.map((text) => `${text}.`),
-            ],
+            told: broken(
+              [
+                ...(words ? [`${words.cleared} What stood behind was never scanned.`, ...words.told] : []),
+                ...hung.map((text) => `${text}.`),
+              ],
+              camera.width,
+              scaleOf(camera),
+            ),
           })
           return {
             shows: 'after',
@@ -551,7 +783,7 @@ export async function drawFit(
             layout: name,
             revision: proposed.revision,
             kind: 'rendered',
-            say: `The same view with "${name}", revision ${proposed.revision}. Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.`,
+            say: `The same view with "${name}", revision ${proposed.revision}. Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.${words ? ` ${words.cleared}` : ''}`,
             drawing,
             rendered,
             more: { shares: Object.fromEntries(shared.items.map(({ id, share }) => [id, share])) },
@@ -568,6 +800,7 @@ export async function drawFit(
           ...document.equipment.flatMap((e) => (e.moves ? [e.moves.object] : [])),
         ])
         const { shown, hung } = apart(document, shapes)
+        const words = clearedWords(taken, fit)
         const made = await onPlan(
           opened,
           scan,
@@ -647,10 +880,14 @@ export async function drawFit(
                 })
               }),
             keys: taken.ids.length ? ['taken'] : [],
-            told: [
-              ...(taken.ids.length ? [`Taken out: ${listed(taken.ids)}.`] : []),
-              ...hung.map((text) => `${text}, so it does not show from above.`),
-            ],
+            told: broken(
+              [
+                ...(words ? [words.cleared, ...words.told] : []),
+                ...hung.map((text) => `${text}, so it does not show from above.`),
+              ],
+              sheet.width,
+              1,
+            ),
           },
         )
         return {
@@ -692,14 +929,18 @@ export async function drawFit(
             items.map((item, i) => ({ item, trace: traces[i], number: i + 1 })),
             scaleOf(camera),
           ),
-          told: [
-            ...(taken.ids.length
-              ? [
-                  `${listed(taken.ids)} ${taken.ids.length === 1 ? 'is' : 'are'} still in this photograph. The marks are drawn over ${taken.ids.length === 1 ? 'it' : 'them'}.`,
-                ]
-              : []),
-            ...hung.map((text) => `${text}.`),
-          ],
+          told: broken(
+            [
+              ...(taken.ids.length
+                ? [
+                    `${listed(taken.ids)} ${taken.ids.length === 1 ? 'is' : 'are'} still in this photograph. The marks are drawn over ${taken.ids.length === 1 ? 'it' : 'them'}.`,
+                  ]
+                : []),
+              ...hung.map((text) => `${text}.`),
+            ],
+            camera.width,
+            scaleOf(camera),
+          ),
           backdrop: { type: 'image/jpeg', turn, data: await photo(scan, f) },
         })
         return {
