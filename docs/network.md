@@ -69,6 +69,8 @@ The walls that wireless links and readings pass through are tried and named in t
 
 `missing` names what nobody has shown: the internet entry, power sockets, the walls, what is inside them, whether you may drill, and floor or space that was never seen. When the line to a target passes through space nobody recorded, a wall is tried there in half of the trials.
 
+`missing` also says when a wall the signal crosses may be an open door or glass, as [the home plan](home.md) marks it. Such a wall is tried like any other, as if it stays where it was seen. A recording that could not be joined to the others is named there with the reason, such as `heights_disagree`.
+
 ## The ranking
 
 A layout is as good as its weakest target. `ranking.result` is `ranked` only when one layout comes out ahead
@@ -153,7 +155,7 @@ Layouts are compared by readings only when there are 3 in every target from ever
 | `rooms_not_joined`, `join_in_doubt` | The recordings do not show how these places meet. `nextView` says what to film |
 | `unknown_spot`, `unknown_recording`, `unknown_wall` | Use a name from the answer or from the home plan |
 
-A cable with no route does not stop the comparison. It has no length and says why.
+A cable with no route does not stop the comparison. It has no length and says why, for example `door_in_the_way` or `no_floor_seen`. A cable with a route repeats what the home plan notes about it, such as a narrow place, glass beside it or a door that stood in a doorway.
 
 ## From an AI app
 

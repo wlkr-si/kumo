@@ -983,6 +983,11 @@ function cableBetween(home: Home, id: string, from: { name: string; place: Place
   const shown = (part: Part) =>
     route.legs.reduce((sum, leg) => sum + leg.metres * (leg.floorSeenIn.find((s) => s.recording === part.name)?.share ?? 0), 0) / Math.max(0.01, route.metres)
   const seenBy = a.storey.parts.filter((part) => shown(part) >= settings.shown)
+  const rest = route.say.indexOf('. ')
+  const notes = [
+    ...(rest < 0 ? [] : [route.say.slice(rest + 2).replace(/\.?$/, '.')]),
+    ...route.through.flatMap((d) => ('door' in d && d.door ? [`At ${d.id}: ${d.door}`] : [])),
+  ]
   const joined = route.joinErrorMetres === null ? ' A join on the way has no stated error.' : route.joinErrorMetres > 0 ? ` Joining the recordings adds up to ${route.joinErrorMetres.toFixed(2)} m of that.` : ''
   return {
     id,
@@ -991,7 +996,7 @@ function cableBetween(home: Home, id: string, from: { name: string; place: Place
     low,
     high,
     buyMetres: buy,
-    say: `${from.name} to ${to.name}: ${metres.toFixed(1)} m of cable, the shortest way over the floor${low === null || high === null ? "" : `, likely ${low.toFixed(1)} to ${high.toFixed(1)} m`}, with ${(a.height + b.height).toFixed(1)} m of it up and down.${joined} ${spare(buy)} ${dark >= 0.05 ? `Nobody saw ${dark.toFixed(1)} m of the floor on the way. ` : ""}${doors.length ? `Round the edges of the rooms is longer. It goes through ${doors.length === 1 ? "the doorway" : "the doorways"} ${list(doors)}, so a door there must shut over it` : "It passes no doorway"}, and needs no hole.`,
+    say: `${from.name} to ${to.name}: ${metres.toFixed(1)} m of cable, the shortest way over the floor${low === null || high === null ? "" : `, likely ${low.toFixed(1)} to ${high.toFixed(1)} m`}, with ${(a.height + b.height).toFixed(1)} m of it up and down.${joined} ${spare(buy)} ${dark >= 0.05 ? `Nobody saw ${dark.toFixed(1)} m of the floor on the way. ` : ""}${doors.length ? `Round the edges of the rooms is longer. It goes through ${doors.length === 1 ? "the doorway" : "the doorways"} ${list(doors)}, so a door there must shut over it` : "It passes no doorway"}, and needs no hole.${notes.map((note) => ` ${note}`).join('')}`,
     through: route.through,
     ...(route.unknown.length ? { floorNotSeen: route.unknown } : {}),
     ...(drilled ? { drilled } : {}),
@@ -1318,6 +1323,15 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const stands = !unchecked.length && !loose.length && !(compared && ['contradicts', 'offset'].includes(compared.verdict))
   const met = factors.filter((_, f) => named.has(f))
   const undecided = met.filter((f) => f.kind === 'wall' && f.choices.length > 1)
+  const untold = met.filter((f) => f.solid && !f.because)
+  const maybeDoors = untold.filter((f) => f.solid?.faces.some((face) => face.maybeDoor))
+  const maybeGlass = untold.filter((f) => f.solid?.storey.seenThrough.some(({ wall }) => f.solid?.faces.includes(wall)))
+  const used = home.groups.find((g) => g.storeys.includes(storeys[0]))
+  const apart = home.groups.filter((g) => g !== used).map((group) => {
+    const [own, ours] = [group, used].map((g) => (g?.storeys ?? []).flatMap((s) => s.parts))
+    const why = [...own, ...ours].flatMap((p) => home.joins.filter((j) => j.apart && j.recordingId === p.recordingId))[0]
+    return { names: own.map((p) => p.name), why }
+  })
   const share = (values: Float64Array, test: (v: number) => boolean) => values.reduce((n, v) => n + Number(test(v)), 0) / values.length
   const described = layouts.map(({ name, routers }, l) => ({
     name,
@@ -1377,6 +1391,16 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
     ...(undecided.length
       ? [{ code: 'wall_materials', message: `What these walls are made of cannot be seen in a scan: ${list(undecided.slice(0, 8).map(nameOf))}${undecided.length > 8 ? ` and ${undecided.length - 8} more` : ''}. Each was tried as every material it could be.` }]
       : []),
+    ...(maybeDoors.length
+      ? [{ code: 'maybe_door', message: `What was seen as ${list(maybeDoors.map(nameOf))} may be an open door rather than a wall. The signal was estimated as if it stays where it was seen.` }]
+      : []),
+    ...(maybeGlass.length
+      ? [{ code: 'maybe_glass', message: `A camera saw something through ${list(maybeGlass.map(nameOf))}, so there may be glass, or it may be open lower down. It was tried like any other wall.` }]
+      : []),
+    ...apart.map(({ names, why }) => ({
+      code: 'recording_apart',
+      message: `${list(names)} ${names.length > 1 ? 'are' : 'is'} not in this comparison, because Kumo could not join ${names.length > 1 ? 'them' : 'it'} to the others.${why?.apart ? ` ${names.join() === why.name ? '' : `${why.name}: `}${why.apart.message}` : ''}`,
+    })),
     { code: 'inside_walls', message: 'Pipes, wires and metal inside walls are not known.' },
     ...(cables.flat().some((c) => 'drilled' in c) ? [{ code: 'permission', message: 'Whether you may drill is not known.' }] : []),
     ...targets.filter((t) => t.unseen >= (t.reach === null ? 0.5 : settings.leastUnseen)).map((t) => ({ code: 'floor_not_seen', message: `About ${t.unseen.toFixed(1)} m² of floor ${t.reach === null ? 'in' : 'of the target'} ${t.reach === null ? t.name : `"${t.name}"`} was never seen and is not in the estimate.` })),
