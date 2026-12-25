@@ -820,7 +820,9 @@ export async function standings(
     const { box } = piece
     const under = move(box.pose, [0, -box.height / 2, 0]) as XYZ
     const back = move(box.pose, [0, 0, -box.depth / 2]) as XYZ
-    const level = standsOn(compared, [under], 'It stands on')
+    const lower: XYZ = [under[0], under[1] - 0.04, under[2]]
+    const onto = !touchedBy(compared, under).length && touchedBy(compared, lower).length ? lower : under
+    const level = standsOn(compared, [onto], 'It stands on')
     const behind = level.restsOn.length
       ? null
       : standsOn(compared, [back], 'It hangs on or stands against', true)
@@ -838,8 +840,7 @@ export async function standings(
       const why = 'What was under it is not there any more. The later recording looked straight through.'
       all.push(level.restsOn.length ? broken(why) : again(why))
     }
-    if (held.restsOn.length && onSomethingFlat(compared, [under[0], under[1] - 0.04, under[2]]))
-      all.push(tooFlat)
+    if (held.restsOn.length && onSomethingFlat(compared, lower)) all.push(tooFlat)
     if (!held.restsOn.length && !levels.some((y) => Math.abs(under[1] - y) < 0.08))
       all.push(
         again('Kumo does not know what it stands on or hangs from, so it cannot tell whether that changed.'),

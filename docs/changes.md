@@ -146,16 +146,16 @@ This was checked on generated rooms only. No real home has been compared by some
 
 | Claim | Result |
 | --- | --- |
-| `gone`, 582 times | None was still there |
+| `gone`, 581 times | None was still there |
 | `new`, 533 times | None had been there before |
 | `moved`, 105 times | One was wrong, and five were another thing of about the same size and colour |
-| 773 things that moved or went, with their place in view | 602 were named. 102 were never listed in the earlier scan, 34 were unsure and 35 were too flat |
+| 773 things that moved or went, with their place in view | 601 were named. 102 were never listed in the earlier scan, 35 were unsure and 35 were too flat |
 | 141 doors opened or shut in view | 133 were noticed, and none was claimed that had not changed |
-| `still holds`, 1,142 times | Two were wrong. A leg of a new table that Kumo had not listed stood in one place, and one end of a size had not been seen again, though the size was right |
-| 126 places counted in one sentence as still standing | None had a real change that is spelled out nowhere else |
+| `still holds`, 1,083 times | One was wrong. A leg of a new table that Kumo had not listed stood in the place |
+| 102 places counted in one sentence as still standing | None had a real change that is spelled out nowhere else |
 | 188 things swapped for another in place | One white cabinet swapped for a grey one was called `same`, and so were some of the 45 that differed only in size |
 
-`still holds` is strict. It was given to 56% of the planned things, 47% of the routes and 18% of the sizes that were truly fine and seen again. The rest were `check again`, and 121 of 2,640 were called broken, mostly because something beside them had gone or arrived.
+`still holds` is strict. It was given to 55% of the planned things, 47% of the routes and 13% of the sizes that were truly fine and seen again. The rest were `check again`, and 121 of 2,640 were called broken, mostly because something beside them had gone or arrived.
 
 With joins turned by 1 to 3 degrees more than they stated, 8 of 120 pairs were refused. The others gave 314 `gone`, `new` and `moved` claims, and none was false. `still holds` was wrong once in 276, for a place that was seen again only in part.
 
