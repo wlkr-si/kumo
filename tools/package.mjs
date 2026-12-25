@@ -19,6 +19,7 @@ const manifest = [
   'dist/kumo-frame',
   'dist/kumo-picture',
   'dist/index.html',
+  'dist/walk.html',
   'dist/office.kumo',
   'tools/blend.mjs',
   'tools/studio.mjs',

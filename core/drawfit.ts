@@ -81,7 +81,7 @@ const sun: XYZ = [0.35, 0.8, 0.49]
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16))
 
-function shapesOf(document: Document) {
+export function shapesOf(document: Document) {
   const { boxes } = geometryOf(document)
   return boxes.map((box, n) => {
     const whole: Item = { type: 'equipment', id: box.id, name: box.name, box }
@@ -96,14 +96,19 @@ function shapesOf(document: Document) {
     return { whole, pieces, colours, light: box.light ?? null, box }
   })
 }
-type Shape = ReturnType<typeof shapesOf>[number]
+export type Shape = ReturnType<typeof shapesOf>[number]
 
 const partItems = (shapes: Shape[]) =>
   shapes.flatMap(({ pieces }): Item[] =>
     pieces.map((box) => ({ type: 'equipment', id: box.id, name: box.name, box })),
   )
 
-function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY: number | null): Render {
+export function paint<P extends Pick<Render, 'rgba' | 'depth'>>(
+  picture: P,
+  camera: PerspectiveCamera,
+  shapes: Shape[],
+  cutY: number | null,
+): P {
   const { width, height, pose: m, intrinsics } = camera
   const [fx, fy, cx, cy] = intrinsics
   const rgba = picture.rgba.slice(),
@@ -131,17 +136,22 @@ function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY
               Math.min(height - 1, Math.ceil(Math.max(...inside.map((p) => p.y)))),
             ]
       const colour = rgb(colours[n])
+      const ray = [0, 0, 0]
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++) {
-          const [rx, ry] = [(x - cx) / fx, (cy - y) / fy]
-          const ray = [0, 1, 2].map((k) => m[k] * rx + m[4 + k] * ry - m[8 + k])
+          const rx = (x - cx) / fx,
+            ry = (cy - y) / fy
+          ray[0] = m[0] * rx + m[4] * ry - m[8]
+          ray[1] = m[1] * rx + m[5] * ry - m[9]
+          ray[2] = m[2] * rx + m[6] * ry - m[10]
           let enter = camera.near,
             leave = Infinity,
             face = 0
           for (let k = 0; k < 3; k++) {
             const along = dot(axes[k], ray)
             const step = Math.abs(along) < 1e-9 ? 1e-9 : along
-            const [a, b] = [(-half[k] - from[k]) / step, (half[k] - from[k]) / step]
+            const a = (-half[k] - from[k]) / step,
+              b = (half[k] - from[k]) / step
             if (Math.min(a, b) > enter) {
               enter = Math.min(a, b)
               face = (k + 1) * (step > 0 ? -1 : 1)
@@ -168,11 +178,15 @@ function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY
         const at = y * width + x
         const d = depth[at]
         if (!(d < Infinity)) continue
-        const [rx, ry] = [(x - cx) / fx, (cy - y) / fy]
-        const p = [0, 1, 2].map((k) => eye[k] + d * (m[k] * rx + m[4 + k] * ry - m[8 + k]) - box.centre[k])
-        const along = Math.min(reach, Math.max(-reach, dot(p, axis)))
-        const away = Math.hypot(...p.map((v, k) => v - axis[k] * along))
-        const shade = Math.max(settings.above, Math.min(1, 1 - (p[1] - box.height / 2) / 0.2))
+        const rx = (x - cx) / fx,
+          ry = (cy - y) / fy
+        const px = eye[0] + d * (m[0] * rx + m[4] * ry - m[8]) - box.centre[0],
+          py = eye[1] + d * (m[1] * rx + m[5] * ry - m[9]) - box.centre[1],
+          pz = eye[2] + d * (m[2] * rx + m[6] * ry - m[10]) - box.centre[2]
+        const along = Math.min(reach, Math.max(-reach, px * axis[0] + py * axis[1] + pz * axis[2]))
+        const away = Math.hypot(px - axis[0] * along, py - axis[1] * along, pz - axis[2] * along)
+        if (away > 3 * settings.glowMetres) continue
+        const shade = Math.max(settings.above, Math.min(1, 1 - (py - box.height / 2) / 0.2))
         const share = settings.glow * shade * Math.exp(-((away / settings.glowMetres) ** 2))
         if (share < 0.01) continue
         for (let k = 0; k < 3; k++) {
@@ -269,7 +283,7 @@ function standsUnder(room: Room, o: RoomObject, level: number) {
   return (p: XYZ) => p[1] < below + 0.02 && stays.has(at(p))
 }
 
-function clearing(room: Room, document: Document) {
+export function clearing(room: Room, document: Document) {
   const { clear } = settings
   const { set } = room
   const counted = takenAway(room, document)
@@ -413,7 +427,7 @@ function without(geometry: Geometry, taken: Taken) {
   return made
 }
 
-function cleared(geometry: Geometry, { test }: Taken): Geometry {
+export function cleared(geometry: Geometry, { test }: Pick<Taken, 'test'>): Geometry {
   if (geometry.look === 'colour') {
     const { cloud } = geometry
     const keep: number[] = []

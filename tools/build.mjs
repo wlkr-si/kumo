@@ -165,4 +165,15 @@ const result = read('web/index.html')
       `<template id="licenses">${licenses.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</template></body>`,
   )
 writeFileSync('dist/index.html', result)
+const walk = await bundle('web/walk.ts')
+writeFileSync(
+  'dist/walk.html',
+  read('web/walk.html')
+    .replaceAll('MARK_DATA', `data:image/svg+xml;base64,${base64('web/mark.svg')}`)
+    .replace(/<style id="style">\s*<\/style>/, () => `<style>${style}${read('web/walk.css')}</style>`)
+    .replace(
+      /<script id="application">\s*<\/script>/,
+      () => `<script>${walk.replaceAll(/<\/script/gi, '<\\/script')}</script>`,
+    ),
+)
 console.log(`kumo · offline viewer ready · ${(Buffer.byteLength(result) / 1e6).toFixed(2)} MB`)
