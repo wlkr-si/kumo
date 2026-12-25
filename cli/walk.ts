@@ -50,7 +50,7 @@ import { loadHome } from './home.ts'
 import { data, inert, place as placeFile, show } from './open.ts'
 import { listPlaces } from './places.ts'
 import { showProposal } from './proposal.ts'
-import { settingsFolder } from './rooms.ts'
+import { findScan, settingsFolder } from './rooms.ts'
 import { png } from './view.ts'
 
 const help =
@@ -71,6 +71,7 @@ export type WalkAsk = {
 }
 type Member = Awaited<ReturnType<typeof loadHome>>['members'][number]
 const measured = 480
+const pageWidth = 960
 
 async function withAll<T>(paths: string[], use: (files: ScanFile[]) => Promise<T>, files: ScanFile[] = []): Promise<T> {
   const [next, ...rest] = paths
@@ -94,7 +95,11 @@ async function readLayout(members: Member[], { parts }: Storey, { room, proposal
     return { part, document, proposal: known, alternative: { id: one.id, name: one.name }, revision: one.revision }
   }
   if (room !== undefined) {
-    const own = members.find((m) => m.name === room || m.recordingId === room || resolve(m.path) === resolve(room))
+    const recordingId = await findScan(room).then(
+      (found) => found.recordingId,
+      () => room,
+    )
+    const own = members.find((m) => m.name === room || m.recordingId === recordingId || resolve(m.path) === resolve(room))
     if (!own)
       throw new Refusal('wrong_recording', `"${layout}" belongs to ${room}, which is not part of this walk. Use a layout made on ${listed(members.map((m) => m.name))}, or walk through the rooms it was made for.`, 'request')
     return found(own)
@@ -453,8 +458,9 @@ export type WalkPage = {
 async function buildPage(walk: Walk, told: ReturnType<typeof describeWalk>) {
   const { scenes, stations } = walk
   const parts: string[] = []
-  const page: WalkPage = { kind: 'kumo-walk', version: 1, title: told.title, layouts: walk.told.layouts, say: told.say, size: [stations[0].camera.width, stations[0].camera.height], plan: walk.plan, stations: [], reference: told.reference }
-  for (const [k, station] of stations.entries()) {
+  const page: WalkPage = { kind: 'kumo-walk', version: 1, title: told.title, layouts: walk.told.layouts, say: told.say, size: [pageWidth, cellSized(stations[0].camera, pageWidth).height], plan: walk.plan, stations: [], reference: told.reference }
+  for (const [k, full] of stations.entries()) {
+    const station = { ...full, camera: cellSized(full.camera, pageWidth) }
     const n = k + 1
     const own: string[] = []
     const add = (name: string, jpeg?: string) => {
