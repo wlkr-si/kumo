@@ -15,7 +15,15 @@ import { parseArgs } from 'node:util'
 import { requirePlaced, requireUncircular } from '../core/align.ts'
 import { answerSize, readSizeReference } from '../core/answer.ts'
 import type { XYZ } from '../core/capture.ts'
-import { type Compared, compare, type Join, shortened, type Side, tell } from '../core/changes.ts'
+import {
+  type Compared,
+  compare,
+  type Join,
+  onlyOneSide,
+  shortened,
+  type Side,
+  tell,
+} from '../core/changes.ts'
 import { type Correction, type Measured, type Planned, standings, type Taken } from '../core/standing.ts'
 import { drawChanges, pairSheet } from '../core/drawchanges.ts'
 import { svg } from '../core/drawing.ts'
@@ -607,11 +615,7 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
     const join = marked?.join ?? saved ?? (await computedJoin(first, second, (fitting as Apart<Fit>).made))
     const compared = await compare(before, after, join)
     if (target && !compared.relation.confirmed)
-      throw new Refusal(
-        'landmarks_not_confirmed',
-        'Too few walls and things agree with these landmarks, so the fit was not saved. Check them, or give more.',
-        'unavailable',
-      )
+      throw new Refusal('landmarks_not_confirmed', `The fit was not saved. ${onlyOneSide}`, 'unavailable')
     const kept =
       marked && target && place && landmarks
         ? await saveMarked(place, second, target, landmarks, marked.fit, request.save === 'dry-run')

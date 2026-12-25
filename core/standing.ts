@@ -14,6 +14,7 @@ import type { Flat } from './plan.ts'
 import { move } from './places.ts'
 import type { geometryOf } from './proposal.ts'
 import type { Along } from './size.ts'
+import { evenly } from './trace.ts'
 import { centreOf } from './things.ts'
 
 const settings = {
@@ -35,6 +36,12 @@ const settings = {
   known: 0.6,
   fits: 0.8,
   top: 0.08,
+  standoff: 0.025,
+  share: 0.1,
+  onto: 0.06,
+  flat: 0.15,
+  deep: 0.2,
+  around: 0.08,
   beams: [-0.03, 0, 0.03],
   agree: 0.03,
   sizeError: [0.02, 0.05],
@@ -166,7 +173,7 @@ const lifts: XYZ[] = [
   [0, settings.upright, 0],
   [0, -settings.upright, 0],
 ]
-type Spot = { at: XYZ; was: State; is: State; fresh: boolean }
+type Spot = { at: XYZ; was: State; is: State; fresh: boolean; on: boolean; known: boolean; lost: boolean }
 
 function surelyIn(tally: Tally, k: number, s: number): State {
   const at = 3 * (k * tally.shifts + s)
@@ -195,6 +202,9 @@ async function revisit({ before, after, relation }: Compared, groups: XYZ[][]): 
       at,
       was: any(was[g], k),
       is: any(is[g], k),
+      on: surelyIn(was[g], k, 0) === 'filled',
+      known: reached(surelyIn(was[g], k, 0)),
+      lost: surelyIn(is[g], k, 0) !== 'filled',
       fresh:
         lifts.every((_, s) => stateIn(was[g], k, s) === 'empty') &&
         lifts.every((_, s) => ['filled', 'hidden'].includes(stateIn(is[g], k, s))),
@@ -318,6 +328,62 @@ function visitReasons(compared: Compared, visit: Spot[], { step, lines }: Lines,
       ),
     )
   return { reasons, seenAgain }
+}
+
+const onFloor = ({ inventory }: Compared['before'], p: XYZ) =>
+  inventory.plan.floors.some((f) => Math.abs(p[1] - f.height) < 0.08)
+
+function pointsNear({ before }: Compared, p: XYZ, within: number) {
+  const { positions } = before.inventory.cloud
+  const found: XYZ[] = []
+  for (let i = 0; i < positions.length; i += 3) {
+    if (Math.abs(positions[i] - p[0]) > within || Math.abs(positions[i + 2] - p[2]) > within) continue
+    const q: XYZ = [positions[i], positions[i + 1], positions[i + 2]]
+    if (apart(q, p) < within) found.push(q)
+  }
+  return found
+}
+
+function onSomethingFlat(compared: Compared, p: XYZ) {
+  const { before } = compared
+  const { cloud, plan, things } = before.inventory
+  const touched = touchedBy(compared, p)
+  if (onFloor(before, p)) return false
+  for (const { from, to, facing } of plan.walls) {
+    const [a, b] = [from.at, to.at]
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+    const off = (x: number, z: number) => (x - a[0]) * facing[0] + (z - a[1]) * facing[1]
+    const along = ((p[0] - a[0]) * (b[0] - a[0]) + (p[2] - a[1]) * (b[1] - a[1])) / long
+    if (Math.abs(off(p[0], p[2])) > settings.flat || along < -0.05 || along > long + 0.05) continue
+    const offs = pointsNear(compared, p, settings.around).map(([x, , z]) => off(x, z))
+    const out = offs.filter((v) => v > settings.standoff).length
+    if (offs.length >= 3 && out < Math.max(2, settings.share * offs.length)) continue
+    const deep = ({ points }: (typeof things)[number]) => {
+      const some = evenly(points, 200)
+      const far = some.filter((i) => off(cloud.positions[3 * i], cloud.positions[3 * i + 2]) > settings.deep)
+      return far.length > 0.2 * some.length
+    }
+    if (offs.every((v) => v < settings.flat) && touched.every((k) => deep(things[k]))) return true
+  }
+  return false
+}
+
+const tooFlat = again(
+  'It is on something too flat to list apart from the wall behind it, so Kumo cannot tell whether that is still there.',
+)
+
+function markedOn(compared: Compared, spots: Spot[]): Reason[] {
+  return spots.flatMap(({ at, on, known, is, lost }) => {
+    if (!reached(is) || onFloor(compared.before, at)) return []
+    if (!on && !known)
+      return [again('The earlier recording did not see that place well enough to compare it.')]
+    if (!on && !pointsNear(compared, at, settings.onto).length) return []
+    if (lost)
+      return [
+        again('The surface it was on was not seen again at the same place, so what it is on may be gone.'),
+      ]
+    return onSomethingFlat(compared, at) ? [tooFlat] : []
+  })
 }
 
 function standsOn(compared: Compared, places: XYZ[], role: string, wallOnly = false) {
@@ -533,6 +599,7 @@ async function sizeStanding(compared: Compared, size: Measured, unsure: Reason[]
     reasons.push(
       again('Kumo did not list what one of its ends is on, so it cannot tell whether that changed.'),
     )
+  if (all.some((p) => onSomethingFlat(compared, p))) reasons.push(tooFlat)
   const offs: number[] = []
   for (const [i, pair] of found.entries()) {
     const [a, b] = pair
@@ -602,6 +669,7 @@ async function takenStandings(
       restsOn.push(...held.restsOn)
       reasons.push(...held.reasons, ...closedAt(compared, points[0]))
       reasons.push(...visitReasons(compared, visits[i], { step: 1, lines: [[0]] }).reasons)
+      reasons.push(...markedOn(compared, visits[i]))
     }
     const verdict = verdictOf(reasons, 'The place where it was taken was seen again and has not changed.')
     const key = JSON.stringify([reference, verdict])
@@ -700,6 +768,7 @@ export async function standings(
     if ('path' in piece && piece.path) {
       const { path } = piece
       const { reasons, seenAgain } = visitReasons(compared, visits[i], piece, path.lengthMetres)
+      const ends = [visits[i][0], visits[i][visits[i].length - 1]]
       const held = standsOn(
         compared,
         [...path.vertices.map((v) => v.at), ...points],
@@ -714,7 +783,7 @@ export async function standings(
         kind: 'route',
         what: `${path.name} in ${title}`,
         ...verdictOf(
-          [...held.reasons, ...reasons, ...unsure],
+          [...held.reasons, ...reasons, ...markedOn(compared, ends), ...unsure],
           'All of it was seen again, and nothing new is in its way.',
           moved,
         ),
@@ -731,7 +800,13 @@ export async function standings(
         kind: 'plan',
         what: `${piece.point.label} in ${title}`,
         ...verdictOf(
-          [...held.reasons, ...closedAt(compared, piece.point.at), ...reasons, ...unsure],
+          [
+            ...held.reasons,
+            ...closedAt(compared, piece.point.at),
+            ...reasons,
+            ...markedOn(compared, visits[i]),
+            ...unsure,
+          ],
           'Its place was seen again and has not changed.',
           moved,
         ),
@@ -763,6 +838,8 @@ export async function standings(
       const why = 'What was under it is not there any more. The later recording looked straight through.'
       all.push(level.restsOn.length ? broken(why) : again(why))
     }
+    if (held.restsOn.length && onSomethingFlat(compared, [under[0], under[1] - 0.04, under[2]]))
+      all.push(tooFlat)
     if (!held.restsOn.length && !levels.some((y) => Math.abs(under[1] - y) < 0.08))
       all.push(
         again('Kumo does not know what it stands on or hangs from, so it cannot tell whether that changed.'),

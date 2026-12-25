@@ -1,4 +1,5 @@
 import type { Scan, XYZ } from './capture.ts'
+import { backing, shellOf } from './backing.ts'
 import { type Placed, regionOf, type Thing } from './inventory.ts'
 import { cellState, centreOf as cellCentre, type Flat, type Grid } from './plan.ts'
 import { invert, move } from './places.ts'
@@ -42,6 +43,11 @@ const settings = {
   turned: 3,
   confirming: 3,
   glimpsed: 0.2,
+  backing: 0.02,
+  wayShift: 0.15,
+  waySamples: 40,
+  wayFrames: 80,
+  wayThings: 2,
   partKept: 0.6,
   partAlike: 0.45,
   leftover: 0.35,
@@ -65,31 +71,43 @@ export type Tally = {
   points: XYZ[]
   shifts: number
   counts: Uint16Array
+  backed: Uint16Array
   views: View[]
   hits: Map<number, number>
   alike: Uint32Array
   tinted: Uint32Array
 }
-type Group = { points: XYZ[]; shifts: XYZ[]; tints?: Colour[] }
+type Group = {
+  points: XYZ[]
+  shifts: XYZ[]
+  tints?: Colour[]
+  behind?: (seen: XYZ) => boolean
+  slack?: number
+}
 
-export async function probe({ scan, inventory }: Side, groups: Group[]): Promise<Tally[]> {
+export async function probe(
+  { scan, inventory }: Side,
+  groups: Group[],
+  most = settings.frames,
+): Promise<Tally[]> {
   const found = groups.map(
     ({ points, shifts, tints }): Tally => ({
       points,
       shifts: shifts.length,
       counts: new Uint16Array(3 * points.length * shifts.length),
+      backed: new Uint16Array(points.length * shifts.length),
       views: [],
       hits: new Map(),
       alike: new Uint32Array(tints ? shifts.length : 0),
       tinted: new Uint32Array(tints ? shifts.length : 0),
     }),
   )
-  const every = Math.max(1, Math.ceil(scan.frames.length / settings.frames))
+  const every = Math.max(1, Math.ceil(scan.frames.length / most))
   const [near, more] = settings.margin
   for (let n = 0; n < scan.frames.length; n += every) {
     const f = scan.frames[n]
     let seen: Awaited<ReturnType<typeof seenIn>> | null = null
-    for (const [g, { points, shifts, tints }] of groups.entries()) {
+    for (const [g, { points, shifts, tints, behind, slack = 0 }] of groups.entries()) {
       const { counts, views, hits } = found[g]
       const view = { frame: n, clear: 0, surface: 0, hidden: 0 }
       for (const [k, q] of points.entries())
@@ -102,8 +120,12 @@ export async function probe({ scan, inventory }: Side, groups: Group[]): Promise
           const i = y * f.width + x
           const z = seen.z[i]
           if (!z || !seen.level[i]) continue
-          const margin = near + more * at.z
+          const margin = near + more * at.z + slack
           const is = z > at.z + margin ? 0 : z < at.z - margin ? 2 : 1
+          if (is === 1 && behind?.(unproject(f, x, y, z))) {
+            found[g].backed[k * shifts.length + s]++
+            continue
+          }
           counts[3 * (k * shifts.length + s) + is]++
           if (is === 1 && tints) {
             const own = seen.rgba.subarray(4 * i, 4 * i + 3)
@@ -308,13 +330,29 @@ function hiderIn(tally: Tally, { inventory }: Side) {
   return best[0] < 0 ? 'a wall, a door or the floor' : brief(inventory, best[0], true)
 }
 
-type Look = { filled: number; seen: number; kept: number; colour: number } | null
+type Look = Seen | null
+type Seen = { filled: number; seen: number; kept: number; colour: number }
+
+function looksIn(tally: Tally) {
+  return Array.from({ length: tally.shifts }, (_, s): Seen => {
+    const found = { empty: 0, filled: 0, hidden: 0, unseen: 0, behind: 0 }
+    for (let n = 0; n < tally.points.length; n++) {
+      const at = n * tally.shifts + s
+      found[tally.backed[at] > tally.counts[3 * at + 1] ? 'behind' : stateIn(tally, n, s)]++
+    }
+    const seen = found.empty + found.filled + found.behind
+    const colour = tally.tinted[s] ? tally.alike[s] / tally.tinted[s] : 0
+    return { filled: found.filled, seen, kept: found.filled / (seen || 1), colour }
+  })
+}
+
+const firmest = (looks: Seen[]) => [...looks].sort((p, q) => q.kept - p.kept)[0]
 
 function stillStands(looks: Look[]) {
   const seen = looks.flatMap((l) => (l ? [l] : []))
   if (!seen.length || seen.length < looks.length) return false
   if (seen.some((l) => l.kept < settings.partKept || l.colour < settings.partAlike)) return false
-  const sum = (of: (l: NonNullable<Look>) => number) => seen.reduce((n, l) => n + of(l), 0)
+  const sum = (of: (l: Seen) => number) => seen.reduce((n, l) => n + of(l), 0)
   return (
     sum((l) => l.filled) >= settings.kept * sum((l) => l.seen) &&
     sum((l) => l.colour * l.filled) >= settings.alike * sum((l) => l.filled)
@@ -382,47 +420,72 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       if (!earlierLoose.includes(k)) earlierLoose.push(k)
     }
   const laterLoose = loose.map((m) => b.get(m.later) as number)
-  const stillThere = async (own: Named, other: Side, list: number[], into: (p: XYZ) => XYZ) => {
+  const stillThere = async (
+    [own, other]: [Named, Named],
+    side: Side,
+    list: number[],
+    into: (p: XYZ) => XYZ,
+    back: (p: XYZ) => XYZ,
+  ) => {
     const upright = [0, settings.upright, -settings.upright].map((y): XYZ => [0, y, 0])
+    const spare = (p: XYZ) =>
+      settings.backing + Math.min(settings.assumed, relation.error(own === now ? p : into(p)))
     const groups = list.map((k) => {
-      const ids = evenly(own.things[k].points, settings.samples)
-      const points = pointsOf(own, ids).map(into)
-      const doubt = within(own === now ? pointsOf(own, ids)[0] : points[0])
+      const all = evenly(own.things[k].points, settings.samples)
+      const behind = backing(own, k, other, into)
+      const clear = all.filter((i) => {
+        const [p] = pointsOf(own, [i])
+        return !behind(p, spare(p))
+      })
+      const flat = clear.length < Math.max(8, settings.uncovered * all.length)
+      const ids = flat ? all : clear
       return {
-        points,
-        shifts: [...upright, ...shiftsFor(Math.min(settings.assumed, doubt)).slice(upright.length)],
+        flat,
+        points: pointsOf(own, ids).map(into),
+        shifts: upright,
         tints: ids.map((i) => [...own.cloud.colors.subarray(3 * i, 3 * i + 3)] as Colour),
+        ...(flat
+          ? {}
+          : {
+              slack: Math.min(
+                settings.least,
+                relation.error(own === now ? centreOf(own.things[k].box) : into(centreOf(own.things[k].box))),
+              ),
+              behind: (seen: XYZ) => {
+                const p = back(seen)
+                return behind(p, spare(p))
+              },
+            }),
       }
     })
-    const tallies = await probe(other, groups)
+    const tight = await probe(
+      side,
+      groups.map((g) => ({ ...g, slack: 0 })),
+    )
+    const loose = await probe(side, groups)
     return new Map(
       list.map((k, i) => {
-        const tally = tallies[i]
-        const all = tally.points.length
-        const looks = Array.from({ length: tally.shifts }, (_, s) => {
-          const { empty, filled } = share(tally, s)
-          const seen = empty + filled
-          const colour = tally.tinted[s] ? tally.alike[s] / tally.tinted[s] : 0
-          return { filled, seen, kept: filled / (seen || 1), colour }
-        })
-        const [{ kept, seen }] = looks.slice(0, upright.length).sort((p, q) => q.kept - p.kept)
-        const stands = seen >= settings.reached * all && kept >= settings.kept
+        const { flat, points } = groups[i]
+        const looks = looksIn(tight[i])
+        const { kept, seen } = firmest(looks)
+        const stands = seen >= settings.reached * points.length && kept >= settings.kept
         const { colour } = looks[0]
-        const [best] = looks.filter((l) => l.seen >= settings.glimpsed * all).sort((p, q) => q.kept - p.kept)
+        const best = firmest(looksIn(loose[i]).filter((l) => l.seen >= settings.glimpsed * points.length))
         return [
           k,
           {
-            still: stands && colour >= settings.alike,
+            still: !flat && stands && colour >= settings.alike,
             other: stands && colour < 1 - settings.alike,
-            best: best ?? null,
+            lost: flat || (!!best && best.kept < settings.partKept),
+            best: flat ? null : (best ?? null),
           },
         ]
       }),
     )
   }
   const [stillOld, stillNew] = [
-    await stillThere(old, after, earlierLoose, toLater),
-    await stillThere(now, before, laterLoose, toEarlier),
+    await stillThere([old, now], after, earlierLoose, toLater, toEarlier),
+    await stillThere([now, old], before, laterLoose, toEarlier, toLater),
   ]
   for (const k of [...earlierLoose]) {
     if (!stillOld.get(k)?.still) continue
@@ -506,6 +569,10 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       newSamples.map(({ points }) => ({ points, shifts: still })),
     ),
   ]
+  const settle = (found: Judged & { doubt: 'alone' | 'loose' | 'faint' | null }, lost?: boolean) =>
+    lost && (found.place === 'filled' || found.place === 'unclear')
+      ? { ...found, place: 'unclear' as const, nearly: true, lost }
+      : { ...found, lost: false }
   const judged = (tally: Tally, own: Tally, { points, of }: { points: XYZ[]; of: number }, far: number) => {
     const real = share(own, 0)
     const found = placeIn(tally)
@@ -525,7 +592,10 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       k,
       {
         tally: inLater[i],
-        ...judged(inLater[i], ownOld[i], oldSamples[i], within(toLater(centreOf(old.things[k].box)))),
+        ...settle(
+          judged(inLater[i], ownOld[i], oldSamples[i], within(toLater(centreOf(old.things[k].box)))),
+          stillOld.get(k)?.lost && !stillOld.get(k)?.other,
+        ),
       },
     ]),
   )
@@ -534,7 +604,10 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       n,
       {
         tally: inEarlier[i],
-        ...judged(inEarlier[i], ownNew[i], newSamples[i], within(centreOf(now.things[n].box))),
+        ...settle(
+          judged(inEarlier[i], ownNew[i], newSamples[i], within(centreOf(now.things[n].box))),
+          stillNew.get(n)?.lost && !stillNew.get(n)?.other,
+        ),
       },
     ]),
   )
@@ -552,7 +625,7 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
   const nodes = [...earlierLoose.map((k) => `a${k}`), ...laterLoose.map((n) => `b${n}`)]
   const linked = links.filter(([p, q]) => nodes.includes(p) && nodes.includes(q))
   const flatWords =
-    'Its place may be empty now, but it is too flat, or the join too rough there, for the depth to settle it. Compare the photographs.'
+    'It may be gone. It is too flat, or the join too rough there, for the depth to tell it from what is behind or under it. Compare the photographs.'
   const doubtWords = {
     alone:
       'Its place looks empty now, but too little that both recordings saw agrees with how they were joined to be sure it is the same place.',
@@ -764,7 +837,11 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       ...change.earlier.map((k) => stillOld.get(k)?.best ?? null),
       ...change.later.map((n) => stillNew.get(n)?.best ?? null),
     ]
-    if (!relation.confirmed || !stillStands(looks)) continue
+    if (!relation.confirmed || !stillStands(looks)) {
+      if (change.later.length && change.earlier.some((k) => oldPlaces.get(k)?.lost))
+        change.why += ` ${change.earlier.length === 1 ? 'The earlier one' : 'One of the earlier ones'} may be gone.`
+      continue
+    }
     change.stillThere = true
     change.why =
       'The same surfaces and colours were seen here in both recordings, but they were told apart differently in each.'
@@ -1140,7 +1217,80 @@ function leftBetween(pairs: PairOff[], walls: WallOff[]) {
   }
 }
 
-function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation, how: Join['how']) {
+const ways: ((x: number, z: number) => Flat)[] = [
+  (x, z) => [x, z],
+  (x, z) => [-x, -z],
+  (x, z) => [z, -x],
+  (x, z) => [-z, x],
+  (x, z) => [x, -z],
+  (x, z) => [-x, z],
+]
+
+async function fitsOneWay(before: Side, after: Side, { toEarlier, toLater, error }: Relation) {
+  const [own, other] = [before.inventory, after.inventory]
+  const lines = own.plan.walls.map((w) => [w.from.at, w.to.at])
+  const flat = ([x, z]: Flat): Flat => {
+    const p = toEarlier([x, other.plan.heights.floor ?? 0, z])
+    return [p[0], p[2]]
+  }
+  const long = ([a, b]: Flat[]) => Math.hypot(b[0] - a[0], b[1] - a[1])
+  const [main] = [...lines].sort((a, b) => long(b) - long(a))
+  if (!main) return false
+  const [c, s] = [0, 1].map((k) => (main[1][k] - main[0][k]) / (long(main) || 1))
+  const corners = [...lines, ...other.plan.walls.map((w) => [flat(w.from.at), flat(w.to.at)])]
+    .flat()
+    .map(([x, z]) => [c * x + s * z, c * z - s * x])
+  const [u, v] = [0, 1].map((k) => {
+    const all = corners.map((p) => p[k])
+    return (Math.min(...all) + Math.max(...all)) / 2
+  })
+  const turned = ways.map((way) => ([x, y, z]: XYZ): XYZ => {
+    const [a, b] = way(c * x + s * z - u, c * z - s * x - v).map((n, k) => n + [u, v][k])
+    return toLater([c * a - s * b, y, c * b + s * a])
+  })
+  const shifts = shiftsFor(settings.wayShift)
+  const shell = shellOf(other)
+  const stands: Uint8Array[][] = []
+  for (const [w, into] of turned.entries()) {
+    const groups = own.things.map((thing, k) => {
+      const spare = settings.backing + Math.min(settings.assumed, error(into(centreOf(thing.box))))
+      const behind = backing(own, k, other, into)
+      const ids = evenly(thing.points, 4 * settings.waySamples).filter(
+        (i) => !behind(pointsOf(own, [i])[0], spare),
+      )
+      const some = thing.faint || ids.length < settings.waySamples / 2 ? [] : evenly(ids, settings.waySamples)
+      return {
+        points: pointsOf(own, some).map(into),
+        shifts,
+        slack: settings.least,
+        behind: (seen: XYZ) => shell.some((face) => face(seen, spare)),
+        tints: some.map((i) => [...own.cloud.colors.subarray(3 * i, 3 * i + 3)] as Colour),
+      }
+    })
+    const tallies = await probe(after, groups, settings.wayFrames)
+    const looks = tallies.map(looksIn)
+    stands[w] = shifts.map((_, n) =>
+      Uint8Array.from(looks, (all, k) => {
+        const { seen, kept, colour } = all[n]
+        const enough = seen > 0 && seen >= settings.reached * groups[k].points.length
+        return enough && kept >= settings.kept && colour >= settings.alike ? 1 : 0
+      }),
+    )
+  }
+  const count = (list: Uint8Array) => list.reduce((sum, n) => sum + n, 0)
+  const [here, ...rest] = stands.map((all) =>
+    all.reduce((best, one) => (count(one) > count(best) ? one : best)),
+  )
+  const only = (a: Uint8Array, b: Uint8Array) => a.filter((n, k) => n && !b[k]).length
+  return rest.every((there, w) => {
+    const [fits, fitsTurned] = [only(here, there), only(there, here)]
+    if (w >= 3) return fits > fitsTurned
+    return fits >= Math.max(settings.wayThings, count(here) / 2) && !fitsTurned
+  })
+}
+
+async function requireJoin(before: Side, after: Side, relation: Relation, how: Join['how']) {
+  const { toEarlier, within } = relation
   const [was, is] = [before.inventory, after.inventory]
   const alike = (a: Thing, b: Thing) =>
     alikeInSize(a, b) &&
@@ -1153,7 +1303,7 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
     const [p, q] = [centreOf(a.box), toEarlier(centreOf(found[0].box))]
     return [{ off: [q[0] - p[0], q[2] - p[2]], at: [q[0], q[2]] }]
   })
-  const flat = (at: Flat) => {
+  const flat = (at: Flat): Flat => {
     const p = toEarlier([at[0], after.inventory.plan.heights.floor ?? 0, at[1]])
     return [p[0], p[2]]
   }
@@ -1201,7 +1351,8 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
   const shifted = best && best.votes >= 4 && best.votes >= still + 2
   if (!shifted && Math.abs(turned) < settings.turned)
     return {
-      confirmed: still >= settings.confirming,
+      confirmed:
+        still >= settings.confirming && (how !== 'landmarks' || (await fitsOneWay(before, after, relation))),
       left: leftBetween(
         pairs.filter(({ off }) => Math.hypot(...off) < settings.leftover),
         walls.filter(({ off }) => Math.abs(off) < settings.leftover),
@@ -1220,13 +1371,16 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
   )
 }
 
+export const onlyOneSide =
+  'Walls alone cannot confirm landmarks, because a room can look the same turned round. Add landmarks beside something that is only on one side of the room and has not moved, or record more unchanged things.'
+
 const order: Status[] = ['moved', 'gone', 'new', 'unsure', 'not seen', 'same']
 
 export async function compare(before: Side, after: Side, join: Join) {
   if (before.opened.recordingId === after.opened.recordingId)
     throw new Refusal('invalid_argument', 'Give two different recordings to compare.', 'request')
   const relation = relationOf(before, after, join)
-  const { confirmed, left } = requireJoin(before, after, relation, join.how)
+  const { confirmed, left } = await requireJoin(before, after, relation, join.how)
   const { within, error } = relation
   relation.confirmed = confirmed
   relation.error = (p) => error(p) + left(relation.toEarlier(p))
@@ -1348,10 +1502,10 @@ export function tell(compared: Compared) {
     ...(relation.confirmed
       ? []
       : [
-          `Too little that both recordings saw agrees with how they were joined, so Kumo calls nothing gone, new or moved. ${join.how === 'landmarks' ? 'Check the landmarks, or give more of them.' : 'Give landmarks that both show, or record more of the same walls and things.'}`,
+          `Too little that both recordings saw agrees with how they were joined, so Kumo calls nothing gone, new or moved. ${join.how === 'landmarks' ? onlyOneSide : 'Give landmarks that both show, or record more of the same walls and things.'}`,
         ]),
     ...certain.map((t) => t.say),
-    ...(certain.length
+    ...(certain.length || !relation.confirmed
       ? []
       : [
           `No change was found among what both recordings saw${unsure.length ? ', apart from what is unsure' : ''}.`,
@@ -1370,7 +1524,7 @@ export function tell(compared: Compared) {
           `${capital(count(first.length, 'thing'))} of the later recording ${first.length === 1 ? 'stands' : 'stand'} where the earlier one did not look, so ${first.length === 1 ? 'it' : 'they'} may have been there already.`,
         ]
       : []),
-    `Seen in both and unchanged: ${count(same.length, 'thing')} and ${count(quietWalls.length, 'wall')}.`,
+    `${relation.confirmed ? 'Seen in both and unchanged' : 'At the same places if the join is right'}: ${count(same.length, 'thing')} and ${count(quietWalls.length, 'wall')}.`,
     `${join.say} ${doubt === null ? `The error of that join is unknown, so Kumo allowed ${small} cm.` : ''}${relation.left < 0.08 ? '' : ` Walls and things that did not change are still up to ${relation.left.toFixed(2)} m apart after it, so Kumo allowed for that too.`} A shift under ${Math.max(settings.movedAtLeast * 100, 2 * small)} cm, a turn on the spot and flat things such as papers and pictures may be missed.`.replace(
       /\s+/g,
       ' ',

@@ -24,7 +24,9 @@ The first lines say what was **not** looked at. Read them before the rest: nothi
 | `unsure` | What was seen does not settle it. The answer names every candidate and why, the likeliest change first |
 | `closed now`, `open now` | A door, a wall or an opening that differs |
 
-**Unsure is spelled out only where something may have changed.** Where the two scans told things apart differently, but the same surfaces and colours still stand, one sentence gives the number. In the JSON those places have `stillThere`.
+**Unsure is spelled out only where something may have changed.** Where the two scans told things apart differently, but the same surfaces and colours still stand, one sentence gives the number. In the JSON those places have `stillThere`. The wall, the floor and the thing it stood on do not count as such a surface.
+
+**A flat thing may be gone.** When a thing stands out from the wall or from what it stands on by less than the join and the depth can settle, about 5 to 9 cm, Kumo cannot tell it from what is behind it. It says that the thing may be gone, and every plan on it is `check again`. Compare the photographs.
 
 **Gone needs seen empty space.** Kumo takes points on the surface of the thing and asks whether the later depth readings passed through at least half of them and met almost none. It asks again with the place moved by as much as the join and the scans may be off, and every answer must agree. A thing that is only out of view, or behind something, is `not seen`.
 
@@ -64,6 +66,7 @@ IDs such as `table-1` belong to the recording they are listed under. The `table-
 - **A size is measured again** from the same places in the later recording, and the answer says the new number. It holds only when both ends were found and the size changed by less than its own error, 2 to 5 cm. The answer says how small a shift would not show. A size whose ends cannot be found again is `check again`, and so is one on a thing that moved.
 - **A planned move is done** when the thing stands within 3 cm of the plan, plus the error of the join. Otherwise it moved part of the way, and the answer gives both distances.
 - **A rough join confirms nothing.** Where the join may be off by more than 15 cm, a plan is at best `check again`.
+- **A marked point, the end of a cable and the end of a size** need the surface they were on. When that was not seen again at the same place, or stands out from the wall too little to be listed, the verdict is `check again`.
 - **What was not checked is named.** `notChecked` lists plans on another copy or recording, hidden alternatives and damaged records, with what to do.
 
 Nothing saved is changed or deleted. An earlier proposal, route or home plan opens exactly as before. Only plans made on the earlier recording are checked. For the others, the answer names the recording to give as the earlier one. Kumo looks for changes along a route and does not work out its clearance again. Run `./kumo route` on a new scan for that. A plan drawn from the scan each time, such as [`plan`](plan.md), is not saved and is not listed.
@@ -84,7 +87,7 @@ A landmark is one fixed place that both recordings show, such as a corner of a d
 - Give 3 to 12. With four or more, Kumo can name a wrong one. Five on two walls are better.
 - Mark sharp corners just inside the edge, at least 0.8 m apart, some higher than others. Do not use furniture, because it may have moved.
 - Kumo reads each point from the depth and fits heading and position. It does not change the scale or the tilt. `join` gives how far each pair is off and the error that follows from it. A wider error leaves more `unsure`.
-- Walls and things that both saw still have to agree with the fit, as with any other join. Landmarks alone never make anything gone or new.
+- Walls alone never confirm landmarks, because a room can look the same turned half round. At least two things that did not move have to stand where the fit puts them, and they must not fit as well with the room turned or mirrored. Without them nothing is called gone, new or moved, no plan holds, and `--save` is refused. Then mark places beside something that is only on one side of the room.
 - The fit is used for this answer only. In a place, `--save` keeps it as a `stated` [mapping](places.md) with the pairs as its evidence, and `--save --dry-run` shows what would be saved. The earlier recording must already have its place there.
 
 An AI app does this by itself: it looks at both recordings, marks the places and asks again.
@@ -127,7 +130,7 @@ Each statement is a new version and keeps the earlier ones. For every reading an
 ## What it cannot tell
 
 - A thing shifted by less than about 12 cm counts as unchanged, and so does one turned on the spot. With a join worse than 6 cm the limit is twice its error.
-- Another thing of the same colour in the same place counts as unchanged when it is up to about a third bigger or smaller.
+- Another thing of the same colour in the same place counts as unchanged when it is up to about a third bigger or smaller. So can one of another shape with the same colour and size, such as a small table in place of a box.
 - Something new that Kumo did not list is noticed on a planned place only when it is about 10 cm or bigger there.
 - Depth does not settle flat things such as papers, rugs and pictures. Kumo notices when the colour at their place differs and says `unsure`.
 - Kumo lists things by shape. Things that touch may be listed as one, and very small ones not at all. See [the inventory](inventory.md).
@@ -167,7 +170,7 @@ About one thing in five was `unsure`. Of 120 pairs joined wrongly on purpose, by
 | `unknown_alignment` | Kumo cannot tell how the two fit. Give [landmarks](#landmarks) that both show. With `--save` it means that the earlier recording has no place yet |
 | `landmarks_disagree` | One pair does not show the same place. The message names it and says how far off it is. Look again and correct it |
 | `landmarks_too_close`, `landmarks_in_line`, `too_few_landmarks` | Add places further apart, off the line, or more of them |
-| `landmarks_not_confirmed` | Too few walls and things agree with the landmarks, so `--save` wrote nothing |
+| `landmarks_not_confirmed` | The room could be turned round, or too little agrees, so `--save` wrote nothing. Add landmarks beside something that is only on one side |
 | `join_in_doubt` | The join is off by the distance in the message. Correct it, or pick the landmarks again |
 | `stale_alignment` | The join rests on a mapping that was corrected. Align that recording again |
 | `outside_validity` | The mapping holds for only part of the recording. Map the rest, or map it again with `--whole` |
