@@ -662,8 +662,10 @@ function blockFaces(evidence: Evidence, thing: Solid & Pick<HomeThing, 'id' | 'k
         if (((j + 0.5) * face.high) / face.rows < face.high - settings.underTop)
           for (let i = 0; i < face.columns; i++) counts[face.cells[j * face.columns + i]]++
     const all = counts.reduce((x, y) => x + y, 0) || 1
+    const long = Math.max(...thing.corners.map((c, n) => gap(c, thing.corners[(n + 1) % 4])))
+    const deskLike = top - bottom > 0.6 && top - bottom < 0.85 && long > 0.8
     const [air, solid] = [counts[cellIs.air] / all, counts[cellIs.seen] / all]
-    openUnder = solid < settings.openUnder && (thing.kind === 'table' ? air > Math.min(settings.openUnder, solid) : air > 0.6)
+    openUnder = solid < settings.openUnder && (thing.kind === 'table' || deskLike ? air > Math.min(settings.openUnder, solid) : air > 0.6)
     if (openUnder) made = sides(Math.max(bottom, top - settings.slab))
   }
   const { from, u, v, wide, deep } = boxOf(thing)
@@ -796,6 +798,7 @@ export type Simple = {
   depth: Float32Array
   is: Uint8Array
   plain: Uint8Array
+  mixed: Uint8Array
 }
 
 const sun: XYZ = [0.35, 0.8, 0.49]
@@ -896,6 +899,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
     depth: new Float32Array(camera.width * camera.height).fill(Infinity),
     is: new Uint8Array(camera.width * camera.height),
     plain: new Uint8Array(3 * camera.width * camera.height),
+    mixed: new Uint8Array(camera.width * camera.height),
   }
   const solid = (is: number) => is !== cellIs.open && is !== cellIs.unseen && is !== cellIs.worked && is !== cellIs.back
   const creased = (a: number, b: number) => {
@@ -945,6 +949,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
           votes = own
         }
       }
+      out.mixed[to] = Number(four.every((at) => face[at] >= 0 && face[at] === face[four[0]]) && four.some((at) => solid(cell[at]) !== solid(cell[four[0]])))
       out.is[to] = most || cellIs.unseen
       out.rgba[4 * to] = Math.round(r / 4)
       out.rgba[4 * to + 1] = Math.round(g / 4)

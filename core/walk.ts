@@ -334,7 +334,7 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider }: Scene, d
 }
 
 function agreed(made: Simple, scan: Shown): Shown {
-  const { width, height, rgba, depth, is, plain } = made
+  const { width, height, rgba, depth, is, plain, mixed } = made
   const total = depth.length
   const reach = (share: number) => Math.max(1, Math.round(width / share))
   const seen = cleaned(
@@ -385,7 +385,7 @@ function agreed(made: Simple, scan: Shown): Shown {
       } else if (!seen[k] && scan.is[k] !== cellIs.seen) {
         is[k] = scan.is[k]
         paintAs(rgba, hatched(x, y, is[k], width, plain.subarray(3 * k, 3 * k + 3)))
-      }
+      } else if (mixed[k]) paintAs(rgba, plain.subarray(3 * k, 3 * k + 3))
     }
   return made
 }
