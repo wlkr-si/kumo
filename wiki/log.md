@@ -87,3 +87,6 @@
 - 2026-12-25 · Merged the joined home (#65) as #89 (wlkr-si/kumo@41f6477) and the two-router comparison (#66) as #91 (wlkr-si/kumo@ec9e42e). Closed #66 and milestone 08. See [milestone-08](milestone-08.md).
 - 2026-12-25 · The 598 blind pairs of #65 were repeated on main with the same result. Closed #65 and milestone 07. See [milestone-07](milestone-07.md). Milestone 10 is next.
 - 2026-12-25 · Merged the desk, shelf and lighting (#68) as #93 (wlkr-si/kumo@ae772e0). Closed it and milestone 10. See [milestone-10](milestone-10.md). Milestone 11 is next, and #70 is built beside it.
+- 2026-12-25 · Merged the walk through a home (#69) as #95 (wlkr-si/kumo@bd343da) and what changed since the last scan (#70) as #96 (wlkr-si/kumo@0b0d874). Closed both with milestones 11 and 12.
+- 2026-12-25 · Every active milestone from 05 to 12 is closed, and so is [#1](https://github.com/wlkr-si/kumo/issues/1). Shane chooses what comes next. Ten deferred issues stay open.
+- 2026-12-25 · Finding: across the whole run, two private phone scans caught faults that thousands of generated rooms did not, and a second kind of real evidence is still missing: two scans of one home made at different times.

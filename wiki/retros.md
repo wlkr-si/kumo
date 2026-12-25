@@ -157,3 +157,20 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Fix:** the check and the picture now answer different questions, and each says so.
 - **Wrong:** one camera in the reviewer's generator was faulty, so two findings of one round were false. The builder checked them before changing code.
 - **Keep:** run the reviewer's scripts on the merged code yourself, all of them, before merging.
+
+## #69 walk through a home (closed 2026-12-25, #95)
+
+- **Human step-in:** none.
+- **Faster:** it was built on the unmerged #68, and the review started on the first commit.
+- **Wrong:** the pictures held up against exact truth from the start. The words did not: captions, a saved walk that lost its warnings, and "in no picture" about a desk in plain view.
+- **Fix:** sentences are now made from what was drawn, for the state that is drawn.
+- **Keep:** read every sentence of a private run beside its picture.
+
+## #70 what changed (closed 2026-12-25, #96)
+
+- **Human step-in:** none.
+- **Slow:** four rounds. False "gone" was guarded from the first day, false "still holds" only after the review.
+- **Wrong:** the shorter list of unsure places, which I asked for, let a removed router read as still there.
+- **Fix:** name both worst mistakes, in either direction, before the first sweep, and count them side by side.
+- **Wrong:** sweeps ran on the Mac and helped push its load past 350.
+- **Keep:** paint a known change into real depth. It gives exact truth on real noise.
