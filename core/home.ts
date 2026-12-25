@@ -281,6 +281,7 @@ export async function joinRecordings(
     const order = [
       'ambiguous_alignment',
       'walls_disagree',
+      'heights_disagree',
       'contents_disagree',
       'weak_overlap',
       'no_overlap',
@@ -3794,6 +3795,16 @@ function lookInside(storey: Storey, n: number) {
 
 const endWords = { corner: 'corner', edge: 'end', open: 'scan stops', crossing: 'may go on' }
 
+function checkedSay({ residual: { heldOut }, walls }: Alignment) {
+  const { places, found, medianMetres, worstMetres } = heldOut
+  const checked =
+    medianMetres === null || worstMetres === null
+      ? 'No place could be kept out of the fit to check it.'
+      : `Checked at ${places} places kept out of the fit, of which ${found} fitted, ${Math.round(medianMetres * 1000)} mm off in the middle and ${Math.round(worstMetres * 1000)} mm at worst.`
+  const left = walls.notCompared
+  return left.length ? `${checked} The ${left.join(' and the ')} could not be compared.` : checked
+}
+
 export function describeHome(home: Home) {
   const { groups, joins } = home
   const views = betterViews(home)
@@ -3812,7 +3823,7 @@ export function describeHome(home: Home) {
           ? {
               heldOutResidual: found.residual.heldOut,
               walls: found.walls,
-              say: `Checked at ${found.residual.heldOut.places} places kept out of the fit, of which ${found.residual.heldOut.found} fitted, ${Math.round(found.residual.heldOut.medianMetres * 1000)} mm off in the middle and ${Math.round(found.residual.heldOut.worstMetres * 1000)} mm at worst. Good to about ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
+              say: `${checkedSay(found)} Good to about ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
             }
           : {}),
         ...(found && (found.disagreeing.length || found.moved.length) ? { contradictions: contradictionsOf(home, name, to, found) } : {}),

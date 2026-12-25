@@ -101,6 +101,7 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number): 
     ambiguous_alignment: 'fits more than one place',
     walls_disagree: 'a wall does not fit',
     contents_disagree: 'too much of it differs',
+    heights_disagree: 'the floor or ceiling is at another height',
     no_overlap: 'nothing shared was found',
     weak_overlap: 'too little is shared',
     conflicting_alignment: 'two joins disagree',
