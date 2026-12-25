@@ -1,6 +1,6 @@
 import type { Scan, XYZ } from './capture.ts'
-import { type ObjectSet, readObjects, type RoomObject } from './object.ts'
-import { type Flat, observePlan, type ObservedPlan } from './plan.ts'
+import { type ObjectSet, objectsOf, planOf, type RoomObject } from './object.ts'
+import type { Flat, ObservedPlan } from './plan.ts'
 import {
   complete,
   dimensionsFrom,
@@ -35,9 +35,21 @@ export const axesOf = (yaw: number): { right: Flat; front: Flat } => {
 const flatDot = (a: Flat, b: Flat) => a[0] * b[0] + a[1] * b[1]
 const step = (p: Flat, d: Flat, t: number): Flat => [p[0] + d[0] * t, p[1] + d[1] * t]
 
-export async function roomFor(opened: OpenedScan, scan: Scan): Promise<Room> {
-  const set = await readObjects(opened, scan)
-  const plan = await observePlan(opened, scan)
+const rooms = new WeakMap<Scan, Promise<Room>>()
+
+export function roomFor(opened: OpenedScan, scan: Scan) {
+  let room = rooms.get(scan)
+  if (!room) {
+    room = readRoom(opened, scan)
+    rooms.set(scan, room)
+    room.catch(() => rooms.delete(scan))
+  }
+  return room
+}
+
+async function readRoom(opened: OpenedScan, scan: Scan): Promise<Room> {
+  const set = await objectsOf(opened, scan)
+  const plan = await planOf(opened, scan)
   const levels = plan.floors.map((f) => f.height)
   const ground: XYZ[] = []
   const { corners: c } = set

@@ -167,8 +167,18 @@ function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY
   return { ...picture, rgba, depth }
 }
 
-function without(geometry: Geometry, { test, ids }: Taken): Geometry {
-  if (!ids.length) return geometry
+const emptied = new WeakMap<Taken, Map<Geometry, Geometry>>()
+
+function without(geometry: Geometry, taken: Taken) {
+  if (!taken.ids.length) return geometry
+  const known = emptied.get(taken) ?? new Map<Geometry, Geometry>()
+  emptied.set(taken, known)
+  const made = known.get(geometry) ?? cleared(geometry, taken)
+  known.set(geometry, made)
+  return made
+}
+
+function cleared(geometry: Geometry, { test }: Taken): Geometry {
   if (geometry.look === 'colour') {
     const { cloud } = geometry
     const keep: number[] = []
@@ -197,20 +207,24 @@ function without(geometry: Geometry, { test, ids }: Taken): Geometry {
   const { mesh, normals } = geometry
   const { positions: p, indices } = mesh
   const kept: number[] = []
+  const middle: XYZ = [0, 0, 0]
   for (let i = 0; i < indices.length; i += 3) {
-    const middle = [0, 1, 2].map(
-      (k) => (p[3 * indices[i] + k] + p[3 * indices[i + 1] + k] + p[3 * indices[i + 2] + k]) / 3,
-    ) as XYZ
+    const [a, b, c] = [3 * indices[i], 3 * indices[i + 1], 3 * indices[i + 2]]
+    for (let k = 0; k < 3; k++) middle[k] = (p[a + k] + p[b + k] + p[c + k]) / 3
     if (!test(middle)) kept.push(i)
+  }
+  const three = <T extends Uint32Array | Float32Array>(from: T, to: T) => {
+    for (const [n, i] of kept.entries()) for (let k = 0; k < 3; k++) to[3 * n + k] = from[i + k]
+    return to
   }
   return {
     ...geometry,
     mesh: {
       ...mesh,
-      indices: Uint32Array.from(kept.flatMap((i) => [indices[i], indices[i + 1], indices[i + 2]])),
+      indices: three(indices, new Uint32Array(3 * kept.length)),
       categories: Uint8Array.from(kept, (i) => mesh.categories[i / 3]),
     },
-    normals: Float32Array.from(kept.flatMap((i) => [normals[i], normals[i + 1], normals[i + 2]])),
+    normals: three(normals, new Float32Array(3 * kept.length)),
   }
 }
 
@@ -370,14 +384,13 @@ async function bestFrame({ scan }: Room, layouts: { shapes: Shape[]; taken: Take
   const { taken } = layouts[0]
   const none = layouts.every((layout) => !layout.taken.ids.length)
   try {
-    const { frame } = await chooseFrame(
+    return await chooseFrame(
       scan,
       layouts.flatMap(({ shapes }) => shapes.map(({ whole }) => whole)),
       solid && without(solid, taken),
       undefined,
       none,
     )
-    return frame
   } catch (e) {
     if (!(e instanceof Refusal)) throw e
     return null
@@ -429,12 +442,16 @@ export async function drawFit(
     name: layout.proposed.alternative.name,
   }))
   let reference: unknown = null
+  let best: Awaited<ReturnType<typeof bestFrame>> = null
   if (pictures.includes('before') || pictures.includes('after')) {
+    if (view === undefined && frame === undefined) best = await bestFrame(room, prepared)
     const { from, how } =
       view === undefined
-        ? await matched(room, layouts, frame ?? (await bestFrame(room, prepared)))
+        ? await matched(room, layouts, frame ?? best?.frame ?? null)
         : { from: view, how: 'You asked for this view.' }
-    const opening = await openView(opened, scan, { saved: from })
+    const { look } = from as { look?: Geometry['look'] }
+    const ready = look && (await geometryOfLook(scan, look))
+    const opening = await openView(opened, scan, { saved: from }, ready ?? undefined)
     const { camera: asked, cutY } = opening.view
     const camera = sizedTo(asked, asked.width >= asked.height ? sheet.width : sheet.tall)
     for (const { shapes } of prepared)
@@ -641,7 +658,10 @@ export async function drawFit(
         const solid = await geometryOfLook(scan, 'surface')
         const geometry = solid && without(solid, taken)
         const wholes = shapes.map(({ whole }) => whole)
-        const chosen = await chooseFrame(scan, wholes, geometry, frame, !taken.ids.length)
+        const chosen =
+          best && prepared.length === 1
+            ? best
+            : await chooseFrame(scan, wholes, geometry, frame, !taken.ids.length)
         const { camera: original, turn } = uprightCamera(scan, chosen.frame)
         const camera = sizedTo(original, original.width >= original.height ? sheet.width : sheet.tall)
         const layers = geometry ? [{ geometry, map: depthMap(camera, geometry, null, true) }] : []

@@ -20,7 +20,7 @@ type Entry = {
 const kept = new Map<string, Entry>()
 let keeping: Keeping = { scans: 0, idleMs: 0, bytes: 0 }
 
-export function keepScans(wanted: Keeping = { scans: 3, idleMs: 600_000, bytes: 1_000_000_000 }) {
+export function keepScans(wanted: Keeping = { scans: 3, idleMs: 600_000, bytes: 2_000_000_000 }) {
   keeping = wanted
 }
 

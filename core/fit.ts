@@ -75,6 +75,7 @@ const settings = {
   most: 0.05,
   walkError: 0.07,
   mostTriangle: 12,
+  kept: 12,
 }
 const round = (v: number) => Math.round(v * 1000) / 1000 + 0
 const spot = (p: XYZ) => p.map(round) as XYZ
@@ -131,9 +132,28 @@ const errorOver = (span: number, moved: boolean) =>
 
 class Hash {
   private cells = new Map<number, number[]>()
+  private around: number[][] = []
+  private last = [Infinity, Infinity, Infinity]
   private cell: number
-  constructor(cell: number) {
+  private every: boolean
+  constructor(cell: number, every = false) {
     this.cell = cell
+    this.every = every
+  }
+  private near(p: ArrayLike<number>) {
+    const i = Math.floor(p[0] / this.cell),
+      j = Math.floor(p[1] / this.cell),
+      k = Math.floor(p[2] / this.cell)
+    if (this.last[0] === i && this.last[1] === j && this.last[2] === k) return this.around
+    this.last = [i, j, k]
+    this.around = []
+    for (let x = i - 1; x <= i + 1; x++)
+      for (let y = j - 1; y <= j + 1; y++)
+        for (let z = k - 1; z <= k + 1; z++) {
+          const list = this.cells.get(this.key(x, y, z))
+          if (list) this.around.push(list)
+        }
+    return this.around
   }
   private key(i: number, j: number, k: number) {
     return ((i + 32768) * 65536 + j + 32768) * 65536 + k + 32768
@@ -144,32 +164,37 @@ class Hash {
       Math.floor(p[1] / this.cell),
       Math.floor(p[2] / this.cell),
     )
-    const list = this.cells.get(key)
-    if (list) list.push(id)
-    else this.cells.set(key, [id])
+    this.last[0] = Infinity
+    let list = this.cells.get(key)
+    if (!list) {
+      list = []
+      this.cells.set(key, list)
+    }
+    if (!this.every)
+      for (let n = 0; n < list.length; n += 4)
+        if (list[n] === p[0] && list[n + 1] === p[1] && list[n + 2] === p[2]) return
+    list.push(p[0], p[1], p[2], id)
   }
   some(p: ArrayLike<number>, holds: (id: number) => boolean) {
-    const [i, j, k] = [0, 1, 2].map((n) => Math.floor(p[n] / this.cell))
-    for (let x = i - 1; x <= i + 1; x++)
-      for (let y = j - 1; y <= j + 1; y++)
-        for (let z = k - 1; z <= k + 1; z++) if (this.cells.get(this.key(x, y, z))?.some(holds)) return true
+    for (const list of this.near(p)) for (let n = 3; n < list.length; n += 4) if (holds(list[n])) return true
     return false
   }
-  nearest(p: ArrayLike<number>, at: (id: number) => XYZ) {
-    const [i, j, k] = [0, 1, 2].map((n) => Math.floor(p[n] / this.cell))
-    let best = this.cell,
+  nearest(p: ArrayLike<number>, among?: (id: number) => boolean) {
+    const [x, y, z] = [p[0], p[1], p[2]]
+    let best = this.cell * this.cell,
       found = -1
-    for (let x = i - 1; x <= i + 1; x++)
-      for (let y = j - 1; y <= j + 1; y++)
-        for (let z = k - 1; z <= k + 1; z++)
-          for (const id of this.cells.get(this.key(x, y, z)) ?? []) {
-            const q = at(id)
-            const gap = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2])
-            if (gap < best) {
-              best = gap
-              found = id
-            }
-          }
+    for (const list of this.near(p)) {
+      for (let n = 0; n < list.length; n += 4) {
+        const a = list[n] - x,
+          b = list[n + 1] - y,
+          c = list[n + 2] - z
+        const gap = a * a + b * b + c * c
+        if (gap < best && (!among || among(list[n + 3]))) {
+          best = gap
+          found = list[n + 3]
+        }
+      }
+    }
     return found
   }
 }
@@ -373,11 +398,23 @@ function bulkUnder(room: Room, out: RoomObject[]) {
   }
 }
 
-function goneFrom(room: Room, { ids }: Freed) {
+type Leaves = ReturnType<typeof leavesOf>
+const gone = new WeakMap<Room, Map<string, Leaves>>()
+
+function goneFrom(room: Room, freed: Freed) {
+  const known = gone.get(room) ?? new Map<string, Leaves>()
+  gone.set(room, known)
+  const key = [...freed.ids].sort().join()
+  const leaves = known.get(key) ?? leavesOf(room, freed)
+  known.set(key, leaves)
+  return leaves
+}
+
+function leavesOf(room: Room, { ids }: Freed) {
   const { set } = room
   const out = set.objects.filter((o) => ids.has(o.id))
   const own: { p: XYZ; normal: XYZ }[] = []
-  const hash = new Hash(settings.partReach)
+  const hash = new Hash(settings.partReach, true)
   for (const { bounds: b } of out)
     eachSample(room, { low: [b[0], b[1], b[2]], high: [b[3], b[4], b[5]] }, 0.04, (p, normal, t) => {
       if (set.owner[t] >= 0 && ids.has(set.objects[set.owner[t]].id)) hash.add(p, own.push({ p, normal }) - 1)
@@ -535,7 +572,7 @@ async function gather(
         mesh: true,
       })
   for (const cell of cells) {
-    const n = hash.nearest(cell.centre, (id) => at[id])
+    const n = hash.nearest(cell.centre)
     if (n >= 0 && gone[n]) continue
     const one: Near = {
       at: cell.centre,
@@ -553,23 +590,21 @@ async function gather(
   }
   const unknown = Uint8Array.from(probes, ({ p, under, solid }, i) => {
     if (under || spans[i].open[0]) return 0
-    if (goneHash.nearest(p, (id) => at[id]) >= 0) return 0
+    if (goneHash.nearest(p) >= 0) return 0
     if (seats.some((o) => insideBox(o.box, p, solid < 0 ? 0.1 : 0.03))) return 0
     return enclosed.inside(p) ? 0 : 1
   })
-  const lonely = new Hash(0.17)
+  const lonely = new Hash(0.17, true)
   for (const [i, { p }] of probes.entries()) if (unknown[i]) lonely.add(p, i)
   const alone: number[] = []
   for (const [i, { p, item, side }] of probes.entries()) {
     if (!unknown[i]) continue
-    const close = lonely.nearest(p, (id) =>
-      id !== i && probes[id].item === item && probes[id].side === side ? probes[id].p : [Infinity, 0, 0],
-    )
+    const close = lonely.nearest(p, (id) => id !== i && probes[id].item === item && probes[id].side === side)
     if (close < 0) alone.push(i)
   }
   for (const i of alone) unknown[i] = 0
   const hiddenBy = (p: XYZ) => {
-    const n = hash.nearest(p, (id) => at[id])
+    const n = hash.nearest(p)
     return n < 0 ? 'something' : who[n]
   }
   return { room, items, freed, probes, spans, unknown, near, doubtful, hiddenBy, stoodOn }
@@ -1238,18 +1273,26 @@ function walkTo(seen: Seen, goal: XYZ) {
     const [i, j] = [(k % columns) - left, Math.floor(k / columns) - before]
     return i < 0 || j < 0 || i >= grid.columns || j >= grid.rows ? 0 : grid.state[j * grid.columns + i]
   }
-  const walked = (p: XYZ) =>
-    track.some((a, i) => {
-      const b = track[i + 1] ?? a
-      const run: Flat = [b[0] - a[0], b[1] - a[1]]
-      const long = Math.hypot(...run)
-      if (long > 1) return Math.hypot(p[0] - a[0], p[2] - a[1]) < settings.body
-      const t = long
-        ? Math.min(1, Math.max(0, ((p[0] - a[0]) * run[0] + (p[2] - a[1]) * run[1]) / long ** 2))
-        : 0
-      return Math.hypot(p[0] - a[0] - run[0] * t, p[2] - a[1] - run[1] * t) < settings.body
-    })
   const total = columns * rows
+  const walked = new Uint8Array(total)
+  for (const [n, a] of track.entries()) {
+    const next = track[n + 1] ?? a
+    const b = Math.hypot(next[0] - a[0], next[1] - a[1]) > 1 ? a : next
+    const run: Flat = [b[0] - a[0], b[1] - a[1]]
+    const long = Math.hypot(...run)
+    const range = (k: 0 | 1, from: number, count: number) => [
+      Math.max(0, Math.floor((Math.min(a[k], b[k]) - settings.body - from) / cell)),
+      Math.min(count - 1, Math.ceil((Math.max(a[k], b[k]) + settings.body - from) / cell)),
+    ]
+    const [i0, i1] = range(0, x0, columns),
+      [j0, j1] = range(1, z0, rows)
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const [x, z] = [x0 + (i + 0.5) * cell - a[0], z0 + (j + 0.5) * cell - a[1]]
+        const t = long ? Math.min(1, Math.max(0, (x * run[0] + z * run[1]) / long ** 2)) : 0
+        if (Math.hypot(x - run[0] * t, z - run[1] * t) < settings.body) walked[j * columns + i] = 1
+      }
+  }
   const [solid, unsure] = [new Uint8Array(total), new Uint8Array(total)]
   const indexOf = (x: number, z: number) => {
     const [i, j] = [Math.floor((x - x0) / cell), Math.floor((z - z0) / cell)]
@@ -1260,7 +1303,7 @@ function walkTo(seen: Seen, goal: XYZ) {
     if (stateAt(k) === 1) continue
     const p: XYZ = [x0 + ((k % columns) + 0.5) * cell, 0, z0 + (Math.floor(k / columns) + 0.5) * cell]
     if (seats.some((o) => insideBox(o.box, [p[0], o.box.base[1] + 0.1, p[2]], 0.05))) continue
-    if (!walked(p)) unsure[k] = 1
+    if (!walked[k]) unsure[k] = 1
   }
   const floor = plan.heights.floor ?? goal[1]
   const everywhere: Bounds = { low: [-1e3, floor + 0.12, -1e3], high: [1e3, floor + 1.8, 1e3] }
@@ -1288,7 +1331,10 @@ function walkTo(seen: Seen, goal: XYZ) {
     const away = new Float32Array(total).fill(settings.widest)
     for (let k = 0; k < total; k++) {
       if (!blocked(k)) continue
+      away[k] = 0
       const [i, j] = [k % columns, Math.floor(k / columns)]
+      const inner = i > 0 && j > 0 && i < columns - 1 && j < rows - 1
+      if (inner && blocked(k - 1) && blocked(k + 1) && blocked(k - columns) && blocked(k + columns)) continue
       for (let b = Math.max(0, j - reach); b <= Math.min(rows - 1, j + reach); b++)
         for (let a = Math.max(0, i - reach); a <= Math.min(columns - 1, i + reach); a++) {
           const d = Math.hypot(a - i, b - j) * cell
@@ -1604,6 +1650,19 @@ export function rulesFrom(given: Record<string, unknown> = {}): Rules {
   return rules
 }
 
+const checked = new WeakMap<Room, Map<string, Promise<Fit>>>()
+const surfaces = new WeakMap<Scan, Promise<RouteGeometry>>()
+
+function geometryFor(scan: Scan) {
+  let geometry = surfaces.get(scan)
+  if (!geometry) {
+    geometry = routeGeometry(scan)
+    surfaces.set(scan, geometry)
+    geometry.catch(() => surfaces.delete(scan))
+  }
+  return geometry
+}
+
 export type Checker = { room: Room; geometry: RouteGeometry; rules: Rules; changed: string[] }
 
 export async function openChecker(
@@ -1613,7 +1672,7 @@ export async function openChecker(
 ): Promise<Checker> {
   const rules = rulesFrom(given)
   const room = await roomFor(opened, scan)
-  return { room, geometry: await routeGeometry(scan), rules, changed: Object.keys(given) }
+  return { room, geometry: await geometryFor(scan), rules, changed: Object.keys(given) }
 }
 
 const limitsOf = (front: number) => [
@@ -1656,7 +1715,32 @@ function resting(room: Room, document: Document): Document {
   }
 }
 
-export async function checkFit({ room, geometry, rules }: Checker, given: Document, deep = 0) {
+export function checkFit(checker: Checker, document: Document, deep = 0): Promise<Fit> {
+  const { room, rules } = checker
+  const known = checked.get(room) ?? new Map<string, Promise<Fit>>()
+  checked.set(room, known)
+  const { equipment, takeOut } = document
+  const key = JSON.stringify([equipment, takeOut?.map((t) => t.object) ?? [], rules, deep], (name, value) =>
+    name === 'checked'
+      ? undefined
+      : value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : value,
+  )
+  let fit = known.get(key)
+  if (!fit) {
+    fit = workOut(checker, document, deep)
+    known.set(key, fit)
+    fit.catch(() => known.delete(key))
+    for (const [oldest] of known) {
+      if (known.size <= settings.kept) break
+      known.delete(oldest)
+    }
+  }
+  return fit
+}
+
+async function workOut({ room, geometry, rules }: Checker, given: Document, deep: number) {
   const document = resting(room, given)
   const front = document.equipment.map(({ product }) =>
     product?.seated || product?.inUse
@@ -1711,7 +1795,7 @@ export async function checkFit({ room, geometry, rules }: Checker, given: Docume
   const past = sides.map((own) => own.map((side) => ('past' in side ? side.past : null)))
   return { answer, usable, items: all, checks, notes, withThem: freed.with, past }
 }
-export type Fit = Awaited<ReturnType<typeof checkFit>>
+export type Fit = Awaited<ReturnType<typeof workOut>>
 
 export const checkedAgainst =
   'Only what the scan holds was checked. Glass, shiny things and anything thinner than about 1 cm can be missing from it, and things that stand out less than 3 cm from the wall or floor something rests on are not counted.'
@@ -1876,8 +1960,7 @@ export function takenAway(room: Room, document: Document) {
   const freed = freedBy(room, document)
   const out = room.set.objects.filter((o) => freed.ids.has(o.id))
   const leaves = goneFrom(room, freed)
-  const at: XYZ[] = [],
-    gone: boolean[] = []
+  const gone: boolean[] = []
   const hash = new Hash(0.05)
   for (const { box, bounds } of out) {
     const top = box.base[1] + box.height
@@ -1886,18 +1969,20 @@ export function takenAway(room: Room, document: Document) {
       high: [bounds[3] + 0.1, top + settings.stoodOn + 0.05, bounds[5] + 0.1],
     }
     eachSample(room, region, 0.025, (p, normal, t) => {
-      hash.add(p, at.push(p) - 1)
       const left = leaves(t, p, normal)
-      gone.push(left === 'own' || left === 'on top')
+      hash.add(p, gone.push(left === 'own' || left === 'on top') - 1)
     })
   }
+  const taller = out.map((o) => ({ ...o.box, height: o.box.height + settings.stoodOn }))
+  const reach = Math.max(0, ...taller.map((box) => Math.hypot(box.width, box.depth) / 2 + 0.2))
   return {
     ids: [...freed.ids],
     boxes: out.map((o) => o.box),
     test(p: XYZ) {
-      if (!out.some((o) => insideBox({ ...o.box, height: o.box.height + settings.stoodOn }, p, 0.08)))
+      if (!taller.some((box) => Math.abs(p[0] - box.base[0]) < reach && Math.abs(p[2] - box.base[2]) < reach))
         return false
-      const n = hash.nearest(p, (id) => at[id])
+      if (!taller.some((box) => insideBox(box, p, 0.08))) return false
+      const n = hash.nearest(p)
       return n < 0 ? out.some((o) => insideBox(o.box, p, 0.02)) : gone[n]
     },
   }

@@ -1,7 +1,7 @@
 import { readSizeReference, requireRecording, type SizeReference } from './answer.ts'
 import { classes, type Scan, transform, type XYZ } from './capture.ts'
 import { damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
-import { nearestOnTriangle, readObjects } from './object.ts'
+import { nearestOnTriangle, objectsOf } from './object.ts'
 import { partsOf, type Product, readWhere, storedProduct, type Where } from './product.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { fold } from './rooms.ts'
@@ -477,7 +477,7 @@ async function checkMoves({ equipment, takeOut = [] }: Document, opened: OpenedS
     ...takeOut.map((moves) => ({ says: 'takeOut names', moves })),
   ]
   if (!claims.length) return
-  const { objects } = await readObjects(opened, scan)
+  const { objects } = await objectsOf(opened, scan)
   for (const { says, moves } of claims) {
     const found = objects.find((object) => object.id === moves.object)
     if (!found)
