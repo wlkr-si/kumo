@@ -354,7 +354,7 @@ export function drawNetworks(networks: Networks, title: string, noteOn: (cable: 
           const note = noteOn(drawn.layouts[row + i].cables[n])
           return `Cable ${c.from} to ${c.to}: ${c.metres.toFixed(1)} m${c.buyMetres ? `, buy ${c.buyMetres} m` : ''}${note ? `, ${note}` : ''}`
         }),
-        ...(own.atEntry ? [own.atEntry] : []),
+        ...(own.atEntry?.includes('short lead') ? [`Internet entry to ${own.routers[0].name}: a short lead`] : []),
         ...own.routers.flatMap((r) => ('link' in r && r.link ? [`Wireless link to ${r.name}: estimated ${r.link.dbm} dBm`] : [])),
       ]
       return parts.flatMap((p) => wrapped(p, page.text, wide))

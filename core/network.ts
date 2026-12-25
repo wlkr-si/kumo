@@ -1273,8 +1273,8 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
       ? {
           atEntry:
             gap(entry.at, routers[0].place.at) < 0.05
-              ? `${routers[0].name} stands where the internet comes in, so it needs no cable there.`
-              : `${routers[0].name} stands ${gap(entry.at, routers[0].place.at).toFixed(1)} m from where the internet comes in, so a short lead will do.`,
+              ? `The internet comes in at ${routers[0].name}, so it needs no cable there.`
+              : `The internet comes in ${gap(entry.at, routers[0].place.at).toFixed(1)} m from ${routers[0].name}, so a short lead will do.`,
         }
       : {}),
     cables: cables[l].map(({ line: _, storey: __, seenBy: ___, ...cable }) => cable),
@@ -1306,7 +1306,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
       : []),
     { code: 'inside_walls', message: 'Pipes, wires and metal inside walls are not known.' },
     ...(cables.flat().some((c) => 'drilled' in c) ? [{ code: 'permission', message: 'Whether you may drill is not known.' }] : []),
-    ...targets.filter((t) => t.unseen >= (t.reach === null ? 0.5 : settings.leastUnseen)).map((t) => ({ code: 'floor_not_seen', message: `About ${t.unseen.toFixed(1)} m² of floor in ${t.name} was never seen and is not in the estimate.` })),
+    ...targets.filter((t) => t.unseen >= (t.reach === null ? 0.5 : settings.leastUnseen)).map((t) => ({ code: 'floor_not_seen', message: `About ${t.unseen.toFixed(1)} m² of floor ${t.reach === null ? 'in' : 'of the target'} ${t.reach === null ? t.name : `"${t.name}"`} was never seen and is not in the estimate.` })),
     ...(met.some((f) => f.kind === 'unseen') ? [{ code: 'path_not_seen', message: 'Some of the signal would pass through space nobody recorded. A wall was tried there in half of the trials.' }] : []),
     ...(met.some((f) => f.kind === 'floor' && f.choices.length > 1) ? [{ code: 'floor_between', message: 'What the floor between storeys is made of is not known. It was tried as timber and as concrete.' }] : []),
   ]
@@ -1437,13 +1437,15 @@ type Judged = { point: Point; place: Place; sigma: number; least: number; most: 
 function judge(own: Judged[]) {
   const spots: Place[] = []
   for (const { place } of own) if (!spots.some((s) => s.storey === place.storey && gap(s.at, place.at) < settings.sameSpot)) spots.push(place)
-  const steady = own.length ? quantile(own.map((o) => o.point.residual), 0.5) : 0
+  const middle = (of: (j: Judged) => number) => (own.length ? quantile(own.map(of), 0.5) : 0)
+  const steady = middle((j) => j.point.residual)
+  const beyond = middle(({ point, least, most }) => point.given.dbm - Math.min(most, Math.max(least, point.given.dbm)))
   const reach = own.length > 20 ? 4 : own.length > 5 ? 3.5 : 3
   const far = (by: number) => own.filter(({ point, sigma, least, most }) => point.given.dbm - by < least - reach * sigma || point.given.dbm - by > most + reach * sigma).length
   const outside = (by: number) => own.filter(({ point: p }) => p.given.dbm - by < p.low || p.given.dbm - by > p.high).length
   const fails = (by: number) => far(by) > 0 || (outside(by) >= 2 && outside(by) > own.length / 4)
   const few = spots.length < 3
-  const verdict = few ? (far(0) ? 'contradicts' : 'too_few') : fails(steady) ? 'contradicts' : fails(0) || Math.abs(steady) >= settings.steady ? 'offset' : 'fits'
+  const verdict = few ? (far(0) ? 'contradicts' : 'too_few') : fails(steady) ? 'contradicts' : fails(0) || Math.abs(beyond) >= settings.steady ? 'offset' : 'fits'
   return { verdict: verdict as 'contradicts' | 'too_few' | 'offset' | 'fits', steady, places: spots.length, outside: outside(0), own }
 }
 
@@ -1678,6 +1680,14 @@ function rank({
     too_close: `The estimated difference between the best two, about ${Math.max(0, lead).toFixed(0)} dB, is too small for a method that is often 4 to 5 dB out. Treat them as equal in estimated coverage until someone has measured.`,
     not_often_enough: `${names[best]} is estimated about ${lead.toFixed(0)} dB better in the middle trial, but it is ahead too seldom to rely on. Kumo ranks from 90 of 100.`,
   }
+  if (blocked)
+    return {
+      result: 'cannot_rank' as const,
+      best: null,
+      reason: blocked,
+      settle: settle as { look: null; measureAt: null; say: string },
+      say: [why[blocked as keyof typeof why], ...(settle ? [settle.say] : [])],
+    }
   return {
     result: ranked ? ('ranked' as const) : ('cannot_rank' as const),
     best: ranked ? layouts[best].name : null,
@@ -1693,9 +1703,7 @@ function rank({
     ...(settle ? { settle } : {}),
     say: ranked
       ? [`${names[best]} has the better estimated coverage. It comes out ahead in ${hundred(wins[best])} ${varied}${stays}. Its weakest target is estimated about ${lead.toFixed(0)} dB better.`]
-      : blocked
-        ? [why[blocked as keyof typeof why], ...(settle ? [settle.say] : [])]
-        : [`Kumo cannot rank these layouts by estimated coverage. Ahead in ${varied}: ${list(percent)}.`, why[reason as keyof typeof why], ...(settle ? [settle.say] : [])],
+      : [`Kumo cannot rank these layouts by estimated coverage. Ahead in ${varied}: ${list(percent)}.`, why[reason as keyof typeof why], ...(settle ? [settle.say] : [])],
   }
 }
 
