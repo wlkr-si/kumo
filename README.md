@@ -20,6 +20,7 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 - **Try a product before you buy it.** `./kumo fit` takes a desk, shelf or light from its specification, [says whether it fits](docs/fit.md) and shows the room before and after.
 - **Walk through it before and after.** `./kumo walk` shows [every stop from one camera](docs/walk.md), drawn from the scan and simplified, as it is and with a proposed layout.
 - **See the change in place.** `./kumo overlay` marks one option on [the plan, a 3D view and an original photograph](docs/overlays.md), and shows which parts are behind something.
+- **See what changed.** Scan again later. `./kumo changes` says [what moved, what is gone and what nobody looked at again](docs/changes.md), and which saved plans still hold.
 
 Scans stay on your devices. Pictures leave only when you share them or connect an AI app, which receives the ones it asks for.
 

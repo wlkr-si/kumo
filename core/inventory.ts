@@ -1264,7 +1264,7 @@ function coloursOf(cloud: Cloud, ids: number[]) {
 
 export type Whose = (p: ArrayLike<number>) => number
 
-function labels({ positions, voxel }: Cloud, owned: Int32Array): Whose {
+export function labels({ positions, voxel }: Cloud, owned: Int32Array): Whose {
   const grid = new Near(1.5 * voxel)
   for (let i = 0; i < owned.length; i++) grid.add(positions.subarray(3 * i, 3 * i + 3), i)
   return (q) => {

@@ -239,6 +239,7 @@ function thinPixels(seen: Seen, like?: Colour) {
 const around = [-1, 0, 1]
   .flatMap((x) => [-1, 0, 1].flatMap((y) => [-1, 0, 1].map((z) => [x, y, z])))
   .sort((a, b) => Math.hypot(...a) - Math.hypot(...b))
+const steps = Int8Array.from(around.flat())
 
 export class Near {
   private size: number
@@ -309,17 +310,25 @@ export class Near {
   closest(p: ArrayLike<number>, positions: ArrayLike<number>, within: number) {
     const { size, heads, ids, next } = this
     const middle = this.cellOf(p)
-    const into = [0, 1, 2].map((k) => p[k] - size * Math.floor(p[k] / size))
+    const [px, py, pz] = [p[0], p[1], p[2]]
+    const u = px - size * Math.floor(px / size),
+      v = py - size * Math.floor(py / size),
+      w = pz - size * Math.floor(pz / size)
     let best = -1
     let least = within * within
-    for (const [dx, dy, dz] of around) {
-      const x = dx ? (dx < 0 ? into[0] : size - into[0]) : 0,
-        y = dy ? (dy < 0 ? into[1] : size - into[1]) : 0,
-        z = dz ? (dz < 0 ? into[2] : size - into[2]) : 0
+    for (let n = 0; n < steps.length; n += 3) {
+      const dx = steps[n],
+        dy = steps[n + 1],
+        dz = steps[n + 2]
+      const x = dx ? (dx < 0 ? u : size - u) : 0,
+        y = dy ? (dy < 0 ? v : size - v) : 0,
+        z = dz ? (dz < 0 ? w : size - w) : 0
       if (x * x + y * y + z * z >= least) continue
       for (let at = heads[this.slot(middle + (dx * 131072 + dy) * 131072 + dz)]; at >= 0; at = next[at]) {
         const i = ids[at]
-        const [a, b, c] = [positions[3 * i] - p[0], positions[3 * i + 1] - p[1], positions[3 * i + 2] - p[2]]
+        const a = positions[3 * i] - px,
+          b = positions[3 * i + 1] - py,
+          c = positions[3 * i + 2] - pz
         const away = a * a + b * b + c * c
         if (away >= least) continue
         least = away

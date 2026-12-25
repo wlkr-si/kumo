@@ -1,6 +1,6 @@
 # Generated scenes
 
-`npm run build` writes six recordings with known answers into `dist/`, beside the generated office. They are public test input for work that needs more than one room, more than one object of a kind or more than one visit. Everything in them is drawn from boxes. No camera took any of it.
+`npm run build` writes seven recordings with known answers into `dist/`, beside the generated office. They are public test input for work that needs more than one room, more than one object of a kind or more than one visit. Everything in them is drawn from boxes. No camera took any of it.
 
 ## Testing an agent
 
@@ -16,6 +16,7 @@ The recordings hold no object names. Surfaces carry only the classes an iPhone g
 | `home-2` | 20 | A second capture from room A through the doorway into room B, with its own origin, height and heading. It shares eight distinct landmarks with `home-1`. |
 | `home-3` | 8 | A separate room that shares nothing with the others. |
 | `home-4` | 6 | A plain stretch of wall with a frame and a block that room A has twice. It fits either place equally well. |
+| `home-5` | 12 | Room A a week later, with its own origin. A table has moved, a block is gone, a crate is new and hides another block, and the door is shut, so room B is out of sight. |
 | `equipment-1` | 26 | Two similar tables, a computer and a similar box, a router, a cable plugged in at both ends and two cables that disappear behind a cabinet. |
 | `equipment-2` | 12 | The same room later and only partly, with its own origin. The box has moved, three things are hidden from every camera and a strip of the room was never looked at. |
 
@@ -47,7 +48,7 @@ The command prints that recording's part of the key on standard output, except f
 | `things[].views`, `viewSpreadDegrees` | Frames with at least six samples of it, and the widest angle between the directions they see it from. |
 | `cables[].ends` | Where each end is, what it is really connected to or `null` for a loose end, and whether this recording shows that end. An end is shown only when a depth sample lies within 10 mm of where the cable meets the thing or stops. |
 | `cables[].lengthMetres`, `unseenRuns` | The length along the cable and every stretch of 20 mm or more that no frame shows. |
-| `changesSince` | In `equipment-2`, what moved, what is hidden or outside the view and the box the camera never looked into. |
+| `changesSince` | In `equipment-2` and `home-5`, what moved, went or is new, what is hidden or outside the view and the box the camera never looked into. |
 | `indistinguishableAlternative` | In `home-4`, the second transform that explains the data as well as the first. |
 | `mesh` | Section count, objects split across sections and sections that hold more than one object. |
 
