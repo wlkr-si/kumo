@@ -658,6 +658,34 @@ async function look(
   })
 }
 
+export async function surroundings(
+  scan: Scan,
+  { ready, damaged }: RouteGeometry,
+  points: XYZ[],
+  reachMetres: number,
+  spent: Spent = { pairs: 0, readings: 0 },
+) {
+  const spans = points.map(
+    (point, a): Span => ({
+      a,
+      b: a + 1,
+      points: [point],
+      open: new Uint8Array(1),
+      passed: 0,
+      shown: false,
+      image: false,
+      depth: false,
+      skipped: false,
+      hidden: null,
+    }),
+  )
+  const viewing = viewsOf(scan, spans)
+  const read = await readingsNear(scan, points, reachMetres, 0.02, spent)
+  if (!ready && !read.usable) throw nothingScanned(damaged)
+  const cells = await look(scan, spans, read.cells, read.facing, viewing)
+  return { cells, spans }
+}
+
 function facesAt(node: XYZ, lists: (Element[] | undefined)[], range: number, sided: boolean) {
   const { surfaceMetres, readings, errorMetres } = routeLimits
   type Part = { e: Element; normal: XYZ }

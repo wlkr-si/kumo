@@ -66,7 +66,7 @@ export const proposedInk = {
   halo: '#ffffff',
   card: '#ffffff',
 }
-const sheet = { width: 1200, tall: 960, planTop: 108, planFoot: 92 }
+export const sheet = { width: 1200, tall: 960, planTop: 108, planFoot: 92 }
 const sun: XYZ = [0.35, 0.8, 0.49]
 
 function blend(from: string, to: string, t: number) {
@@ -122,7 +122,7 @@ function solid(item: Item, { faces, shares }: Trace, clearly: boolean) {
   return { quiet, loud }
 }
 
-function subject(camera: AnyCamera, drawn: Drawn[], s: number) {
+export function subject(camera: AnyCamera, drawn: Drawn[], s: number) {
   const eye = camera.kind === 'plan' ? null : camera.pose.slice(12, 15)
   const far = ({ item }: Drawn) => {
     const points = outlineOf(item)
@@ -168,7 +168,7 @@ function subject(camera: AnyCamera, drawn: Drawn[], s: number) {
   return [...under, ...boxes, ...over]
 }
 
-type Key = 'proposed' | 'hidden' | 'unknown' | 'unscanned' | 'leftOut'
+export type Key = 'proposed' | 'hidden' | 'unknown' | 'unscanned' | 'leftOut' | 'shape' | 'glow' | 'taken'
 
 function titled({ proposal, alternative, revision }: Proposed, most: number, size: number) {
   const end = `, revision ${revision}`
@@ -205,6 +205,9 @@ function strip(
   named: Named[],
   unnamed: number,
   s: number,
+  title?: string,
+  told: string[] = [],
+  glow = '#7a5cff',
 ) {
   const top = camera.height
   const left = 28 * s
@@ -217,7 +220,7 @@ function strip(
     return textWidth(text, more.size ?? small, more.bold)
   }
   const right = write(what, [width - left, row(0)], { anchor: 'end' })
-  write(titled(proposed, width - 3 * left - right, lettering.text * s), [left, row(0)], {
+  write(title ?? titled(proposed, width - 3 * left - right, lettering.text * s), [left, row(0)], {
     size: lettering.text * s,
     bold: true,
     color: ink.text,
@@ -230,6 +233,9 @@ function strip(
     unknown: 'Proposed, may be hidden',
     unscanned: 'Not scanned',
     leftOut: 'Seen from behind, left out',
+    shape: 'Simple shape, colour illustrative',
+    glow: 'Light illustrative, not its brightness',
+    taken: 'Taken out',
   }
   for (const key of keys) {
     const long = 34 * s
@@ -273,6 +279,15 @@ function strip(
           width: 1 * s,
         })
     }
+    if (key === 'shape') marks.push(box({ fill: '#c49a6c', stroke: proposedInk.base, width: 2.5 * s }))
+    if (key === 'glow')
+      for (const [radius, fill] of [
+        [9, blend(glow, '#ffffff', 0.75)],
+        [6, blend(glow, '#ffffff', 0.45)],
+        [3, glow],
+      ] as const)
+        marks.push({ kind: 'dot', at: [x + long / 2, y], radius: radius * s, fill })
+    if (key === 'taken') marks.push(box({ fill: ink.paper, stroke: ink.quiet, width: 1.5 * s }))
     if (key === 'leftOut') {
       marks.push(box({ fill: '#d6dcec' }))
       for (const d of [7, 17, 27])
@@ -285,6 +300,7 @@ function strip(
   const notes = [
     ...(gone.length ? [listed('Not in this picture', gone, width - 2 * left, small)] : []),
     ...(past.length ? [listed('Goes past the edge', past, width - 2 * left, small)] : []),
+    ...told.map((text) => shorten(text, width - 2 * left, small)),
     ...(unnamed ? [`${unnamed} more ${unnamed === 1 ? 'is' : 'are'} marked but not named here`] : []),
   ]
   for (const note of notes) write(note, [left, row(++n)])
@@ -349,7 +365,7 @@ function report(camera: AnyCamera, { item, trace, number }: Drawn, labels: Retur
   }
 }
 
-type Page = {
+export type Page = {
   kind: 'drawn' | 'rendered' | 'photograph'
   what: string
   items: Item[]
@@ -358,6 +374,12 @@ type Page = {
   area?: [number, number]
   keys?: Key[]
   background?: Mark[]
+  subject?: Mark[]
+  onlyVisible?: boolean
+  over?: (s: number) => Mark[]
+  title?: string
+  told?: string[]
+  glow?: string
   backdrop?: Omit<Backdrop, 'data'> & { data?: Uint8Array }
 }
 
@@ -376,10 +398,12 @@ const nowhere = {
   ],
 } as const
 
-function finish(camera: AnyCamera, proposed: Proposed, page: Page) {
-  const s = camera.width / sheet.width < 1 ? (camera.width / sheet.width + 1) / 2 : 1
+export const scaleOf = ({ width }: AnyCamera) => (width < sheet.width ? (width / sheet.width + 1) / 2 : 1)
+
+export function finish(camera: AnyCamera, proposed: Proposed, page: Page) {
+  const s = scaleOf(camera)
   const { taken = { words: [], sizes: [], walls: [] }, area = [12 * s, camera.height - 12 * s] } = page
-  if (showsNothing(page.traces))
+  if (page.traces.length && showsNothing(page.traces))
     throw new Refusal(nowhere[page.kind][0], nowhere[page.kind][1], 'unavailable')
   const drawn = page.traces.map((trace, i): Drawn => ({ item: page.items[i], trace, number: i + 1 }))
   const labels = label(camera, drawn, taken, area, s)
@@ -396,15 +420,30 @@ function finish(camera: AnyCamera, proposed: Proposed, page: Page) {
   )
   const items = drawn.map((one) => report(camera, one, labels))
   const some = (state: State) => drawn.some(({ trace }) => trace.shares[state] > 0)
-  const keys: Key[] = ['proposed']
-  if (camera.kind !== 'plan' && some('hidden')) keys.push('hidden')
-  if (camera.kind !== 'plan' && some('unknown')) keys.push('unknown')
+  const keys: Key[] = page.traces.length ? ['proposed'] : []
+  if (camera.kind !== 'plan' && !page.onlyVisible) {
+    if (some('hidden')) keys.push('hidden')
+    if (some('unknown')) keys.push('unknown')
+  }
   keys.push(...(page.keys ?? []))
   const names = (keep: (share: number) => boolean) =>
     drawn.filter(({ trace }) => keep(trace.shares.outside)).map(({ item }) => item.name)
   const gone = names((share) => share === 1),
     past = names((share) => share > 0 && share < 1)
-  const legend = strip(camera, proposed, page.what, keys, gone, past, labels.named, labels.unnamed, s)
+  const legend = strip(
+    camera,
+    proposed,
+    page.what,
+    keys,
+    gone,
+    past,
+    labels.named,
+    labels.unnamed,
+    s,
+    page.title,
+    page.told,
+    page.glow,
+  )
   const height = camera.height + legend.height
   const { data, ...behind } = page.backdrop ?? {}
   const drawing: Drawing = {
@@ -414,7 +453,13 @@ function finish(camera: AnyCamera, proposed: Proposed, page: Page) {
     ...(page.backdrop
       ? { backdrop: { ...behind, data: data ?? new Uint8Array(), height: camera.height } as Backdrop }
       : {}),
-    marks: [...background, ...subject(camera, drawn, s), ...labels.marks, ...legend.marks],
+    marks: [
+      ...background,
+      ...(page.subject ?? subject(camera, drawn, s)),
+      ...(page.over?.(s) ?? []),
+      ...labels.marks,
+      ...legend.marks,
+    ],
   }
   return {
     drawing,
@@ -465,7 +510,20 @@ function roomier(camera: PlanCamera, points: XYZ[]): PlanCamera | null {
 
 const mid = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
 
-async function onPlan(opened: OpenedScan, scan: Scan, proposed: Proposed, items: Item[]) {
+export type PlanTouch = {
+  background: (marks: Mark[], camera: PlanCamera) => Mark[]
+  over: (camera: PlanCamera, s: number) => Mark[]
+  keys: Key[]
+  told: string[]
+}
+
+export async function onPlan(
+  opened: OpenedScan,
+  scan: Scan,
+  proposed: Proposed,
+  items: Item[],
+  touch?: PlanTouch,
+) {
   let plan = await answerPlan(opened, scan)
   const points = items.flatMap(outlineOf)
   const wider = roomier(plan.result.camera, points)
@@ -475,8 +533,15 @@ async function onPlan(opened: OpenedScan, scan: Scan, proposed: Proposed, items:
   const camera = { ...own, low: Math.min(own.low, ...heights), high: Math.max(own.high, ...heights) }
   const area: [number, number] = [sheet.planTop, camera.height - sheet.planFoot]
   const traces = planTraces(camera, items, [-0.5, area[0], camera.width - 0.5, area[1]])
-  const { marks } = plan.drawing
-  const words = marks.flatMap((mark) => (mark.kind === 'text' ? [textSlab(mark, 2)] : []))
+  const marks = touch ? touch.background(plan.drawing.marks, camera) : plan.drawing.marks
+  const free = (touch?.over(camera, scaleOf(camera)) ?? []).flatMap((mark) =>
+    mark.kind === 'text'
+      ? [textSlab(mark, 4)]
+      : mark.kind === 'line'
+        ? mark.points.slice(1).map((p, i) => lineSlab([mark.points[i], p], 10))
+        : [],
+  )
+  const words = [...marks.flatMap((mark) => (mark.kind === 'text' ? [textSlab(mark, 2)] : [])), ...free]
   const sizes = marks.flatMap((mark) =>
     mark.kind === 'line' && mark.stroke === ink.measure
       ? mark.points.slice(1).map((p, i) => lineSlab([mark.points[i], p], 6))
@@ -495,6 +560,7 @@ async function onPlan(opened: OpenedScan, scan: Scan, proposed: Proposed, items:
     taken: { words, sizes, walls },
     area,
     background: marks,
+    ...(touch ? { over: (s: number) => touch.over(camera, s), keys: touch.keys, told: touch.told } : {}),
   })
   return {
     drawing,

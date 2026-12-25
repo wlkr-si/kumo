@@ -10,6 +10,7 @@ import { renderMoment } from '../cli/moment.ts'
 import { briefNetwork, renderNetwork } from '../cli/network.ts'
 import { correctThings, listThings, matchThings, showThings, thingAt, traceCable } from '../cli/inventory.ts'
 import { briefObjects } from '../cli/object.ts'
+import { checkLayouts, placeLayouts } from '../cli/fit.ts'
 import { renderOverlay } from '../cli/overlay.ts'
 import { renderPicture } from '../cli/picture.ts'
 import { renderBrief } from '../cli/plan.ts'
@@ -27,8 +28,10 @@ import { renderRoute } from '../cli/route.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
+import { fitPictures } from '../core/drawfit.ts'
 import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
+import { wordedDetail } from '../core/fit.ts'
 import { looks, presets } from '../core/render.ts'
 import { briefRoute } from '../core/route.ts'
 import { floorMaterials, wallMaterials } from '../core/network.ts'
@@ -50,6 +53,7 @@ const instructions = [
   '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage unless plan_network estimated it.',
   '- Where routers should go, or Wi-Fi coverage: draw_home for the rooms and IDs, then plan_network with at least two layouts and a proposal name, then show_proposal for the place of each router. Show the coverage picture. Say estimated in every sentence about coverage. "Cannot rank" is an answer: pass on what decides it and how to settle it, and never choose for coverage then. Give the cable lengths, what is missing, and ask where the internet comes in if nobody said.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
+  '- Will a product fit, or show me a desk, shelf or light there: read the link or document yourself, take wall and object IDs from draw_plan, then place_products with every number as printed, then show_layouts. Pass on the answer word for each layout exactly, fits, does not fit or cannot tell, and never turn cannot tell into yes or into probably. Say what would settle it. Ask only for what needs lists.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
   'The plan and the views share one set of coordinates. Choose one thing the person will recognise, pass its point from draw_plan in points to view_room, use views where it is visible, and tell them where to find it in every picture you show.',
   'Give sizes as say words them, with at least one range and the photographs (frames) it was read from. Say what was not seen: walls that may go on past where the scan stops, hatching, a missing ceiling, hidden sides. Unknown stays unknown. Never fill it in.',
@@ -75,6 +79,7 @@ const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the 
 const mostImageBytes = 650_000
 const mostSetBytes = 210_000
 const mostPairBytes = 400_000
+const mostFitBytes = 700_000
 const videos =
   'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
@@ -347,6 +352,97 @@ function overlayTool(server: McpServer) {
         const result = reply({
           ...answer,
           items,
+          pictures: shown.map(({ structuredContent }) => {
+            const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
+            return one
+          }),
+        })
+        result.content.push(...shown.flatMap(({ content }) => content.filter(({ type }) => type === 'image')))
+        return result
+      }),
+  )
+}
+
+function fitTools(server: McpServer) {
+  const rules = z
+    .record(z.string(), z.number())
+    .optional()
+    .describe(
+      'Change an assumption, in metres: chairMetres, walkMetres, kneeMetres, shelfMetres. The answer lists those it used.',
+    )
+  server.registerTool(
+    'place_products',
+    {
+      description:
+        'Put products in a room as named layouts, save them as a proposal and learn whether each fits. Kumo opens no links: read the page yourself and pass what it prints. products: {key: {name, kind, source: {url or title, read: date}, unit: mm|cm|m|in|ft, size: {width, depth, height}, clearUnder: {height}, inUse: {front}, seated: true if someone sits at it, parts: [{name, at: [right, up, front] from its left bottom back corner, size: [width, height, depth]}], colour: "#c49a6c", material, light: {colour}}}. Width is along the front. Each length is {value, words}: value as printed, such as 62½ in or 5\'2", and words copied exactly from the page, never tidied. When Kumo cannot read the words it says so in notes and takes the value as stated by you. Leave out what the source does not say and needs will tell you what to ask. Add assumed: true to a length only when the person agreed to assume it. layouts: {name, place: [{id, product: key, where}], takeOut: [object IDs]}, or {name, change: [{id, size, where, colour, light, remove}]} for a new revision of a saved one, or with from to change a copy. To move a thing already there, give object: its ID instead of product. where is one of {instead: object ID} (takes it out and uses its place), {wall: ID, near: [x, z]} (back against that wall), {above: id, gap}, {under: id}, {at: [x, z], yawDegrees}. Inside where you can add height above the floor for what hangs, gap from the wall, flush: left|right for a corner, and shift: {right, front, up}, all in metres. Only the replaced thing itself goes. What stands on it stays until its ID is in takeOut too, so ask the person. List what is stood on or hung under first. answer is fits, does not fit or cannot tell. usable covers the chair, the walk, knees, doors and windows. say is ready to pass on, verdict first. settle says what look or tape reading would decide it, most useful first. notes name what Kumo assumed. tryMoving is there only when Kumo checked the moved place: send it back as a change.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string().describe('Name for this question, such as new desk.'),
+        products: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+        layouts: z.array(z.record(z.string(), z.unknown())).min(1).max(4),
+        rules,
+        dryRun: z.boolean().optional(),
+      }),
+    },
+    ({ room, proposal, dryRun, ...ask }) =>
+      attempt(async () => {
+        const { layouts, ...answer } = await placeLayouts(
+          await scanOf(room),
+          proposal,
+          ask as unknown as Parameters<typeof placeLayouts>[2],
+          dryRun,
+        )
+        return reply({
+          ...answer,
+          layouts: layouts.map((layout) => ({ ...layout, detail: undefined })),
+        })
+      }),
+  )
+  server.registerTool(
+    'show_layouts',
+    {
+      description:
+        'Check one saved layout again, or two side by side, and show them: the room before, the same view after, a plan to scale and a marked photograph. Name a layout, or name@revision. Every after picture uses the camera of the before picture. Pass view back to keep that camera after a change. Pink outlines are proposed. Shapes are simple and colours and light are illustrative: say so, and never describe how bright a light is. Hatching was never scanned.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        proposal: z.string(),
+        layouts: z.array(z.string()).min(1).max(2),
+        pictures: z
+          .array(z.enum(fitPictures))
+          .min(1)
+          .optional()
+          .describe('All for one layout. Before, after and plan for two.'),
+        view: z.record(z.string(), z.unknown()).optional().describe('view from an earlier answer.'),
+        frame: z.int().optional().describe('Photograph to use, and to stand where it was taken.'),
+        rules,
+        detail: z
+          .boolean()
+          .optional()
+          .describe('true adds every side, hit, unseen place and check in words.'),
+      }),
+    },
+    ({ room, proposal, layouts, pictures, view, frame, rules, detail }) =>
+      attempt(async () => {
+        const wanted = pictures ?? (layouts.length > 1 ? (['before', 'after', 'plan'] as const) : fitPictures)
+        const found = await checkLayouts(await scanOf(room), proposal, layouts, rules, {
+          pictures: wanted,
+          view,
+          frame,
+          save: async (_, count) => ({ most: Math.min(mostImageBytes, Math.floor(mostFitBytes / count)) }),
+        })
+        const { pictures: drawn = [], layouts: fits, recordingId, ...answer } = found
+        const shown = await Promise.all(
+          drawn.map(({ jpeg, kind, width: _, ...one }) => show(`layout_${one.shows}`, kind, jpeg, { recordingId, ...one })),
+        )
+        const result = reply({
+          recordingId,
+          ...answer,
+          layouts: fits.map(({ detail: all, ...layout }) => ({
+            ...layout,
+            ...(detail ? { detail: wordedDetail(all) } : {}),
+          })),
           pictures: shown.map(({ structuredContent }) => {
             const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
             return one
@@ -825,7 +921,7 @@ function createServer() {
   )
   proposalTools(server)
   overlayTool(server)
-
+  fitTools(server)
   thingTools(server)
   return server
 }

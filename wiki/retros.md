@@ -148,3 +148,12 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** a round that looked better on generated rooms joined only 2 of 6 real pairs. The private run caught it before the review did.
 - **Fix:** the private pairs now run on every candidate, not only the last. The stop was agreed in advance: no false join of really different rooms, and look-alikes that differ in size are a stated limit.
 - **Keep:** split alignment and the plan between two builders with one shared file each way. The merge had one conflict.
+
+## #68 desk, shelf and lighting (closed 2026-12-25, #93)
+
+- **Human step-in:** none.
+- **Slow:** four review rounds. Each found another way for something seen to leave the check: a label, a join, a shelf just above, a radiator taken for a back panel.
+- **Wrong:** I asked for everything uncertain to stay visible, and the after picture then showed the old desk inside the new one.
+- **Fix:** the check and the picture now answer different questions, and each says so.
+- **Wrong:** one camera in the reviewer's generator was faulty, so two findings of one round were false. The builder checked them before changing code.
+- **Keep:** run the reviewer's scripts on the merged code yourself, all of them, before merging.
