@@ -1,0 +1,85 @@
+# Walk through a home
+
+Ask “Walk me through the home as it is and with the proposed changes.” Kumo joins the recordings, walks along floor a camera saw and draws every stop from one camera: from the scan and simplified, as it is and as proposed.
+
+```sh
+./kumo walk dist/home-1.kumo dist/home-2.kumo --from "Room 1" --to "Room 2" --pictures walk
+./kumo walk home-1 home-2 --proposed "changes/new desk" --open
+```
+
+Give a [place](places.md) or the rooms to join, as in [`home`](home.md). The recordings and proposals are only read.
+
+| Option | What it does |
+| --- | --- |
+| `--from SPOT --to SPOT` | The [route](home.md#route-and-distance) to walk. `--through SPOT`, repeated, gives several places in order. Without either, the walk visits every room it can reach and says which it could not |
+| `--proposed PROPOSAL/LAYOUT` | Adds the home with that [layout](fit.md) or [proposal](proposals.md) in it. `@2` picks a revision and `ROOM/` in front says whose proposal it is. Repeat it for up to four, drawn together |
+| `--cameras JSON_OR_FILE` | Your own cameras instead of a path: `[{"eye": [x, y, z], "target": [x, y, z], "fov": 62, "name": "From the sofa"}]`, in metres as in the home plan. With `"recording": "home-2"` they are in the coordinates of that recording |
+| `--pictures NEW_FOLDER` | `strip.png` with every stop, and each stop alone |
+| `--station N` | Only that stop, with `--look detailed`, `architectural` or `photograph` and `--state now` or `proposed` |
+| `--page NEW.html` | One offline page to step through. `--open` makes it and opens it |
+| `--ref JSON_OR_FILE` | Draws a saved walk again from its `reference` |
+
+## Stops
+
+There is one look around each room, one before and one in each doorway, and more along the way, 1.5 m above the floor and looking where one walks. When a proposed thing would show in none of them, a stop that looks at it is added.
+
+## The two looks
+
+| Look | What it is |
+| --- | --- |
+| `detailed` | The coloured depth points of all joined recordings. Where two recordings saw the same surface, the one that saw it more finely is drawn. They are never blended |
+| `architectural` | Flat walls, floor and ceiling from the home plan, with their openings, and a plain block for each thing. A table with air under it is a top on the legs that were seen |
+| `photograph` | The nearest original photograph, when one was taken within 1 m and 35 degrees. It is from another place, so it does not line up exactly |
+
+Both looks use one camera and one scale. Only the last is a photograph, and every picture says which it is.
+
+| Mark | Meaning |
+| --- | --- |
+| Grey hatching | No recording saw this, in both looks |
+| Blue with dots | Seen only from the other side, such as the back of a wall. What is behind it is not shown |
+| Orange line | Worked out: where the seen part of a wall or block ends though the thing may go on, or an opening nobody walked through, which may be glass |
+| Orange hatching | A wall Kumo worked out from what is beside it |
+| Orange wall | It may be an open door |
+| Violet | Something was seen here that the simple drawing leaves out |
+| Pink | Proposed, and not in the home. A thin pale outline is behind something |
+
+A block is a box round what was seen, so it also covers air, such as the space above a chair seat. A gap under about 10 cm in what was seen is not hatched. `simplified` lists the blocks and the small things left out.
+
+What a layout takes out or moves is cleared from every recording that saw it. What it hid is hatched, unless a camera saw it from elsewhere. The picture clears what stands on it too. [The fit check](fit.md#the-pictures) decides whether it can really go. A moved thing is drawn as a plain block at its new place.
+
+When a later recording saw that a thing was gone, it is left out and `say` names it. A door that one recording saw in a way another walked through is left out too, as on the home plan.
+
+## The answer
+
+`say` is ready to pass on. Each entry in `stations` has its camera, a sentence, the nearest photograph with its recording, frame and time, and:
+
+- `share`: for each state and look, the part of the picture that is `notSeen`, `otherSideOnly` or `leftOut`. `apart` is the part drawn in both looks whose distance differs by more than 10 cm and 3%.
+- `agreement`: door jambs, wall corners and table corners that show in the scan. Each is measured again from the depth points and compared with the simple model, in `pixels` of the 1200 × 900 picture and in `centimetres`. `agrees` is false when one is more than 5 cm off, and `say` names the stop. It is `null` when no landmark shows.
+
+`reference` holds the recordings, how they were joined, every camera and the revision of each layout. The same version of Kumo on the same Mac draws the same bytes from it.
+
+## The page
+
+It holds its pictures and needs no server. Step with the arrow keys, the slider or the dots on the path. Keys 1, 2 and 3 choose the look and P switches between as it is and proposed. It shows a real home, so treat a copy like the scans.
+
+Agents use `window.kumo`: `stations`, `current`, `await kumo.show({ station, look, state })`, `next()` and `previous()`. Calls never throw. A failure resolves to `{ "error": { "kind", "code", "message" } }`.
+
+## Refusals
+
+| Code | What to do |
+| --- | --- |
+| `rooms_not_joined` | Two stops, or a layout and the walk, are in recordings that could not be joined. `nextView` says what to film |
+| `no_route`, `door_in_the_way`, `no_floor_seen`, `join_in_doubt` | As for a [route](home.md#refusals) |
+| `wrong_recording` | The layout was made on a recording that is not in this walk |
+| `stale_join` | A saved walk rests on a join that has changed since. Ask for a new walk |
+| `changed_recording` | The file is another copy of the recording than the one the walk was drawn from |
+| `camera_inside` | A camera you gave stands in something that was scanned |
+| `station_out_of_range` | Use a stop from the answer |
+
+## From an AI app
+
+[Connected apps](connect.md) get `walk_home`. It returns the strip, or one stop with `station`, and with `page` the file of the offline page. Pictures together stay under 1 MB.
+
+## For code
+
+`core/massing.ts` makes the simple model and decides for every 5 cm of it whether a recording saw it, looked through it or never saw it. `core/walk.ts` joins the points, places the stops and compares the looks. `core/drawwalk.ts` draws the pages.

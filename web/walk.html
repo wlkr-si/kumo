@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#101211">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'"
+    >
+    <link rel="icon" href="MARK_DATA">
+    <title>kumo</title>
+    <style id="style"></style>
+  </head>
+  <body data-kind="walk" data-panel>
+    <header>
+      <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
+      <div class="divider"></div>
+      <h1 id="title">Walk</h1>
+    </header>
+    <main>
+      <section id="stage" aria-label="Walk">
+        <div class="tools">
+          <fieldset class="modes" id="looks" aria-label="Look">
+            <button type="button" data-look="detailed">Scan</button>
+            <button type="button" data-look="architectural">Simple</button>
+            <button type="button" data-look="photograph">Photograph</button>
+          </fieldset>
+          <fieldset class="modes" id="states" aria-label="State">
+            <button type="button" data-state="now">As it is</button>
+            <button type="button" data-state="proposed">Proposed</button>
+          </fieldset>
+        </div>
+        <figure>
+          <img id="picture" alt="">
+          <figcaption id="kind"></figcaption>
+        </figure>
+        <div class="playback">
+          <button type="button" id="back" aria-label="Previous stop">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" /></svg>
+          </button>
+          <input id="scrub" type="range" min="1" value="1" step="1" aria-label="Stop">
+          <button type="button" id="next" aria-label="Next stop">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6" /></svg>
+          </button>
+          <output id="count" for="scrub"></output>
+        </div>
+      </section>
+      <aside aria-label="Stop">
+        <svg id="plan" aria-hidden="true"></svg>
+        <h2 id="stop">Stop</h2>
+        <p id="changes"></p>
+        <dl id="facts"></dl>
+        <ul id="keys"></ul>
+      </aside>
+    </main>
+    <!--WALK-->
+    <script id="application"></script>
+  </body>
+</html>

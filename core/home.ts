@@ -513,7 +513,7 @@ function without(spans: Span[], holes: Span[]) {
     .filter(({ from, to }) => to - from > 0.02)
 }
 
-const isOpen = ({ kind, walked, clear, closed }: HomeOpening) =>
+export const isOpen = ({ kind, walked, clear, closed }: HomeOpening) =>
   !closed && (kind === 'opening' || (kind === 'door' && walked.length + clear.length > 0))
 
 export function wallPieces({ low, high, seen, openings }: HomeWall) {

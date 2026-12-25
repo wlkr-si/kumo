@@ -41,6 +41,7 @@ import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
 import { home } from './home.ts'
+import { walk } from './walk.ts'
 import { network } from './network.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
@@ -92,6 +93,10 @@ const usage = [
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
   '  ./kumo network PLACE|ROOM... --file NETWORK.json [NEW.svg|NEW.png] [--proposal NAME] [--json]  Compare layouts of',
   '          routers by estimated coverage and cable, and say when they cannot be ranked. See docs/network.md.',
+  '  ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@N]]...',
+  '          [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER [--station N]] [--page NEW.html] [--open]  Walk through a',
+  '          home as it is and as proposed, drawn from the scan and simplified, from the same cameras.',
+  '          --ref JSON_OR_FILE draws a saved walk again. See docs/walk.md.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
@@ -823,6 +828,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   sheet,
   size,
   view,
+  walk,
   mcp,
 }
 async function start() {

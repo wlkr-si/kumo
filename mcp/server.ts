@@ -27,6 +27,8 @@ import { renderRoute } from '../cli/route.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
 import { renderView } from '../cli/view.ts'
+import { type GivenCamera, walkStates } from '../core/walk.ts'
+import { briefWalk, renderWalk, stationPictures } from '../cli/walk.ts'
 import { fitPictures } from '../core/drawfit.ts'
 import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
@@ -50,6 +52,7 @@ const instructions = [
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
   '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage unless plan_network estimated it.',
   '- Where routers should go, or Wi-Fi coverage: draw_home for the rooms and IDs, then plan_network with at least two layouts and a proposal name, then show_proposal for the place of each router. Show the coverage picture. Say estimated in every sentence about coverage. "Cannot rank" is an answer: pass on what decides it and how to settle it, and never choose for coverage then. Give the cable lengths, what is missing, and ask where the internet comes in if nobody said.',
+  '- Walk through the home, as it is or with proposed changes: draw_home for the rooms, read_proposals on each room for saved layouts, then walk_home with every room and the layouts. Show the strip, then the one or two stops that matter with station. Say what is hatched.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   '- Will a product fit, or show me a desk, shelf or light there: read the link or document yourself, take wall and object IDs from draw_plan, then place_products with every number as printed, then show_layouts. Pass on the answer word for each layout exactly, fits, does not fit or cannot tell, and never turn cannot tell into yes or into probably. Say what would settle it. Ask only for what needs lists.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
@@ -77,6 +80,7 @@ const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the 
 const mostImageBytes = 650_000
 const mostSetBytes = 210_000
 const mostFitBytes = 700_000
+const mostWalkBytes = 900_000
 const videos =
   'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
@@ -473,6 +477,68 @@ async function withPictures(recordingId: string, answer: Record<string, unknown>
   })
   result.content.push(...shown.flatMap(({ content }) => content.filter(({ type }) => type === 'image')))
   return result
+}
+
+function walkTool(server: McpServer) {
+  server.registerTool(
+    'walk_home',
+    {
+      description:
+        'Walk through joined rooms along floor a camera saw, as they are and with proposed layouts. Returns one strip of pictures: each stop drawn from the scan and as a simplified model with plain blocks, from the same camera, now and proposed. Give the rooms to join, or a place. Without from and to it visits every room it can reach. Room numbers are those of draw_home for the same rooms. proposed names saved layouts from place_products or create_proposal, up to one of each thing. To see stops larger, pass reference back with station, and looks or states to choose: photograph is the nearest original. page true also writes one offline page the person can step through: give them its file. Say its say lines. No picture here is a photograph unless its kind says so. Hatching was never recorded, so never describe what is there. Orange was worked out and not seen. Violet was seen but left out of the simple drawing. Pink is proposed and not in the home. If it refuses with still_comparing, call it again the same way.',
+      annotations,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        rooms: z.array(room).min(1).max(12).optional(),
+        from: z.string().optional().describe('A room such as "Room 1", a thing ID from draw_home, or "x,z".'),
+        to: z.string().optional(),
+        through: z.array(z.string()).min(2).max(12).optional().describe('Several places in order, instead of from and to.'),
+        cameras: z
+          .array(z.strictObject({ eye: spot, target: spot, fov: z.number().optional(), name: z.string().optional(), recording: z.string().optional() }))
+          .min(1)
+          .max(24)
+          .optional()
+          .describe('Your own cameras instead of a path, in the coordinates of draw_home, or of the recording named.'),
+        proposed: z
+          .array(z.strictObject({ room: room.optional(), proposal: z.string(), layout: z.string().describe('Layout or alternative name, or name@revision.') }))
+          .max(4)
+          .optional(),
+        reference: z.record(z.string(), z.unknown()).optional().describe('reference from an earlier walk, instead of a path, cameras and layouts.'),
+        station: z.int().optional().describe('One stop, larger, instead of the strip.'),
+        looks: z.array(z.enum(stationPictures)).min(1).optional(),
+        states: z.array(z.enum(walkStates)).min(1).optional(),
+        page: z.boolean().optional(),
+      }),
+    },
+    ({ station, looks, states, page, ...ask }) =>
+      attempt(async () => {
+        if ((looks || states) && station === undefined) throw new Refusal('invalid_argument', 'Give station with looks or states.', 'request')
+        const count = (looks?.length ?? 2) * (states?.length ?? 2)
+        const made = await renderWalk(
+          { ...ask, cameras: ask.cameras as GivenCamera[] | undefined },
+          station === undefined
+            ? { strip: { most: mostImageBytes }, page: page || undefined }
+            : { strip: false, page: page || undefined, stop: { station, looks, states, most: Math.min(mostImageBytes, Math.floor(mostWalkBytes / count)) } },
+          90,
+        )
+        const answer = briefWalk(made.told, station)
+        const { recordingId } = answer
+        const drawn = made.strip
+          ? [{ look: 'strip', kind: 'rendered' as const, say: 'Every stop, drawn from the scan and simplified. Not photographs.', jpeg: made.strip.jpeg }]
+          : made.pictures.map(({ path: _, width: _w, height: _h, ...one }) => one)
+        const shown = await Promise.all(drawn.map(({ jpeg, kind, ...one }) => show(`walk_${one.look}`, kind, jpeg, { recordingId, ...one })))
+        const result = reply({
+          ...answer,
+          ...(made.page ? { page: made.page } : {}),
+          ...(made.missing.length ? { missing: made.missing } : {}),
+          pictures: shown.map(({ structuredContent }) => {
+            const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
+            return one
+          }),
+        })
+        result.content.push(...shown.flatMap(({ content }) => content.filter(({ type }) => type === 'image')))
+        return result
+      }),
+  )
 }
 
 function thingTools(server: McpServer) {
@@ -885,6 +951,7 @@ function createServer() {
   proposalTools(server)
   overlayTool(server)
   fitTools(server)
+  walkTool(server)
   thingTools(server)
   return server
 }

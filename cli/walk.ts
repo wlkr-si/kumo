@@ -1,0 +1,581 @@
+import { createHash } from 'node:crypto'
+import { chmod, mkdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { extname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
+import { photo } from '../core/capture.ts'
+import { drawStation, drawStrip, type PathPlan, pathPlan, type Sheet, stateWords, type Told } from '../core/drawwalk.ts'
+import type { Home, Part, Storey } from '../core/home.ts'
+import { ink } from '../core/drawplan.ts'
+import { sizedTo, uprightCamera } from '../core/overlay.ts'
+import type { Document } from '../core/proposal.ts'
+import { sampleReference, Refusal } from '../core/recording.ts'
+import { roomCloud } from '../core/view.ts'
+import {
+  agreementAt,
+  buildScene,
+  cellSized,
+  findLandmarks,
+  findRoutes,
+  type GivenCamera,
+  type Layout,
+  listed,
+  look,
+  nearestPhotograph,
+  readWalkReference,
+  sameJoin,
+  type Scene,
+  shareApart,
+  sharesOf,
+  type Source,
+  type Station,
+  stationsAlong,
+  stationsGiven,
+  stationsWithProposed,
+  stationsOf,
+  type WalkLook,
+  walkLooks,
+  type WalkReference,
+  type WalkState,
+  walkStates,
+} from '../core/walk.ts'
+import { drawMarks } from './draw.ts'
+import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
+import { loadHome } from './home.ts'
+import { data, inert, place as placeFile, show } from './open.ts'
+import { listPlaces } from './places.ts'
+import { showProposal } from './proposal.ts'
+import { settingsFolder } from './rooms.ts'
+import { png } from './view.ts'
+
+const help =
+  'Use ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@REVISION]]... [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER] [--page NEW.html] [--open] [--station N] [--look LOOK] [--state STATE], or --ref JSON_OR_FILE in place of the route and cameras. See docs/walk.md.'
+const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
+export const stationPictures = [...walkLooks, 'photograph'] as const
+export type StationPicture = (typeof stationPictures)[number]
+export type ProposedAsk = { room?: string; proposal: string; layout: string }
+export type WalkAsk = {
+  place?: string
+  rooms?: string[]
+  from?: string
+  to?: string
+  through?: string[]
+  cameras?: GivenCamera[]
+  proposed?: ProposedAsk[]
+  reference?: unknown
+}
+type Member = Awaited<ReturnType<typeof loadHome>>['members'][number]
+const measured = 480
+
+async function withAll<T>(paths: string[], use: (files: ScanFile[]) => Promise<T>, files: ScanFile[] = []): Promise<T> {
+  const [next, ...rest] = paths
+  return next === undefined ? use(files) : withScan(next, (file) => withAll(rest, use, [...files, file]))
+}
+
+const split = (text: string) => {
+  const [, name, number] = /^(.*?)(?:@(\d+))?$/s.exec(text) as RegExpExecArray
+  return { alternative: name, revision: number === undefined ? undefined : Number(number) }
+}
+
+async function readLayout(members: Member[], { parts }: Storey, { room, proposal, layout }: ProposedAsk): Promise<Layout> {
+  const found = async ({ path, recordingId, name }: Member) => {
+    const { alternatives, proposal: known } = await showProposal(path, proposal, split(layout))
+    const [one] = alternatives
+    const part = parts.find((p) => p.recordingId === recordingId)
+    if (!part)
+      throw new Refusal('rooms_not_joined', `"${layout}" was made on ${name}, which is not joined to the rooms of this walk, so Kumo cannot tell where it goes.`, 'request')
+    const { equipment, points, paths, takeOut } = one
+    const document: Document = { equipment, points, paths, ...(takeOut ? { takeOut } : {}) }
+    return { part, document, proposal: known, alternative: { id: one.id, name: one.name }, revision: one.revision }
+  }
+  if (room !== undefined) {
+    const own = members.find((m) => m.name === room || m.recordingId === room || resolve(m.path) === resolve(room))
+    if (!own)
+      throw new Refusal('wrong_recording', `"${layout}" belongs to ${room}, which is not part of this walk. Use a layout made on ${listed(members.map((m) => m.name))}, or walk through the rooms it was made for.`, 'request')
+    return found(own)
+  }
+  let last: Refusal | null = null
+  for (const member of members)
+    try {
+      return await found(member)
+    } catch (e) {
+      if (!(e instanceof Refusal) || !['proposal_not_found', 'wrong_recording', 'recording_changed'].includes(e.issue.code)) throw e
+      if (last?.issue.code !== 'wrong_recording') last = e
+    }
+  if (last?.issue.code === 'wrong_recording')
+    throw new Refusal('wrong_recording', `"${proposal}" was made on another recording, which is not part of this walk. Use a layout made on ${listed(members.map((m) => m.name))}, or walk through the rooms it was made for.`, 'request')
+  throw last as Refusal
+}
+
+let kept: { key: string; scenes: Promise<Scene[]> } | null = null
+
+function scenesFor(key: string, storey: Storey, sources: Source[], layouts: Layout[]) {
+  if (kept?.key !== key) {
+    const scenes = (async () => {
+      const now = await buildScene(storey, sources, [])
+      return layouts.length ? [now, await buildScene(storey, sources, layouts)] : [now]
+    })()
+    kept = { key, scenes }
+    scenes.catch(() => {
+      if (kept?.key === key) kept = null
+    })
+  }
+  return kept.scenes
+}
+
+export type Walk = {
+  home: Home
+  storey: Storey
+  members: Member[]
+  sources: Source[]
+  scenes: Scene[]
+  layouts: Layout[]
+  stations: Station[]
+  reference: WalkReference
+  title: string
+  told: Told
+  skipped: string[]
+  notes: string[]
+  plan: PathPlan
+}
+
+async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk: Walk) => Promise<T>): Promise<T> {
+  const { place: query, rooms, from, to, through, cameras, proposed = [] } = ask
+  if ((from === undefined) !== (to === undefined)) throw invalid('Give both ends, from and to.')
+  if ([from !== undefined, through !== undefined, cameras !== undefined].filter(Boolean).length > 1) throw invalid('Give from and to, or through, or cameras.')
+  if (proposed.length > 4) throw invalid('Give at most 4 proposed layouts.')
+  const saved = ask.reference === undefined ? null : readWalkReference(ask.reference)
+  if (saved && (from !== undefined || through || cameras || proposed.length)) throw invalid('Give a saved walk without a route, cameras or layouts.')
+  const wanted = rooms ?? (query === undefined ? saved?.recordings.map((r) => r.recordingId) : undefined)
+  const { home, place, members } = await loadHome({ place: query, rooms: wanted }, seconds)
+  const stops = through ?? (from !== undefined && to !== undefined ? [from, to] : undefined)
+  const path = saved ? null : findRoutes(home, cameras ? undefined : stops)
+  const storey = saved
+    ? home.groups.flatMap((g) => g.storeys).find((s) => saved.recordings.every((r) => s.parts.some((p) => p.recordingId === r.recordingId)))
+    : path?.storey
+  if (!storey) throw new Refusal('rooms_not_joined', 'The recordings of this walk are not joined here, so it cannot be drawn again. Ask for a new walk.', 'request')
+  const marks = new Map(members.map((m) => [m.recordingId, m.mark ?? '']))
+  if (saved) sameJoin(saved, storey.parts, marks)
+  const asks: ProposedAsk[] = saved ? saved.proposed.map((p) => ({ room: p.recordingId, proposal: p.proposal, layout: `${p.alternative}@${p.revision}` })) : proposed
+  const layouts: Layout[] = []
+  for (const one of asks) layouts.push(await readLayout(members, storey, one))
+  const paths = storey.parts.map((part) => (members.find((m) => m.recordingId === part.recordingId) as Member).path)
+  return withAll(paths, async (files) => {
+    const sources: Source[] = []
+    for (const [n, { opened, scan }] of files.entries()) {
+      const part: Part = storey.parts[n]
+      if (opened.recordingId !== part.recordingId) throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+      sources.push({ part, opened, scan, cloud: await roomCloud(scan) })
+    }
+    const recordings = storey.parts.map((p) => ({ recordingId: p.recordingId, mark: marks.get(p.recordingId) ?? '', transform: p.placement.transform }))
+    const made = layouts.map((l) => ({ recordingId: l.part.recordingId, proposal: l.proposal.id, alternative: l.alternative.id, revision: l.revision }))
+    const key = createHash('sha256').update(JSON.stringify([recordings, made])).digest('hex')
+    const scenes = await scenesFor(key, storey, sources, layouts)
+    const along = () => {
+      const found = path as NonNullable<typeof path>
+      const plain = stationsAlong(storey, scenes[0], found)
+      return scenes[1] ? stationsWithProposed(storey, scenes[1], plain, found) : plain
+    }
+    const stations = saved ? stationsOf(saved) : cameras ? stationsGiven(storey, scenes[0], cameras) : along()
+    if (!stations.length) throw new Refusal('nothing_to_walk', 'There is no seen floor to walk on here. Record the rooms again with the floor in view.', 'unavailable')
+    const routes = path && !cameras ? path.routes : []
+    const metres = saved ? saved.metres : routes.length ? Number(routes.reduce((sum, { route }) => sum + route.metres, 0).toFixed(2)) : null
+    const names = [...new Set(stations.flatMap((s) => (s.room === null ? [] : [`Room ${s.room}`])))]
+    const titled = names.length > 1 ? `${names[0]} to ${names[names.length - 1]}` : (names[0] ?? 'Given cameras')
+    return use({
+      home,
+      storey,
+      members,
+      sources,
+      scenes,
+      layouts,
+      stations,
+      title: place ? `${place.name}, ${titled}` : titled,
+      told: {
+        recordings: storey.parts.map((p) => p.name),
+        layouts: layouts.map((l) => `${l.alternative.name} (revision ${l.revision})`),
+        taken: scenes[1]?.taken.map((t) => t.id) ?? [],
+      },
+      skipped: path && !cameras ? path.skipped : [],
+      notes: routes.flatMap(({ route }) => [
+        ...(route.narrowest ? [`The way is only about ${route.narrowest.metres.toFixed(2)} m wide near ${route.narrowest.at.join(', ')}.`] : []),
+        ...(route.unknown.length ? [`${route.unknown.reduce((sum, u) => sum + u.metres, 0).toFixed(2)} m of the way crosses floor nobody saw.`] : []),
+        ...route.through.flatMap(({ door }) => (door ? [door] : [])),
+      ]),
+      plan: pathPlan(storey, home, routes.map(({ route }) => route)),
+      reference: {
+        kind: 'walk',
+        version: 1,
+        recordings,
+        metres,
+        stations: stations.map(({ name, room, kind, shot }) => ({ name, room, kind, ...shot })),
+        proposed: made,
+      },
+    })
+  })
+}
+
+const percent = (share: number) => (share > 0 && share < 0.01 ? 'under 1%' : `${Math.round(share * 100)}%`)
+
+function describeStation({ sources, scenes, storey }: Walk, station: Station, n: number, landmarks: ReturnType<typeof findLandmarks>) {
+  const small = cellSized(station.camera, measured)
+  const states = scenes.map((scene) => ({ scene, shown: look(small, scene) }))
+  const shares = Object.fromEntries(
+    states.map(({ scene, shown }) => {
+      const [scan, drawn] = [sharesOf(shown.detailed), sharesOf(shown.architectural)]
+      return [scene.state, { detailed: { notSeen: scan.notSeen, otherSideOnly: scan.otherSideOnly }, architectural: drawn, ...shareApart(shown.detailed, shown.architectural) }]
+    }),
+  )
+  const agreement = agreementAt(station.camera, landmarks, states[0].shown.detailed)
+  const near = nearestPhotograph(sources, station.camera)
+  const photograph = near && {
+    recording: near.source.part.name,
+    frame: near.frame,
+    time: Number(near.time.toFixed(2)),
+    metresAway: near.metresAway,
+    degreesOff: near.degreesOff,
+    sampleId: sampleReference(near.source.opened, 'image', near.frame).sampleId,
+  }
+  const now = shares.now
+  const parts = [
+    `Stop ${n}, ${station.name[0].toLowerCase()}${station.name.slice(1)}.`,
+    now.detailed.notSeen + now.detailed.otherSideOnly > 0.005
+      ? `No recording saw ${percent(now.detailed.notSeen)} of this view${now.detailed.otherSideOnly > 0.005 ? `, and ${percent(now.detailed.otherSideOnly)} only from the other side` : ''}. That is hatched.`
+      : 'All of this view was seen.',
+    ...(shares.proposed && shares.proposed.detailed.notSeen > now.detailed.notSeen + 0.005 ? [`With the proposed changes it is ${percent(shares.proposed.detailed.notSeen)}, because what was taken out hid the rest.`] : []),
+    ...(now.architectural.leftOut > 0.01 ? [`The simple picture leaves out things that cover ${percent(now.architectural.leftOut)} of it, shaded violet.`] : []),
+    photograph
+      ? `The nearest photograph is frame ${photograph.frame} of ${photograph.recording} at ${photograph.time.toFixed(1)} s, ${photograph.metresAway.toFixed(2)} m away.`
+      : 'No photograph was taken near enough to this view.',
+    ...(agreement.agrees === false
+      ? [`The two looks disagree here by ${agreement.worstCentimetres?.toFixed(0)} cm at a landmark, more than the limit of ${agreement.limitCentimetres.toFixed(0)} cm.`]
+      : []),
+  ]
+  const { eye, target, fov } = station.shot
+  return {
+    station: n,
+    name: station.name,
+    room: storey.rooms.find((r) => r.number === station.room)?.id ?? null,
+    eye,
+    target,
+    fov,
+    share: shares,
+    photograph,
+    agreement,
+    say: parts.join(' '),
+  }
+}
+
+export function describeWalk(walk: Walk) {
+  const { stations, scenes, title, told, skipped, notes, reference, layouts } = walk
+  const [now, then] = scenes
+  const landmarks = findLandmarks(walk.storey, now)
+  const list = stations.map((station, n) => describeStation(walk, station, n + 1, landmarks))
+  const checked = list.flatMap((s) => s.agreement.landmarks)
+  const off = list.filter((s) => s.agreement.agrees === false).map((s) => s.station)
+  const worst = checked.length ? Math.max(...checked.map((c) => c.centimetres)) : null
+  const blocks = now.massing.blocks
+  const unsure = blocks.filter((b) => !b.heightSeen).map((b) => b.thing.id)
+  const say = [
+    `A walk with ${stations.length} stop${stations.length === 1 ? '' : 's'}, ${title}${reference.metres === null ? '' : `, ${reference.metres.toFixed(2)} m along floor a camera saw`}. Every stop has the same camera in every picture.`,
+    `"Drawn from the scan" is made from what the recordings saw. "Simplified" is flat walls and plain blocks made from the plan. Neither is a photograph.`,
+    ...(then
+      ? [
+          `Outlined in pink is proposed and not in the home: ${told.layouts.join('; ')}${then.shapes.some((s) => s.whole.name) ? `, with ${listed([...then.shapes.map((s) => s.whole.name), ...then.lines.map((l) => l.name)].slice(0, 6))}` : ''}.${told.taken.length ? ` Taken out of the picture: ${listed(told.taken)}. What they hid and no recording saw is hatched.` : ''}`,
+        ]
+      : []),
+    worst === null
+      ? 'No door jamb, wall corner or table corner could be compared between the two looks.'
+      : off.length
+        ? `At stop ${listed(off.map(String))} the two looks disagree by more than 5 cm at a door jamb, wall corner or table corner. The largest difference is ${worst.toFixed(1)} cm.`
+        : `Door jambs, wall corners and table corners land within ${worst.toFixed(1)} cm of each other in the two looks.`,
+    ...(now.massing.small.length || unsure.length
+      ? [
+          [
+            now.massing.small.length ? `The simple drawing leaves out ${now.massing.small.length} small thing${now.massing.small.length === 1 ? '' : 's'}.` : '',
+            unsure.length ? `Nobody saw the top of ${listed(unsure)}, so ${unsure.length === 1 ? 'its' : 'their'} height is only what was seen.` : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        ]
+      : []),
+    ...now.gone.map(({ thing, by }) => `${thing.id} is left out, because ${by.name}, the later recording, saw that it was gone.`),
+    ...notes,
+    ...skipped,
+  ]
+  return {
+    kind: 'walk' as const,
+    recordingId: `home-${createHash('sha256').update(reference.recordings.map((r) => r.recordingId).join(' ')).digest('hex').slice(0, 16)}`,
+    recordings: told.recordings,
+    title,
+    say,
+    ...(then ? { proposed: layouts.map((l) => ({ recording: l.part.name, proposal: l.proposal, layout: l.alternative.name, revision: l.revision })), takenOut: told.taken } : {}),
+    simplified: {
+      blocks: blocks.map(({ thing, openUnder, heightSeen }) => ({ id: thing.id, kind: thing.kind, ...(openUnder ? { drawn: 'top only, open below' } : {}), ...(heightSeen ? {} : { height: 'at least' }) })),
+      leftOut: now.massing.small.map((t) => t.id),
+      ceiling: now.massing.ceiling ? 'seen' : 'not seen',
+    },
+    stations: list,
+    reference,
+  }
+}
+
+export function briefWalk({ stations, simplified, ...told }: ReturnType<typeof describeWalk>, only?: number) {
+  const rounded = (share: number) => `${percent(share)}`
+  return {
+    ...told,
+    simplified: { leftOut: simplified.leftOut, ceiling: simplified.ceiling },
+    stations: stations
+      .filter(({ station }) => only === undefined || station === only)
+      .map(({ station, name, eye, target, share, photograph, agreement, say }) => ({
+        station,
+        name,
+        say,
+        ...(only === undefined
+          ? {}
+          : {
+              eye,
+              target,
+              notSeen: Object.fromEntries(Object.entries(share).map(([state, one]) => [state, { detailed: rounded(one.detailed.notSeen), simplified: rounded(one.architectural.notSeen) }])),
+              landmarks: agreement.landmarks.map(({ landmark, pixels, centimetres }) => ({ landmark, pixels, centimetres })),
+            }),
+        ...(photograph ? { photograph: { recording: photograph.recording, frame: photograph.frame, time: photograph.time, metresAway: photograph.metresAway } } : {}),
+      })),
+  }
+}
+
+async function encode({ drawing, raster }: Sheet, out?: string, most?: number) {
+  const { backdrop } = drawing
+  return drawMarks(backdrop ? { ...drawing, backdrop: { ...backdrop, data: png(raster) } } : drawing, out, most)
+}
+
+async function photograph(walk: Walk, station: Station, n: number, out?: string, most?: number, plain = false) {
+  const near = nearestPhotograph(walk.sources, station.camera)
+  if (!near) return null
+  const { scan } = near.source
+  const { camera, turn } = uprightCamera(scan, near.frame)
+  const { width, height } = sizedTo(camera, camera.width >= camera.height ? Math.min(1200, camera.width * 2) : Math.min(900, camera.width * 2))
+  const text = `Original photograph, frame ${near.frame} of ${near.source.part.name} at ${near.time.toFixed(1)} s, ${near.metresAway.toFixed(2)} m from stop ${n}`
+  const size = Math.min(18, (18 * width) / 760)
+  return drawMarks(
+    {
+      width,
+      height: plain ? height : height + 44,
+      background: ink.paper,
+      backdrop: { type: 'image/jpeg', turn, height, data: await photo(scan, scan.frames[near.frame]) },
+      marks: plain ? [] : [{ kind: 'text', at: [16, height + 22], text, size, color: ink.text }],
+    },
+    out,
+    most,
+  )
+}
+
+const pickState = (scenes: Scene[], state: WalkState) => scenes.find((s) => s.state === state)
+
+function requireStation({ stations }: Walk, n: number) {
+  const station = stations[n - 1]
+  if (!station) throw new Refusal('station_out_of_range', `There is no stop ${n}. This walk has stops 1 to ${stations.length}.`, 'request', { stations: stations.length })
+  return station
+}
+
+export type StationAsk = { station: number; looks?: readonly StationPicture[]; states?: readonly WalkState[] }
+
+async function drawStop(walk: Walk, { station: n, looks = walkLooks, states }: StationAsk, save: (name: string) => string | undefined, most?: number) {
+  const { scenes, stations, told } = walk
+  const station = requireStation(walk, n)
+  const wanted = states ?? scenes.map((s) => s.state)
+  const pictures: { look: StationPicture; state: WalkState | null; kind: 'rendered' | 'photograph'; say: string; path?: string; width: number; height: number; jpeg?: string }[] = []
+  const missing: { look: string; state: string | null; message: string }[] = []
+  for (const state of wanted) {
+    const scene = pickState(scenes, state)
+    if (!scene) {
+      missing.push({ look: 'all', state, message: 'Nothing was proposed for this walk. Give a layout.' })
+      continue
+    }
+    const drawn = walkLooks.filter((l) => looks.includes(l))
+    if (!drawn.length) continue
+    const both = look(station.camera, scene)
+    for (const which of drawn) {
+      const path = save(`${n}-${which}-${state}`)
+      const sheet = drawStation(station, [n, stations.length], both[which], scene, which, told)
+      const { width, height, jpeg } = await encode(sheet, path, most)
+      const how = which === 'detailed' ? 'Drawn from the scan, not a photograph' : 'Simplified from the scan, not a photograph'
+      pictures.push({ look: which, state, kind: 'rendered', say: `Stop ${n}, ${stateWords(state, told.layouts).toLowerCase()}. ${how}.`, ...(path ? { path } : {}), width, height, jpeg })
+    }
+  }
+  if (looks.includes('photograph')) {
+    const path = save(`${n}-photograph`)
+    const made = await photograph(walk, station, n, path, most)
+    if (made) pictures.push({ look: 'photograph', state: null, kind: 'photograph', say: `The nearest original photograph to stop ${n}. It was taken from another place, so it does not line up exactly.`, ...(path ? { path } : {}), width: made.width, height: made.height, jpeg: made.jpeg })
+    else missing.push({ look: 'photograph', state: null, message: 'No photograph was taken near enough to this view.' })
+  }
+  return { pictures, missing }
+}
+
+export type WalkPage = {
+  kind: 'kumo-walk'
+  version: 1
+  title: string
+  layouts: string[]
+  say: string[]
+  size: [number, number]
+  plan: PathPlan
+  stations: (Pick<ReturnType<typeof describeStation>, 'station' | 'name' | 'eye' | 'target' | 'photograph' | 'say' | 'share' | 'agreement'> & { pictures: string[] })[]
+  reference: WalkReference
+}
+
+async function buildPage(walk: Walk, told: ReturnType<typeof describeWalk>) {
+  const { scenes, stations } = walk
+  const parts: string[] = []
+  const page: WalkPage = { kind: 'kumo-walk', version: 1, title: told.title, layouts: walk.told.layouts, say: told.say, size: [stations[0].camera.width, stations[0].camera.height], plan: walk.plan, stations: [], reference: told.reference }
+  for (const [k, station] of stations.entries()) {
+    const n = k + 1
+    const own: string[] = []
+    const add = (name: string, jpeg?: string) => {
+      if (!jpeg) return
+      own.push(name)
+      parts.push(data(`stop-${n}-${name}`, Buffer.from(jpeg, 'base64')))
+    }
+    for (const scene of scenes) {
+      const both = look(station.camera, scene)
+      for (const which of walkLooks) add(`${which}-${scene.state}`, (await encode(drawStation(station, [n, stations.length], both[which], scene, which, walk.told, true), undefined, 260_000)).jpeg)
+    }
+    add('photograph', (await photograph(walk, station, n, undefined, 260_000, true))?.jpeg)
+    const { name, eye, target, photograph: near, say, share, agreement } = told.stations[k]
+    page.stations.push({ station: n, name, eye, target, photograph: near, say, share, agreement, pictures: own })
+  }
+  const template = await readFile(new URL('./walk.html', import.meta.url), 'utf8').catch(() => {
+    throw new Refusal('missing_viewer', 'The walk page is missing. Run npm run build.', 'missing')
+  })
+  return template.replace('<!--WALK-->', () => [`<script type="application/json" id="walk">${inert(page)}</script>`, ...parts].join('\n'))
+}
+
+async function pagePath(recordingId: string) {
+  const folder = process.env.KUMO_HOME ? join(settingsFolder(), 'pages') : join(homedir(), 'Library', 'Caches', 'Kumo')
+  try {
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    await chmod(folder, 0o700)
+  } catch (e) {
+    throw fileRefusal(e, 'output')
+  }
+  return join(folder, `walk-${recordingId.slice(-8)}.html`)
+}
+
+export type WalkOut = {
+  strip?: { out?: string; most?: number } | false
+  stop?: StationAsk & { most?: number }
+  folder?: string
+  page?: string | true
+}
+
+export async function renderWalk(ask: WalkAsk, out: WalkOut, seconds?: number) {
+  const started = performance.now()
+  return openWalk(ask, seconds, async (walk) => {
+    if (out.stop) requireStation(walk, out.stop.station)
+    const told = describeWalk(walk)
+    const { folder } = out
+    if (folder)
+      await mkdir(folder, { recursive: true, mode: 0o700 }).catch((e) => {
+        throw fileRefusal(e, 'output')
+      })
+    const into = (name: string) => (folder ? join(folder, `${name}.png`) : undefined)
+    const strip = out.strip === false ? null : await encode(drawStrip(walk.stations, walk.scenes, told.title, walk.told), out.strip?.out ?? into('strip'), out.strip?.most)
+    const stops: Awaited<ReturnType<typeof drawStop>>[] = []
+    if (out.stop) stops.push(await drawStop(walk, out.stop, into, out.stop.most))
+    else if (folder) for (const n of walk.stations.keys()) stops.push(await drawStop(walk, { station: n + 1, looks: stationPictures }, into))
+    let page: string | undefined
+    if (out.page) {
+      page = out.page === true ? await pagePath(told.recordingId) : out.page
+      await placeFile(await buildPage(walk, told), page, out.page === true)
+    }
+    return {
+      told,
+      strip,
+      pictures: stops.flatMap((s) => s.pictures),
+      missing: stops.flatMap((s) => s.missing),
+      page,
+      seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
+    }
+  })
+}
+
+function parse(argv: string[]) {
+  const joined: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const next = argv[i + 1]
+    if (/^--(from|to|through)$/.test(argv[i]) && next !== undefined && /^-[\d.]/.test(next)) {
+      joined.push(`${argv[i]}=${next}`)
+      i++
+    } else joined.push(argv[i])
+  }
+  const text = { type: 'string' } as const
+  const several = { type: 'string', multiple: true } as const
+  try {
+    return parseArgs({
+      args: joined,
+      allowPositionals: true,
+      options: { from: text, to: text, through: several, cameras: text, proposed: several, ref: text, pictures: text, page: text, open: { type: 'boolean' }, station: text, look: several, state: several },
+    })
+  } catch (e) {
+    throw invalid(
+      `${String((e as Error).message)
+        .split('\n')[0]
+        .replace(/\.?$/, '.')} ${help}`,
+    )
+  }
+}
+
+function readProposed(text: string): ProposedAsk {
+  const parts = text.split('/')
+  if (parts.length < 2) throw invalid('Give --proposed as PROPOSAL/LAYOUT or ROOM/PROPOSAL/LAYOUT, with @REVISION for an earlier one.')
+  const [layout, proposal] = [parts.pop() as string, parts.pop() as string]
+  return { proposal, layout, ...(parts.length ? { room: parts.join('/') } : {}) }
+}
+
+export async function walk(argv: string[]) {
+  const { values, positionals } = parse(argv)
+  const saved = values.ref === undefined ? undefined : await readReference(values.ref, 'a walk reference')
+  if (!positionals.length && saved === undefined) throw invalid(help)
+  const { places } = await listPlaces()
+  const [first] = positionals
+  const isPlace = positionals.length === 1 && places.some((p) => p.id === first || p.name.toLowerCase() === first.trim().toLowerCase())
+  const looks = values.look as StationPicture[] | undefined
+  if (looks?.some((l) => !stationPictures.includes(l))) throw invalid(`Choose --look ${stationPictures.join(', ')}.`)
+  const states = values.state as WalkState[] | undefined
+  if (states?.some((s) => !walkStates.includes(s))) throw invalid(`Choose --state ${walkStates.join(' or ')}.`)
+  if (values.station !== undefined && !/^[1-9]\d*$/.test(values.station)) throw invalid('Give --station as a whole number from 1.')
+  if ((looks || states) && values.station === undefined) throw invalid('Give --station N with --look or --state.')
+  if (values.station !== undefined && values.pictures === undefined) throw invalid('Give --pictures NEW_FOLDER with --station.')
+  const folder = values.pictures === undefined ? undefined : resolve(values.pictures)
+  const page = values.page === undefined ? undefined : resolve(values.page)
+  if (page && extname(page).toLowerCase() !== '.html') throw invalid('Choose a new .html path for --page.')
+  for (const out of [folder, page]) {
+    if (out === undefined) continue
+    if (await exists(out)) throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+    await requireOutputFolder(out)
+  }
+  const stop = values.station === undefined ? undefined : { station: Number(values.station), looks, states }
+  const made = await renderWalk(
+    {
+      ...(isPlace ? { place: first } : positionals.length ? { rooms: positionals } : {}),
+      from: values.from,
+      to: values.to,
+      through: values.through,
+      cameras: values.cameras === undefined ? undefined : ((await readReference(values.cameras, 'a list of cameras')) as GivenCamera[]),
+      proposed: values.proposed?.map(readProposed),
+      reference: saved,
+    },
+    { strip: folder && !stop ? {} : false, stop, folder, page: page ?? (values.open ? true : undefined) },
+  )
+  if (values.open && made.page) await show(made.page)
+  return {
+    ...(folder ? { path: folder } : {}),
+    ...(made.page ? { page: made.page, url: pathToFileURL(made.page).href } : {}),
+    ...made.told,
+    ...(folder ? { pictures: made.pictures.map(({ jpeg: _, ...picture }) => picture) } : {}),
+    ...(made.missing.length ? { missing: made.missing } : {}),
+    seconds: made.seconds,
+  }
+}
+export type { WalkLook }

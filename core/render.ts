@@ -318,7 +318,28 @@ function backdrop(x: number, y: number, leftOut: number): readonly number[] {
   return (x + y) % 12 < 1 ? [196, 196, 196] : [238, 238, 238]
 }
 
-export function render(camera: PerspectiveCamera, geometry: Geometry, cutY: number | null = null): Render {
+export type Gaps = { wider: RoomCloud; close: (seen: Uint8Array, width: number, height: number) => Uint8Array }
+
+function closeGaps(target: Target, { wider, close }: Gaps) {
+  const { camera, cut, source, depth, leftOut } = target
+  const under = targetFor(camera, cut)
+  drawCloud(under, wider, false)
+  const seen = Uint8Array.from(source, (from) => Number(from >= 0))
+  const near = close(seen, camera.width, camera.height)
+  for (let k = 0; k < source.length; k++) {
+    if (seen[k] || !near[k] || under.source[k] < 0) continue
+    source[k] = under.source[k]
+    depth[k] = under.depth[k]
+    leftOut[k] = 0
+  }
+}
+
+export function render(
+  camera: PerspectiveCamera,
+  geometry: Geometry,
+  cutY: number | null = null,
+  gaps?: Gaps,
+): Render {
   const { width, height } = camera
   const detail = settings.detail
   const wide = width * detail
@@ -333,6 +354,7 @@ export function render(camera: PerspectiveCamera, geometry: Geometry, cutY: numb
       drawMesh(target, mesh, normals, 'left out')
     } else {
       drawCloud(target, geometry.cloud, false)
+      if (gaps) closeGaps(target, gaps)
       drawCloud(target, geometry.cloud, true)
       const { colors } = geometry.cloud
       for (let i = 0; i < total; i++)

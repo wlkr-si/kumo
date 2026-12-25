@@ -41,8 +41,8 @@ function parse(argv: string[]) {
   }
 }
 
-const inert = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
-const data = (id: string, bytes: Uint8Array) =>
+export const inert = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
+export const data = (id: string, bytes: Uint8Array) =>
   `<script type="application/octet-stream" id="${id}">${Buffer.from(bytes).toString('base64')}</script>`
 
 async function roomName(opened: OpenedScan, path: string) {
@@ -116,7 +116,7 @@ async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
   return { page, places: holding.matched, placesError, html: template.replace(slot, () => parts.join('\n')) }
 }
 
-async function place(html: string, path: string, replace: boolean) {
+export async function place(html: string, path: string, replace: boolean) {
   const temporary = `${path}.${randomUUID()}.part`
   try {
     await writeFile(temporary, html, { flag: 'wx', mode: 0o600 })
@@ -136,7 +136,7 @@ async function browser() {
   return stdout.trim()
 }
 
-async function show(path: string) {
+export async function show(path: string) {
   const app = await browser()
   try {
     await run('open', app ? ['-a', app, path] : [path])
