@@ -350,18 +350,11 @@ function distinct(inputs: Input[]) {
   return full
 }
 
-export async function renderHome(
-  { place: query, rooms, from, to }: HomeRequest,
-  out?: string | false,
-  seconds?: number,
-) {
+export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place' | 'rooms'>, seconds?: number) {
   if ((query === undefined) === !rooms?.length)
     throw new Refusal('invalid_argument', 'Give a place, or the rooms to join, and not both.', 'request', {
       places: (await listPlaces()).places.map(({ id, name }) => ({ id, name })),
     })
-  if ((from === undefined) !== (to === undefined))
-    throw invalid('Give both ends, from and to, for a route or a distance.')
-  const started = performance.now()
   const { place, inputs, leftOut } =
     query === undefined ? await fromRooms(rooms as string[]) : await fromPlace(query)
   if (inputs.length > mostRecordings)
@@ -393,6 +386,18 @@ export async function renderHome(
   const { compare, fresh } = await compareAll(members, seconds)
   const { groups, joins } = await joinRecordings(members, compare)
   const home = await buildHome(groups, joins, read)
+  return { home, place, members, leftOut, full, fresh }
+}
+
+export async function renderHome(
+  { place: query, rooms, from, to }: HomeRequest,
+  out?: string | false,
+  seconds?: number,
+) {
+  if ((from === undefined) !== (to === undefined))
+    throw invalid('Give both ends, from and to, for a route or a distance.')
+  const started = performance.now()
+  const { home, place, members, leftOut, full, fresh } = await loadHome({ place: query, rooms }, seconds)
   const answer = describeHome(home)
   let distance: ReturnType<typeof distanceBetween> = null
   let route: { found: HomeRoute; storey: ReturnType<typeof findSpot>['storey'] } | null = null

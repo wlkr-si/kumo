@@ -41,6 +41,7 @@ import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
 import { home } from './home.ts'
+import { network } from './network.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
@@ -88,6 +89,8 @@ const usage = [
   '          plan with rooms, openings, gaps and a route along the floor. SPOT is a room, a thing ID or X,Z.',
   '          Exit 1 no_route or rooms_not_joined. See docs/home.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
+  '  ./kumo network PLACE|ROOM... --file NETWORK.json [NEW.svg|NEW.png] [--proposal NAME] [--json]  Compare layouts of',
+  '          routers by estimated coverage and cable, and say when they cannot be ranked. See docs/network.md.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',
@@ -802,6 +805,7 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   home,
+  network,
   overlay,
   picture,
   plan,
