@@ -21,8 +21,10 @@ The first lines say what was **not** looked at. Read them before the rest: nothi
 | `new` | The earlier recording looked straight through the place where it stands |
 | `same` | It stands where it stood, or the later recording saw the same shape and colour there |
 | `not seen` | One of the recordings did not look there, or something was in front. `hiddenBy` names what. The thing may still be there |
-| `unsure` | What was seen does not settle it. The answer names every candidate and why |
+| `unsure` | What was seen does not settle it. The answer names every candidate and why, the likeliest change first |
 | `closed now`, `open now` | A door, a wall or an opening that differs |
+
+**Unsure is spelled out only where something may have changed.** Where the two scans told things apart differently, but the same surfaces and colours still stand, one sentence gives the number. In the JSON those places have `stillThere`.
 
 **Gone needs seen empty space.** Kumo takes points on the surface of the thing and asks whether the later depth readings passed through at least half of them and met almost none. It asks again with the place moved by as much as the join and the scans may be off, and every answer must agree. A thing that is only out of view, or behind something, is `not seen`.
 
@@ -41,6 +43,7 @@ IDs such as `table-1` belong to the recording they are listed under. The `table-
 | Dashed box with a cross | Gone |
 | Thick box, black number | New, or moved to here |
 | Dotted box | Unsure |
+| Pale box without a number | Listed differently in the two scans, and the same surfaces still stand |
 | Thick double line in a wall | Closed now. A dashed line is open now |
 | Hatching, grey walls and thin boxes | Not looked at again |
 
@@ -53,10 +56,17 @@ IDs such as `table-1` belong to the recording they are listed under. The `table-
 | Verdict | Meaning |
 | --- | --- |
 | `still holds` | What it rests on was seen again and is unchanged, and its own place was seen again and is free |
-| `check again` | Nobody looked at it again, or only at part, so it is **neither confirmed nor broken** |
+| `check again` | Nobody looked at it again, or only at part, or something may touch it, so it is **neither confirmed nor broken** |
 | `no longer holds` | What it rests on moved or is gone, something stands in its place, or it runs through a door that is closed now |
 
-Nothing saved is changed or deleted. An earlier proposal, route or home plan opens exactly as before. Only plans made on the earlier recording are checked. The answer names plans made on other recordings of the place, and which recording to give as the earlier one. Kumo looks for changes along a route and does not work out its clearance again. Run `./kumo route` on a new scan for that. A plan drawn from the scan each time, such as [`plan`](plan.md), is not saved and is not listed.
+- **One unseen stretch is enough.** When 10 cm or more in a row was not looked at again, the verdict is `check again`, with the length of the stretch and where it is.
+- **Things beside it count.** A new, moved or unsure thing within 8 cm gives `check again`.
+- **A size is measured again** from the same places in the later recording, and the answer says the new number. It holds only when both ends were found and the size changed by less than its own error, 2 to 5 cm. The answer says how small a shift would not show. A size whose ends cannot be found again is `check again`, and so is one on a thing that moved.
+- **A planned move is done** when the thing stands within 3 cm of the plan, plus the error of the join. Otherwise it moved part of the way, and the answer gives both distances.
+- **A rough join confirms nothing.** Where the join may be off by more than 15 cm, a plan is at best `check again`.
+- **What was not checked is named.** `notChecked` lists plans on another copy or recording, hidden alternatives and damaged records, with what to do.
+
+Nothing saved is changed or deleted. An earlier proposal, route or home plan opens exactly as before. Only plans made on the earlier recording are checked. For the others, the answer names the recording to give as the earlier one. Kumo looks for changes along a route and does not work out its clearance again. Run `./kumo route` on a new scan for that. A plan drawn from the scan each time, such as [`plan`](plan.md), is not saved and is not listed.
 
 ## How the two are joined
 
@@ -82,6 +92,7 @@ An AI app does this by itself: it looks at both recordings, marks the places and
 ### When a join is wrong or old
 
 - **A wrong join is refused.** When walls and unchanged things all seem shifted or turned the same way, the join is off and not the things: `join_in_doubt`. When too little agrees with the join, Kumo calls nothing gone, new or moved.
+- **A join that is a little off** is believed only as far as unchanged walls and things agree with it. What is left over widens its error, and the answer says how much. A join turned by 2 or 3 degrees leaves more to check again and calls nothing moved.
 - **A corrected mapping** makes home plans, routes and distances across recordings that used the old one stale. They are listed with the version they used. A proposal stays right inside its own recording, and the answer says how far its place in the home moved. `./kumo places show PLACE RECORDING --time S --space VERSION` still reads the old one.
 - **A camera that moved** ends the validity of its mapping. A mapping used outside that time is refused with `outside_validity`.
 
@@ -116,9 +127,11 @@ Each statement is a new version and keeps the earlier ones. For every reading an
 ## What it cannot tell
 
 - A thing shifted by less than about 12 cm counts as unchanged, and so does one turned on the spot. With a join worse than 6 cm the limit is twice its error.
+- Another thing of the same colour in the same place counts as unchanged when it is up to about a third bigger or smaller.
+- Something new that Kumo did not list is noticed on a planned place only when it is about 10 cm or bigger there.
 - Depth does not settle flat things such as papers, rugs and pictures. Kumo notices when the colour at their place differs and says `unsure`.
 - Kumo lists things by shape. Things that touch may be listed as one, and very small ones not at all. See [the inventory](inventory.md).
-- Depth passes through glass, so a glass thing can look gone.
+- Depth passes through glass, so a glass thing can look gone. A mirror shows the room behind it, so a new one can look like an opening, and things in front of it can look gone.
 - An opened door is missed when the depth sensor reaches nothing behind it, such as a wall more than 5 m away.
 - Two scans are compared at a time. `notCompared` names the others in the place.
 

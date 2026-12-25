@@ -71,10 +71,15 @@ function cells(text: string) {
 
 const known = ['time', 'value', 'unit', 'thing', 'x', 'y', 'z', 'point', 'recording', 'second']
 
+const plain = (text: string) => text.replace(/[\s\p{C}]+/gu, ' ').trim()
+
 function records(text: string, format: 'csv' | 'json'): Record<string, unknown>[] {
   if (format === 'csv') {
     const [head, ...rows] = cells(text.replace(/^\uFEFF/, ''))
     const names = head?.map((name) => name.toLowerCase()) ?? []
+    const twice = names.find((name, i) => names.indexOf(name) !== i)
+    if (twice !== undefined)
+      throw invalid(`The first line names the column "${plain(twice)}" twice. Give each column its own name.`)
     if (!names.includes('time') || !names.includes('value'))
       throw invalid('The first line must name the columns, with at least time and value.')
     return rows.map((row, n) => {
@@ -142,7 +147,7 @@ export function parseReadings(text: string, format: 'csv' | 'json', unit: string
     const { value } = r
     const text = typeof value === 'boolean' ? String(value) : value
     if (
-      (typeof text !== 'string' || !text.trim() || text.length > readingLimits.words) &&
+      (typeof text !== 'string' || !plain(text) || text.length > readingLimits.words) &&
       !Number.isFinite(text)
     )
       throw invalid(`Reading ${row} has no value.`)
@@ -152,8 +157,8 @@ export function parseReadings(text: string, format: 'csv' | 'json', unit: string
     return {
       row,
       time: time.trim(),
-      value: Number.isFinite(measured) ? measured : (text as string).trim(),
-      unit: (r.unit as string | undefined)?.trim() || unit,
+      value: Number.isFinite(measured) ? measured : plain(text as string),
+      unit: plain((r.unit as string | undefined) ?? '') || unit,
       at: whereOf(r, row),
     }
   })

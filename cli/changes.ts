@@ -15,19 +15,8 @@ import { parseArgs } from 'node:util'
 import { alignRecordings, readForAlignment, requirePlaced, requireUncircular } from '../core/align.ts'
 import { answerSize, readSizeReference } from '../core/answer.ts'
 import type { XYZ } from '../core/capture.ts'
-import {
-  type Compared,
-  compare,
-  type Correction,
-  type Join,
-  type Measured,
-  type Planned,
-  shortened,
-  type Side,
-  standings,
-  type Taken,
-  tell,
-} from '../core/changes.ts'
+import { type Compared, compare, type Join, shortened, type Side, tell } from '../core/changes.ts'
+import { type Correction, type Measured, type Planned, standings, type Taken } from '../core/standing.ts'
 import { applied, type Notes, readNotes } from '../core/corrections.ts'
 import { drawChanges, pairSheet } from '../core/drawchanges.ts'
 import { svg } from '../core/drawing.ts'
@@ -94,6 +83,7 @@ async function namesOf() {
   return new Map(rooms.filter((r) => r.status !== 'missing').map((r) => [r.recordingId, r.name]))
 }
 
+const oneLine = (text: string) => text.replace(/[\s\p{C}]+/gu, ' ').trim()
 const bare = (path: string) => basename(path).replace(/\.[^.]+$/, '')
 const timeLike = (text: string) => /^\d{4}-\d{2}-\d{2}T/.test(text)
 
@@ -427,26 +417,41 @@ function withSide<T>({ path, name, recordingId }: Chosen, use: (side: Side, note
 }
 
 async function plansElsewhere(held: InPlace | null, besides: Chosen) {
-  if (!held) return []
-  const { proposals } = await listProposals()
-  return held.all.flatMap(({ recordingId, name }) => {
+  const { proposals, damaged = [] } = await listProposals()
+  const own = (held?.every ?? [besides]).map((r) => r.recordingId)
+  const lost = damaged
+    .filter((d) => !d.recordingId || own.includes(d.recordingId))
+    .map(
+      (d) =>
+        `Not checked: ${d.name ? `the proposal ${d.name}` : `a proposal, ${d.id}`}, because its record is damaged${d.recordingId ? '' : ' and may belong here'}. It was left alone. See ./kumo proposal list for the reason.`,
+    )
+  if (!held) return lost
+  const elsewhere = held.all.flatMap(({ recordingId, name }) => {
     const own = proposals.filter((p) => p.recording.recordingId === recordingId).map((p) => p.name)
     if (recordingId === besides.recordingId || !own.length) return []
     return [
       `Not checked: ${own.join(', ')}, made on ${name}. Name ${name} as the earlier recording to check ${own.length === 1 ? 'it' : 'them'}.`,
     ]
   })
+  return [...elsewhere, ...lost]
 }
 
-async function plansOn(path: string) {
+async function plansOn(path: string, name: string) {
   const { proposals } = await listProposals(path)
   const planned: Planned[] = []
-  let skipped = 0
+  const skipped: string[] = []
   for (const p of proposals) {
     if (p.copy !== 'same') {
-      skipped++
+      skipped.push(
+        `Not checked: ${p.name}, because it was made on another copy of ${name}, with other bytes. Compare with that copy, or make the proposal again on this one.`,
+      )
       continue
     }
+    const hidden = p.alternatives.filter((a) => a.hidden).map((a) => a.name)
+    if (hidden.length)
+      skipped.push(
+        `Not checked: ${hidden.join(', ')} in ${p.name}, because ${hidden.length === 1 ? 'it is' : 'they are'} hidden. Show ${hidden.length === 1 ? 'it' : 'them'} with ./kumo proposal unhide.`,
+      )
     for (const a of p.alternatives) {
       if (a.hidden) continue
       const { alternatives } = await showProposal(path, p.id, { alternative: a.id })
@@ -492,12 +497,16 @@ async function sizesOn({ opened, scan }: Side, wanted: unknown[]) {
         'A saved size belongs to another recording. Give sizes measured in the earlier one.',
         'request',
       )
-    const { metres } = await answerSize(opened, scan, reference)
-    const [a, b] = [await pickEnd(scan, reference.a[0], 'a'), await pickEnd(scan, reference.b[0], 'b')]
+    const { metres, range } = await answerSize(opened, scan, reference)
+    const pairs: Measured['pairs'] = []
+    for (const [i, pick] of reference.a.entries())
+      pairs.push([(await pickEnd(scan, pick, 'a')).world, (await pickEnd(scan, reference.b[i], 'b')).world])
     out.push({
       what: `The saved size of ${metres.toFixed(2)} m`,
-      a: a.world,
-      b: b.world,
+      metres,
+      plusMinus: Math.max(range.high - metres, metres - range.low),
+      along: reference.along,
+      pairs,
       reference: { ...reference },
     })
   }
@@ -569,12 +578,15 @@ function orderOf(before: Chosen, after: Chosen) {
   if (b.made.at < a.made.at)
     throw new Refusal(
       'wrong_order',
-      `By the dates in the files, ${after.name} was made before ${before.name}. Give them the other way round.`,
+      `By ${[a, b].some(({ made }) => made?.from === 'clock') ? 'the clock stated for a recording' : 'the dates in the files'}, ${after.name} was made before ${before.name}. Give them the other way round, or correct the clock with ./kumo places map-clock.`,
       'request',
     )
   return {
     decided: false,
-    say: 'The order comes from the dates written in the files, which nobody checked against a clock.',
+    say:
+      a.made.from === 'clock' && b.made.from === 'clock'
+        ? 'The order comes from clocks stated without an error, so it is not certain.'
+        : 'The order comes from the dates written in the files, which nobody checked against a clock.',
   }
 }
 
@@ -616,10 +628,14 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
           ? await saveMarked(place, second, target, landmarks, marked.fit, request.save === 'dry-run')
           : null
       const { list, say } = tell(compared)
-      const { planned, skipped } = await plansOn(first.path)
+      const { planned, skipped } = await plansOn(first.path, first.name)
       const elsewhere = await plansElsewhere(held, first)
-      const live = place ? (await loadSets()).sets.filter((s) => s.placeId === place.id && !s.removedAt) : []
-      const unread: string[] = []
+      const stored = place ? await loadSets() : { sets: [], damaged: [] }
+      const live = stored.sets.filter((s) => s.placeId === place?.id && !s.removedAt)
+      const unread = stored.damaged.map(
+        (id) =>
+          `Not checked: ${id}, a set of sensor readings that may belong here, because its record is damaged. It was left alone. Add its file again with ./kumo readings add.`,
+      )
       const sets = (
         await Promise.all(
           live.map(async (s) => {
@@ -627,7 +643,7 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
               return [{ ...s, rows: await rowsOf(s) }]
             } catch (e) {
               if (!(e instanceof Refusal)) throw e
-              unread.push(`${s.source}: ${e.issue.message}`)
+              unread.push(`Not checked: the readings of ${s.source}. ${e.issue.message}`)
               return []
             }
           }),
@@ -642,12 +658,13 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
                   ...(thing ? { thing } : {}),
                   ...(point ? { point } : {}),
                   mapping,
-                  reference: { readings: s.id },
+                  reference: { readings: s.id, source: s.source },
                 },
               ]
             : [],
         ),
       )
+      const notChecked = [...skipped, ...elsewhere, ...unread]
       const standing = await standings(compared, {
         planned,
         sizes: await sizesOn(before, request.sizes ?? []),
@@ -683,16 +700,14 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
         earlier: about(first, before),
         later: about(second, after),
         order,
-        say: [...say, ...elsewhere, ...(order.decided ? [] : [order.say]), ...notesA, ...notesB, ...unread],
+        say: [...say, ...notChecked, ...(order.decided ? [] : [order.say]), ...notesA, ...notesB].map(
+          oneLine,
+        ),
         changes: told.shown.map((t) => entry(compared, t)),
         ...(told.leftOut ? { changesLeftOut: told.leftOut } : {}),
         unchanged: unchangedIn(compared),
         standing,
-        ...(skipped
-          ? {
-              proposalsNotChecked: `${skipped} proposal${skipped === 1 ? ' was' : 's were'} made on another copy of ${first.name} and not checked.`,
-            }
-          : {}),
+        ...(notChecked.length ? { notChecked } : {}),
         ...(sets.length ? { readings: sets.map((s) => briefSet(s, [first, second], compared)) } : {}),
         ...(notCompared.length
           ? {
@@ -796,6 +811,7 @@ function entry(
     say,
     ...(c.earlier.length ? { earlier: c.earlier.map((k) => thing(before, k)) } : {}),
     ...(c.later.length ? { later: c.later.map((k) => thing(after, k)) } : {}),
+    ...(c.stillThere ? { stillThere: true } : {}),
     ...(c.oldPlace ? { oldPlace: c.oldPlace } : {}),
     ...(c.newPlace ? { newPlaceBefore: c.newPlace } : {}),
     ...(c.notSeenIn ? { notSeenIn: c.notSeenIn } : {}),
@@ -1092,6 +1108,7 @@ function briefSet({ rows, ...set }: ReadingSet & { rows: Row[] }, pair: Chosen[]
   const between = readings.filter(
     (r) => r.orders[0]?.possible.join() === 'after' && r.orders[1]?.possible.join() === 'before',
   )
+  const later = readings.filter((r) => r.orders[1]?.possible.join() === 'after')
   const word = (r: (typeof readings)[number]) => `${r.value}${r.unit ? ` ${r.unit}` : ''} at ${r.time}`
   const near = spots.map(
     (s) => s.thing ?? (s.point ? `${s.point.join(', ')} in ${s.recording}` : `somewhere in ${s.recording}`),
@@ -1118,7 +1135,12 @@ function briefSet({ rows, ...set }: ReadingSet & { rows: Row[] }, pair: Chosen[]
                   .map((o) => o.say)
                   .join(' ')}`,
             ),
-            ...(between.length + undecided.length
+            ...(later.length
+              ? [
+                  `${set.source}: ${later.length === 1 ? 'one reading came' : `${later.length} readings came`} after ${pair[1].name}, so what the scans show may be out of date. The last is ${word(later[later.length - 1])}.`,
+                ]
+              : []),
+            ...(between.length + undecided.length + later.length
               ? []
               : [`${set.source}: no reading falls between the two recordings.`]),
           ]),
@@ -1305,9 +1327,9 @@ function summary(result: Omit<Awaited<ReturnType<typeof renderChanges>>, 'jpeg' 
         ]
       : []),
     ...(standing.length ? ['', 'What still holds'] : []),
-    ...standing.map((s) => `  ${s.verdict.padEnd(15)}  ${s.what}. ${s.why.join(' ')}`),
+    ...standing.map((s) => `  ${s.verdict.padEnd(15)}  ${oneLine(`${s.what}. ${s.why.join(' ')}`)}`),
     ...(taken ? ['', 'Readings'] : []),
-    ...(taken ?? []).flatMap((s) => s.say.map((line) => `  ${line}`)),
+    ...(taken ?? []).flatMap((s) => s.say.map((line) => `  ${oneLine(line)}`)),
     ...(notCompared
       ? ['', `Not compared: ${notCompared.recordings.join(', ')}. ${notCompared.message}`]
       : []),

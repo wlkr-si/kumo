@@ -113,7 +113,8 @@ export function drawChanges(compared: Compared, list: Told[], title: string, sum
     [Infinity, -Infinity, Infinity, -Infinity],
   )
   const width = page.width - 2 * page.left - 40
-  const marked = list.filter((t) => t.status !== 'not seen')
+  const marked = list.filter((t) => t.status !== 'not seen' && !t.change?.stillThere)
+  const quiet = list.filter((t) => t.change?.stillThere).length
   const notes = marked.slice(0, page.notes).map((t) => ({ number: t.number, lines: wrapped(t.say, width) }))
   const lost = list.filter((t) => t.status === 'not seen')
   const more = [
@@ -123,6 +124,11 @@ export function drawChanges(compared: Compared, list: Told[], title: string, sum
     ...(lost.length
       ? [
           `${lost.length} ${lost.length === 1 ? 'thing was' : 'things were'} seen in only one of the two recordings. They are in thin grey, and nothing is known about whether they changed.`,
+        ]
+      : []),
+    ...(quiet
+      ? [
+          `${quiet} ${quiet === 1 ? 'thing was' : 'things were'} listed differently in the two scans, and the same surfaces still stand there. ${quiet === 1 ? 'It has' : 'They have'} a pale box without a number.`,
         ]
       : []),
     ...(marked.length
@@ -194,6 +200,7 @@ export function drawChanges(compared: Compared, list: Told[], title: string, sum
         (c) =>
           c.status !== 'same' &&
           c.status !== 'not seen' &&
+          !c.stillThere &&
           [...c.earlier.flatMap(earlierFoot), ...c.later.flatMap(laterFoot)].some((p) =>
             holds(thing.box, [p[0], thing.box.base[1], p[1]]),
           ),
@@ -280,6 +287,11 @@ export function drawChanges(compared: Compared, list: Told[], title: string, sum
       change.earlier.map((k) => earlierFoot(k).map(at)),
       change.later.map((k) => laterFoot(k).map(at)),
     ]
+    if (change.stillThere) {
+      for (const ring of [...was, ...is])
+        marks.push({ kind: 'area', rings: [ring], fill: ink.furniture, stroke: ink.item, width: 1.5 })
+      continue
+    }
     if (status === 'not seen') {
       for (const ring of [...was, ...is])
         marks.push({ kind: 'area', rings: [ring], stroke: ink.item, width: 1.5 })
@@ -397,7 +409,9 @@ function keyRow(y: number): Mark[] {
 export type Shown = { number: number; of: Pair['of']; earlier: number | null; later: number | null }
 
 export function pairSheet({ before, after }: Compared, list: Told[]) {
-  const wanted = list.flatMap((t) => (t.change?.photographs ?? []).map((pair) => ({ t, pair })))
+  const wanted = list.flatMap((t) =>
+    (t.change?.stillThere ? [] : (t.change?.photographs ?? [])).map((pair) => ({ t, pair })),
+  )
   const rows = wanted.filter(({ pair }) => pair.earlier && pair.later).slice(0, page.rows)
   const panel = (
     { scan }: Side,

@@ -4,7 +4,6 @@ import { cellState, centreOf as cellCentre, type Flat, type Grid } from './plan.
 import { invert, move } from './places.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
-import type { geometryOf } from './proposal.ts'
 import { centreOf, type Match, matched, type Named, sizesOf } from './things.ts'
 import { chromaGap, type Colour, depthPixel, evenly, lightRatio, seenIn } from './trace.ts'
 import { unproject } from './capture.ts'
@@ -42,6 +41,12 @@ const settings = {
   sameWall: 0.2,
   turned: 3,
   confirming: 3,
+  glimpsed: 0.2,
+  partKept: 0.6,
+  partAlike: 0.45,
+  leftover: 0.35,
+  lever: 1.5,
+  steady: 0.01,
   pair: 14,
 }
 
@@ -56,27 +61,27 @@ export type Join = {
 export type State = 'empty' | 'filled' | 'hidden' | 'unseen'
 export type Place = 'empty' | 'filled' | 'hidden' | 'outside' | 'unclear'
 type View = { frame: number; clear: number; surface: number; hidden: number }
-type Tally = {
+export type Tally = {
   points: XYZ[]
   shifts: number
   counts: Uint16Array
   views: View[]
   hits: Map<number, number>
-  alike: number
-  tinted: number
+  alike: Uint32Array
+  tinted: Uint32Array
 }
 type Group = { points: XYZ[]; shifts: XYZ[]; tints?: Colour[] }
 
 export async function probe({ scan, inventory }: Side, groups: Group[]): Promise<Tally[]> {
   const found = groups.map(
-    ({ points, shifts }): Tally => ({
+    ({ points, shifts, tints }): Tally => ({
       points,
       shifts: shifts.length,
       counts: new Uint16Array(3 * points.length * shifts.length),
       views: [],
       hits: new Map(),
-      alike: 0,
-      tinted: 0,
+      alike: new Uint32Array(tints ? shifts.length : 0),
+      tinted: new Uint32Array(tints ? shifts.length : 0),
     }),
   )
   const every = Math.max(1, Math.ceil(scan.frames.length / settings.frames))
@@ -100,14 +105,14 @@ export async function probe({ scan, inventory }: Side, groups: Group[]): Promise
           const margin = near + more * at.z
           const is = z > at.z + margin ? 0 : z < at.z - margin ? 2 : 1
           counts[3 * (k * shifts.length + s) + is]++
-          if (s) continue
-          view[(['clear', 'surface', 'hidden'] as const)[is]]++
           if (is === 1 && tints) {
             const own = seen.rgba.subarray(4 * i, 4 * i + 3)
-            found[g].tinted++
+            found[g].tinted[s]++
             if (chromaGap(own, tints[k]) < settings.colour && lightRatio(own, tints[k]) < settings.light)
-              found[g].alike++
+              found[g].alike[s]++
           }
+          if (s) continue
+          view[(['clear', 'surface', 'hidden'] as const)[is]]++
           if (is) {
             const owner = inventory.whose(unproject(f, x, y, z))
             hits.set(owner, (hits.get(owner) ?? 0) + 1)
@@ -119,7 +124,7 @@ export async function probe({ scan, inventory }: Side, groups: Group[]): Promise
   return found
 }
 
-function stateIn({ counts, shifts }: Tally, k: number, s: number): State {
+export function stateIn({ counts, shifts }: Tally, k: number, s: number): State {
   const at = 3 * (k * shifts + s)
   const [clear, surface, hidden] = [counts[at], counts[at + 1], counts[at + 2]]
   if (clear + surface === 0) return hidden ? 'hidden' : 'unseen'
@@ -199,6 +204,8 @@ export type Relation = {
   toEarlier: (p: XYZ) => XYZ
   toLater: (p: XYZ) => XYZ
   within: (later: XYZ) => number
+  error: (later: XYZ) => number
+  left: number
   known: boolean
   confirmed: boolean
   lift: number
@@ -225,6 +232,8 @@ function relationOf(before: Side, after: Side, join: Join): Relation {
       return [x, y + lift, z]
     },
     within: (p) => Math.max(settings.least, join.within(p) ?? settings.assumed),
+    error: (p) => join.within(p) ?? settings.assumed,
+    left: 0,
     known: doubt !== null,
     confirmed: false,
     lift,
@@ -244,6 +253,7 @@ export type Change = {
   metres?: number
   hiddenBy?: string
   maybe?: string
+  stillThere?: true
   why: string
   photographs?: Pair[]
 }
@@ -298,6 +308,19 @@ function hiderIn(tally: Tally, { inventory }: Side) {
   return best[0] < 0 ? 'a wall, a door or the floor' : brief(inventory, best[0], true)
 }
 
+type Look = { filled: number; seen: number; kept: number; colour: number } | null
+
+function stillStands(looks: Look[]) {
+  const seen = looks.flatMap((l) => (l ? [l] : []))
+  if (!seen.length || seen.length < looks.length) return false
+  if (seen.some((l) => l.kept < settings.partKept || l.colour < settings.partAlike)) return false
+  const sum = (of: (l: NonNullable<Look>) => number) => seen.reduce((n, l) => n + of(l), 0)
+  return (
+    sum((l) => l.filled) >= settings.kept * sum((l) => l.seen) &&
+    sum((l) => l.colour * l.filled) >= settings.alike * sum((l) => l.filled)
+  )
+}
+
 async function compareThings(before: Side, after: Side, relation: Relation) {
   const [old, now] = [before.inventory, after.inventory]
   const { toEarlier, toLater, within } = relation
@@ -331,7 +354,10 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
     const like = m.alternatives.find((x) => x.id === only)
     const alike = m.earlier !== null || (like?.size !== 'different' && like?.colour === 'alike')
     const rivals = matches.filter((x) => x !== m && only !== undefined && candidatesOf(x).includes(only))
-    const spare = Math.max(settings.movedAtLeast, 2 * within(centreOf(now.things[n].box)))
+    const spare = Math.min(
+      settings.partly,
+      Math.max(settings.movedAtLeast, 2 * within(centreOf(now.things[n].box))),
+    )
     if (k !== undefined && !others.length && !rivals.length && alike && offOf(k, n) <= spare) {
       same(
         k,
@@ -357,27 +383,39 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
     }
   const laterLoose = loose.map((m) => b.get(m.later) as number)
   const stillThere = async (own: Named, other: Side, list: number[], into: (p: XYZ) => XYZ) => {
+    const upright = [0, settings.upright, -settings.upright].map((y): XYZ => [0, y, 0])
     const groups = list.map((k) => {
       const ids = evenly(own.things[k].points, settings.samples)
+      const points = pointsOf(own, ids).map(into)
+      const doubt = within(own === now ? pointsOf(own, ids)[0] : points[0])
       return {
-        points: pointsOf(own, ids).map(into),
-        shifts: [0, settings.upright, -settings.upright].map((y): XYZ => [0, y, 0]),
+        points,
+        shifts: [...upright, ...shiftsFor(Math.min(settings.assumed, doubt)).slice(upright.length)],
         tints: ids.map((i) => [...own.cloud.colors.subarray(3 * i, 3 * i + 3)] as Colour),
       }
     })
     const tallies = await probe(other, groups)
     return new Map(
       list.map((k, i) => {
-        const [kept, seen] = [0, 1, 2]
-          .map((s) => share(tallies[i], s))
-          .map(({ empty, filled }): [number, number] => [filled / (empty + filled || 1), empty + filled])
-          .sort((p, q) => q[0] - p[0])[0]
-        const { alike, tinted } = tallies[i]
-        const stands = seen >= settings.reached * groups[i].points.length && kept >= settings.kept
-        const colour = tinted ? alike / tinted : 0
+        const tally = tallies[i]
+        const all = tally.points.length
+        const looks = Array.from({ length: tally.shifts }, (_, s) => {
+          const { empty, filled } = share(tally, s)
+          const seen = empty + filled
+          const colour = tally.tinted[s] ? tally.alike[s] / tally.tinted[s] : 0
+          return { filled, seen, kept: filled / (seen || 1), colour }
+        })
+        const [{ kept, seen }] = looks.slice(0, upright.length).sort((p, q) => q.kept - p.kept)
+        const stands = seen >= settings.reached * all && kept >= settings.kept
+        const { colour } = looks[0]
+        const [best] = looks.filter((l) => l.seen >= settings.glimpsed * all).sort((p, q) => q.kept - p.kept)
         return [
           k,
-          { still: stands && colour >= settings.alike, other: stands && colour < 1 - settings.alike },
+          {
+            still: stands && colour >= settings.alike,
+            other: stands && colour < 1 - settings.alike,
+            best: best ?? null,
+          },
         ]
       }),
     )
@@ -720,7 +758,18 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       why: 'Something stands here in both recordings, but it was told apart differently in each. Kumo cannot say whether it changed.',
     }
   })
-  return { changes: joined, oldPlaces, newPlaces }
+  for (const change of joined) {
+    if (change.status !== 'unsure') continue
+    const looks = [
+      ...change.earlier.map((k) => stillOld.get(k)?.best ?? null),
+      ...change.later.map((n) => stillNew.get(n)?.best ?? null),
+    ]
+    if (!stillStands(looks)) continue
+    change.stillThere = true
+    change.why =
+      'The same surfaces and colours were seen here in both recordings, but they were told apart differently in each.'
+  }
+  return { changes: joined, oldPlaces, newPlaces, stillOld, stillNew }
 }
 
 type WallOf = Named['plan']['walls'][number]
@@ -1039,6 +1088,58 @@ async function pairsFor(before: Side, after: Side, relation: Relation, changes: 
   }
 }
 
+type PairOff = { off: number[]; at: number[] }
+type WallOff = { off: number; turn: number; at: number[]; n: number[] }
+
+function leftBetween(pairs: PairOff[], walls: WallOff[]) {
+  type Row = { a: [number, number, number]; b: number }
+  const spots = [...pairs, ...walls].map(({ at }) => at)
+  const centre = [0, 1].map((k) => spots.reduce((sum, p) => sum + p[k], 0) / (spots.length || 1))
+  const from = ([x, z]: number[]) => [x - centre[0], z - centre[1]]
+  const rows = [
+    ...pairs.flatMap(({ off, at }): Row[] => {
+      const [x, z] = from(at)
+      return [
+        { a: [1, 0, -z], b: off[0] },
+        { a: [0, 1, x], b: off[1] },
+      ]
+    }),
+    ...walls.flatMap(({ off, turn, at, n }): Row[] => {
+      const [x, z] = from(at)
+      return [
+        { a: [n[0], n[1], n[1] * x - n[0] * z], b: off },
+        { a: [0, 0, settings.lever], b: settings.lever * turn },
+      ]
+    }),
+  ]
+  const none = () => 0
+  if (walls.length + pairs.length < settings.confirming) return none
+  let fit = [0, 0, 0]
+  for (let round = 0; round < 20; round++) {
+    const m = [0, 1, 2].map(() => [0, 1, 2, 3].map(() => 0))
+    for (let i = 0; i < 3; i++) m[i][i] = 1e-6
+    for (const { a, b } of rows) {
+      const off = b - a[0] * fit[0] - a[1] * fit[1] - a[2] * fit[2]
+      const weight = 1 / Math.max(settings.steady, Math.abs(off)) ** (round ? 1 : 0)
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) m[i][j] += weight * a[i] * a[j]
+        m[i][3] += weight * a[i] * b
+      }
+    }
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++) {
+        if (j === i) continue
+        const by = m[j][i] / m[i][i]
+        for (let k = i; k < 4; k++) m[j][k] -= by * m[i][k]
+      }
+    fit = [0, 1, 2].map((i) => m[i][3] / m[i][i])
+  }
+  return (p: XYZ) => {
+    const [x, z] = from([p[0], p[2]])
+    return Math.hypot(fit[0] - fit[2] * z, fit[1] + fit[2] * x)
+  }
+}
+
 function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation, how: Join['how']) {
   const [was, is] = [before.inventory, after.inventory]
   const alike = (a: Thing, b: Thing) =>
@@ -1050,7 +1151,7 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
     const found = is.things.filter((b) => !b.faint && alike(a, b))
     if (found.length !== 1 || was.things.filter((o) => !o.faint && alike(o, found[0])).length !== 1) return []
     const [p, q] = [centreOf(a.box), toEarlier(centreOf(found[0].box))]
-    return [[q[0] - p[0], q[2] - p[2]]]
+    return [{ off: [q[0] - p[0], q[2] - p[2]], at: [q[0], q[2]] }]
   })
   const flat = (at: Flat) => {
     const p = toEarlier([at[0], after.inventory.plan.heights.floor ?? 0, at[1]])
@@ -1071,14 +1172,16 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
       const middle = [(a[0] + b[0]) / 2 - from[0], (a[1] + b[1]) / 2 - from[1]]
       const off = middle[1] * u[0] - middle[0] * u[1]
       const along = middle[0] * u[0] + middle[1] * u[1]
-      return Math.abs(off) < 0.7 && along > -0.5 && along < long + 0.5 ? [{ off, turn }] : []
+      return Math.abs(off) < 0.7 && along > -0.5 && along < long + 0.5
+        ? [{ off, turn, at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }]
+        : []
     })
     const [best] = near.sort((p, q) => Math.abs(p.off) - Math.abs(q.off))
     return best ? [{ ...best, n: [-u[1], u[0]] }] : []
   })
   const spare = Math.max(settings.movedAtLeast, 2 * within([0, 0, 0]))
   const votes = ([x, z]: number[]) =>
-    pairs.filter((v) => Math.hypot(v[0] - x, v[1] - z) < 0.08).length +
+    pairs.filter(({ off }) => Math.hypot(off[0] - x, off[1] - z) < 0.08).length +
     walls.filter(({ off, n }) => Math.abs(off - x * n[0] - z * n[1]) < 0.06).length
   const still = votes([0, 0])
   const crossing = walls.flatMap((a, i) =>
@@ -1089,14 +1192,21 @@ function requireJoin(before: Side, after: Side, { toEarlier, within }: Relation,
         : []
     }),
   )
-  const best = [...pairs, ...crossing]
+  const best = [...pairs.map((v) => v.off), ...crossing]
     .filter((v) => Math.hypot(...v) > spare)
     .map((v) => ({ metres: Math.hypot(...v), votes: votes(v) }))
     .sort((a, b) => b.votes - a.votes)[0]
   const turns = walls.map((w) => (w.turn * 180) / Math.PI).sort((a, b) => a - b)
   const turned = turns.length >= 3 ? turns[turns.length >> 1] : 0
   const shifted = best && best.votes >= 4 && best.votes >= still + 2
-  if (!shifted && Math.abs(turned) < settings.turned) return still >= settings.confirming
+  if (!shifted && Math.abs(turned) < settings.turned)
+    return {
+      confirmed: still >= settings.confirming,
+      left: leftBetween(
+        pairs.filter(({ off }) => Math.hypot(...off) < settings.leftover),
+        walls.filter(({ off }) => Math.abs(off) < settings.leftover),
+      ),
+    }
   throw new Refusal(
     'join_in_doubt',
     `Walls and things that look the same in both recordings ${shifted ? `are all about ${best.metres.toFixed(2)} m apart` : `are turned by about ${Math.abs(turned).toFixed(0)} degrees`}, so the recordings are joined in the wrong place. Nothing can be called moved or gone until that is right. ${how === 'landmarks' ? 'Pick the landmarks again: some may be on things that moved, or on two things that look alike.' : 'Give landmarks that both recordings show, or correct the mapping with ./kumo places align PLACE RECORDING --to RECORDING --save.'}`,
@@ -1116,52 +1226,24 @@ export async function compare(before: Side, after: Side, join: Join) {
   if (before.opened.recordingId === after.opened.recordingId)
     throw new Refusal('invalid_argument', 'Give two different recordings to compare.', 'request')
   const relation = relationOf(before, after, join)
-  relation.confirmed = requireJoin(before, after, relation, join.how)
-  const { changes, oldPlaces } = await compareThings(before, after, relation)
+  const { confirmed, left } = requireJoin(before, after, relation, join.how)
+  const { within, error } = relation
+  relation.confirmed = confirmed
+  relation.error = (p) => error(p) + left(relation.toEarlier(p))
+  relation.within = (p) => Math.max(within(p), relation.error(p))
+  relation.left = Math.max(
+    0,
+    ...after.inventory.plan.walls
+      .flatMap((w) => [w.from.at, w.to.at])
+      .map(([x, z]) => left(relation.toEarlier([x, 0, z]))),
+  )
+  const { changes, oldPlaces, stillOld, stillNew } = await compareThings(before, after, relation)
   const walls = await compareWalls(before, after, relation)
   const coverage = coverageOf(before, after, relation)
   changes.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
   await pairsFor(before, after, relation, changes)
-  return { before, after, join, relation, changes, walls, coverage, oldPlaces }
+  return { before, after, join, relation, changes, walls, coverage, oldPlaces, stillOld, stillNew }
 }
-
-const words = ['still holds', 'check again', 'no longer holds'] as const
-export type Verdict = (typeof words)[number]
-export type Kind = 'name' | 'plan' | 'layout' | 'route' | 'size' | 'join' | 'home plan' | 'reading'
-export type Standing = {
-  kind: Kind
-  what: string
-  verdict: Verdict
-  seenAgain?: 'all' | 'part' | 'none'
-  why: string[]
-  restsOn: string[]
-  reference?: Record<string, unknown>
-}
-type Layout = ReturnType<typeof geometryOf>
-export type Planned = {
-  proposal: { id: string; name: string }
-  alternative: { id: string; name: string }
-  revision: number
-  createdAt: string
-  geometry: Layout
-}
-export type Correction = {
-  recordingId: string
-  was: string
-  now: string
-  at: string
-  from: number[]
-  to: number[] | null
-}
-export type Measured = { what: string; a: XYZ; b: XYZ; reference: Record<string, unknown> }
-export type Taken = {
-  what: string
-  thing?: string
-  point?: XYZ
-  mapping: string | null
-  reference: Record<string, unknown>
-}
-export type Saved = { planned: Planned[]; sizes: Measured[]; taken: Taken[]; corrections: Correction[] }
 
 function sizeOf({ things }: Named, k: number) {
   const { width, height, depth } = sizesOf(things[k])
@@ -1171,508 +1253,10 @@ function sizeOf({ things }: Named, k: number) {
   return `${flat}${size(long)} × ${size(short)} m and ${height.high === null ? 'at least ' : ''}${size(height)} m tall`
 }
 
-type Reason = { verdict: Verdict; why: string }
-const worst = (reasons: Reason[]) => reasons.reduce((n, r) => Math.max(n, words.indexOf(r.verdict)), 0)
-const again = (why: string): Reason => ({ verdict: 'check again', why })
-const broken = (why: string): Reason => ({ verdict: 'no longer holds', why })
-const unvisited = 'Nobody looked at it again, so it is neither confirmed nor broken.'
-
-function thingReason({ before, changes }: Compared, k: number, role: string): Reason | null {
-  const change = changes.find((c) => c.earlier.includes(k))
-  const what = brief(before.inventory, k)
-  if (!change) return again(`${role} ${what}, which was seen too poorly to compare.`)
-  if (change.status === 'same') return null
-  if (change.status === 'moved')
-    return broken(`${role} ${what}, which moved ${(change.metres as number).toFixed(2)} m.`)
-  if (change.status === 'gone') return broken(`${role} ${what}, which is gone from its place.`)
-  if (change.status === 'unsure' && change.oldPlace === 'empty')
-    return broken(`${role} ${what}, which no longer stands where it did.`)
-  return again(
-    `${role} ${what}, and ${change.status === 'not seen' ? 'the later recording did not see it' : 'Kumo cannot tell whether it changed'}.`,
-  )
-}
-
-function touchedBy({ before }: Compared, p: XYZ, reach = 0.06) {
-  const { things, cloud } = before.inventory
-  const found: number[] = []
-  for (const [k, { box, points }] of things.entries()) {
-    if (!holds(box, p, reach)) continue
-    const onTop = Math.abs(p[1] - box.base[1] - box.height) <= reach
-    if (onTop || points.some((i) => apart(cloud.positions.subarray(3 * i, 3 * i + 3), p) <= reach))
-      found.push(k)
-  }
-  return found
-}
-
-function wallAt({ before, walls }: Compared, p: XYZ) {
-  const off = ([x0, z0]: Flat, [x1, z1]: Flat) => {
-    const long = (x1 - x0) ** 2 + (z1 - z0) ** 2
-    const t = long ? Math.min(1, Math.max(0, ((p[0] - x0) * (x1 - x0) + (p[2] - z0) * (z1 - z0)) / long)) : 0
-    return Math.hypot(p[0] - x0 - t * (x1 - x0), p[2] - z0 - t * (z1 - z0))
-  }
-  const wall = before.inventory.plan.walls.find((w) => off(w.from.at, w.to.at) < 0.08)
-  if (!wall) return null
-  const gone = walls.find((w) => w.status === 'gone' && off(w.from, w.to) < 0.08)
-  return { id: wall.id, gone }
-}
-
-function closedAt({ walls }: Compared, p: XYZ): Reason[] {
-  const shut = walls.find((w) => {
-    if (w.is !== 'closed now') return false
-    const [u, v] = [w.to[0] - w.from[0], w.to[1] - w.from[1]]
-    const t = Math.min(
-      1,
-      Math.max(0, ((p[0] - w.from[0]) * u + (p[2] - w.from[1]) * v) / (u * u + v * v || 1)),
-    )
-    return Math.hypot(p[0] - w.from[0] - t * u, p[2] - w.from[1] - t * v) < 0.12
-  })
-  return shut ? [broken(`It is in ${shut.opening ?? shut.wall}, which is closed now.`)] : []
-}
-
-async function revisit({ before, after, relation }: Compared, groups: XYZ[][]) {
-  const lifts: XYZ[] = [
-    [0, 0, 0],
-    [0, settings.upright, 0],
-    [0, -settings.upright, 0],
-  ]
-  const was = await probe(
-    before,
-    groups.map((points) => ({ points, shifts: lifts })),
-  )
-  const is = await probe(
-    after,
-    groups.map((points) => ({ points: points.map(relation.toLater), shifts: lifts })),
-  )
-  const any = (tally: Tally, k: number): State => {
-    const states = lifts.map((_, s) => stateIn(tally, k, s))
-    return (['empty', 'filled', 'hidden', 'unseen'] as const).find((s) => states.includes(s)) as State
-  }
-  return groups.map((points, g) => points.map((at, k) => ({ at, was: any(was[g], k), is: any(is[g], k) })))
-}
-async function lostUnder({ before, after, relation }: Compared, groups: XYZ[][]) {
-  const still: XYZ[] = [[0, 0, 0]]
-  const was = await probe(
-    before,
-    groups.map((points) => ({ points, shifts: still })),
-  )
-  const is = await probe(
-    after,
-    groups.map((points) => ({ points: points.map(relation.toLater), shifts: still })),
-  )
-  return groups.map((points, g) => {
-    const solid = points.flatMap((_, k) => (['filled', 'hidden'].includes(stateIn(was[g], k, 0)) ? [k] : []))
-    return { solid: solid.length, lost: solid.filter((k) => stateIn(is[g], k, 0) === 'empty').length }
-  })
-}
-
-type Visit = Awaited<ReturnType<typeof revisit>>[number]
-const reached = (s: State) => s === 'empty' || s === 'filled'
-
-function inTheWay({ after, changes, relation }: Compared, visit: Visit): Reason[] {
-  const out: Reason[] = []
-  const { things, cloud } = after.inventory
-  for (const { status, later, newPlace } of changes) {
-    const certain = status === 'new' || status === 'moved'
-    if (!certain && !(status === 'unsure' && newPlace === 'empty')) continue
-    for (const n of later) {
-      const { box, points } = things[n]
-      const hit = visit.some(({ at, is }) => {
-        const p = relation.toLater(at)
-        if (!holds(box, p, 0.03)) return false
-        return (
-          is !== 'empty' || points.some((i) => apart(cloud.positions.subarray(3 * i, 3 * i + 3), p) < 0.05)
-        )
-      })
-      if (!hit) continue
-      const what = brief(after.inventory, n, true).replace(/^./, (c) => c.toUpperCase())
-      out.push(
-        certain
-          ? broken(`${what} stands in its place now.`)
-          : again(`${what} seems to stand in its place now.`),
-      )
-    }
-  }
-  return out
-}
-
-function visitReasons(compared: Compared, visit: Visit, metres?: number) {
-  const reasons = inTheWay(compared, visit)
-  const seen = visit.filter(({ is }) => reached(is)).length
-  const seenAgain: Standing['seenAgain'] = seen === 0 ? 'none' : seen >= 0.9 * visit.length ? 'all' : 'part'
-  const filled = visit.filter((v) => v.was === 'empty' && v.is === 'filled').length
-  if (!reasons.length && filled >= Math.max(2, 0.05 * visit.length))
-    reasons.push(again('Something that Kumo did not list stands where it was free before.'))
-  if (seenAgain === 'none') reasons.push(again(unvisited))
-  if (seenAgain === 'part')
-    reasons.push(
-      again(
-        metres === undefined
-          ? 'Only part of its place was looked at again, so the rest is neither confirmed nor broken.'
-          : `${Math.max(0.1, metres * (1 - seen / visit.length)).toFixed(1)} m of its ${metres.toFixed(1)} m was not looked at again, so that part is neither confirmed nor broken.`,
-      ),
-    )
-  return { reasons, seenAgain }
-}
-
-function standsOn(compared: Compared, places: XYZ[], role: string, wallOnly = false) {
-  const reasons: Reason[] = []
-  const restsOn = new Set<string>()
-  for (const p of places) {
-    const things = wallOnly ? [] : touchedBy(compared, p)
-    for (const k of things) {
-      const { id } = compared.before.inventory.things[k]
-      if (restsOn.has(id)) continue
-      restsOn.add(id)
-      const reason = thingReason(compared, k, role)
-      if (reason) reasons.push(reason)
-    }
-    const wall = things.length ? null : wallAt(compared, p)
-    if (!wall || (restsOn.has(wall.id) && !wall.gone)) continue
-    restsOn.add(wall.id)
-    if (wall.gone) reasons.push(broken(`${role} ${wall.id}, which is open there now.`))
-  }
-  return { reasons, restsOn: [...restsOn] }
-}
-
-const crosses = (a: Flat, b: Flat, c: Flat, d: Flat) => {
-  const turn = (p: Flat, q: Flat, r: Flat) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-  return turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
-}
-
-const unconfirmed = again(
-  'Too little that both recordings saw agrees with how they were joined, so nothing here is confirmed or broken.',
-)
-
-function verdictOf(reasons: Reason[], fine: string, notes: string[] = []) {
-  if (reasons.includes(unconfirmed)) return { verdict: unconfirmed.verdict, why: [unconfirmed.why, ...notes] }
-  const verdict = words[worst(reasons)]
-  const why = reasons.filter((r) => r.verdict === verdict).map((r) => r.why)
-  return { verdict, why: [...(verdict === 'still holds' ? [fine] : new Set(why)), ...notes] }
-}
-
-const last = (corrections: Correction[], recordingId: string) =>
-  corrections.filter((c) => c.recordingId === recordingId).sort((a, b) => b.at.localeCompare(a.at))[0]
-
-function shiftedBy(corrections: Correction[], recordingId: string, madeAt: string, at: XYZ) {
-  const first = corrections
-    .filter((c) => c.recordingId === recordingId && c.at > madeAt)
-    .sort((a, b) => a.at.localeCompare(b.at))[0]
-  if (!first) return []
-  const now = last(corrections, recordingId)
-  if (!now.to)
-    return [
-      `It was made when its recording was placed by ${first.was}, which was withdrawn since. Inside its own recording nothing about that changed.`,
-    ]
-  const off = apart(move(first.from, at), move(now.to, at))
-  if (off < 0.01) return []
-  return [
-    `In the home it is ${off.toFixed(2)} m from where it was when it was made, because ${first.was} was corrected to ${now.now}. Inside its own recording nothing about that changed.`,
-  ]
-}
-
-const boxSamples = ({ pose, width, height, depth }: Layout['boxes'][number]): XYZ[] =>
-  [-0.35, 0, 0.35].flatMap((x) =>
-    [-0.3, 0, 0.35].flatMap((y) =>
-      [-0.35, 0, 0.35].map((z): XYZ => move(pose, [x * width, y * height, z * depth]) as XYZ),
-    ),
-  )
-
-const footOf = ({ pose, width, height, depth }: Layout['boxes'][number]): XYZ[] =>
-  [-0.35, 0, 0.35].flatMap((x) =>
-    [-0.35, 0, 0.35].map((z): XYZ => {
-      const [a, b, c] = move(pose, [x * width, -height / 2, z * depth])
-      return [a, b - settings.under, c]
-    }),
-  )
-
-function along(line: XYZ[], step: number) {
-  const out: XYZ[] = []
-  for (let i = 1; i < line.length; i++) {
-    const [a, b] = [line[i - 1], line[i]]
-    const count = Math.max(1, Math.ceil(apart(a, b) / step))
-    for (let n = i > 1 ? 1 : 0; n <= count; n++)
-      out.push(a.map((v, k) => v + ((b[k] - v) * n) / count) as XYZ)
-  }
-  return out
-}
-
-export async function standings(
-  compared: Compared,
-  { planned, sizes, taken, corrections }: Saved,
-): Promise<Standing[]> {
-  const { before, after, changes, walls, join } = compared
-  const { things, names } = before.inventory
-  const { recordingId } = before.opened
-  const out: Standing[] = []
-  const unsure = compared.relation.confirmed ? [] : [unconfirmed]
-  for (const [k, { id }] of things.entries()) {
-    const naming = names.get(id)
-    if (!naming) continue
-    const change = changes.find((c) => c.earlier.includes(k))
-    const reason =
-      change?.status === 'moved'
-        ? null
-        : change?.maybe && change.status === 'gone'
-          ? again(
-              `It names ${brief(before.inventory, k)}, which is gone from its place. The new ${change.maybe} may be it.`,
-            )
-          : thingReason(compared, k, 'It names')
-    const now = change?.later.length === 1 ? after.inventory.things[change.later[0]].id : null
-    out.push({
-      kind: 'name',
-      what: `${naming.name}, the name of ${id}`,
-      ...verdictOf(
-        [...(reason ? [reason] : []), ...unsure],
-        change?.status === 'moved'
-          ? `It names a thing that moved ${(change.metres as number).toFixed(2)} m. It is ${now} in the later recording.`
-          : `It was seen again at its place.${now ? ` It is ${now} in the later recording.` : ''}`,
-      ),
-      restsOn: [id],
-      reference: { recordingId, thing: id },
-    })
-  }
-  const pieces = planned.flatMap((p) => [
-    ...p.geometry.boxes.map((box) => ({ p, box, points: boxSamples(box) })),
-    ...p.geometry.points.map((point) => ({ p, point, points: [point.at] })),
-    ...p.geometry.paths.map((path) => ({
-      p,
-      path,
-      points: along(
-        path.vertices.map((v) => v.at),
-        0.05,
-      ),
-    })),
-  ])
-  const visits = await revisit(
-    compared,
-    pieces.map(({ points }) => points),
-  )
-  const footings = await lostUnder(
-    compared,
-    pieces.map((piece) => {
-      if ('box' in piece && piece.box) return footOf(piece.box)
-      if (!('path' in piece)) return []
-      return piece.points.flatMap((p, n): XYZ[] => {
-        const next = piece.points[n + 1] ?? piece.points[n - 1]
-        if (!next || Math.abs(next[1] - p[1]) > 0.02 || wallAt(compared, p)) return []
-        return [[p[0], p[1] - settings.under, p[2]]]
-      })
-    }),
-  )
-  for (const [i, piece] of pieces.entries()) {
-    const { p, points } = piece
-    const title = `${p.proposal.name}, ${p.alternative.name} revision ${p.revision}`
-    const reference = {
-      recordingId,
-      proposal: p.proposal.id,
-      alternative: p.alternative.id,
-      revision: p.revision,
-    }
-    const middle = points[points.length >> 1]
-    const moved = shiftedBy(corrections, recordingId, p.createdAt, middle)
-    if ('path' in piece && piece.path) {
-      const { path } = piece
-      const { reasons, seenAgain } = visitReasons(compared, visits[i], path.lengthMetres)
-      const held = standsOn(
-        compared,
-        [...path.vertices.map((v) => v.at), ...points.filter((_, n) => n % 3 === 0)],
-        'It runs along or ends at',
-      )
-      const line = path.vertices.map((v): Flat => [v.at[0], v.at[2]])
-      for (const w of walls)
-        if (w.status === 'new' && line.slice(1).some((q, n) => crosses(line[n], q, w.from, w.to)))
-          reasons.push(broken(`It crosses ${w.opening ?? w.wall}, which is closed now.`))
-      if (footings[i].lost >= 4) reasons.push(again('Part of what was under it is not there any more.'))
-      out.push({
-        kind: 'route',
-        what: `${path.name} in ${title}`,
-        ...verdictOf(
-          [...held.reasons, ...reasons, ...unsure],
-          'Everything along it was seen again, and nothing new is in its way.',
-          moved,
-        ),
-        seenAgain,
-        restsOn: held.restsOn,
-        reference: { ...reference, path: path.id },
-      })
-      continue
-    }
-    if ('point' in piece && piece.point) {
-      const held = standsOn(compared, points, 'It marks a place on')
-      const { reasons, seenAgain } = visitReasons(compared, visits[i])
-      out.push({
-        kind: 'plan',
-        what: `${piece.point.label} in ${title}`,
-        ...verdictOf(
-          [...held.reasons, ...closedAt(compared, piece.point.at), ...reasons, ...unsure],
-          'Its place was seen again and has not changed.',
-          moved,
-        ),
-        seenAgain,
-        restsOn: held.restsOn,
-        reference: { ...reference, item: piece.point.id },
-      })
-      continue
-    }
-    if (!('box' in piece) || !piece.box) continue
-    const { box } = piece
-    const under = move(box.pose, [0, -box.height / 2, 0]) as XYZ
-    const back = move(box.pose, [0, 0, -box.depth / 2]) as XYZ
-    const level = standsOn(compared, [under], 'It stands on')
-    const behind = level.restsOn.length
-      ? null
-      : standsOn(compared, [back], 'It hangs on or stands against', true)
-    const held = behind ?? level
-    const { reasons, seenAgain } = visitReasons(compared, visits[i])
-    const all = [...held.reasons, ...closedAt(compared, box.centre), ...reasons, ...unsure]
-    const levels = before.inventory.plan.floors.map((f) => f.height)
-    const { solid, lost } = footings[i]
-    if (lost >= 3 && lost >= 0.4 * solid && !held.reasons.some((r) => r.verdict === 'no longer holds')) {
-      const why = 'What was under it is not there any more. The later recording looked straight through.'
-      all.push(level.restsOn.length ? broken(why) : again(why))
-    }
-    if (!held.restsOn.length && !levels.some((y) => Math.abs(under[1] - y) < 0.08))
-      all.push(
-        again('Kumo does not know what it stands on or hangs from, so it cannot tell whether that changed.'),
-      )
-    const object = box.moves?.object
-    const k = object === undefined ? -1 : things.findIndex((t) => t.id === object || t.plan === object)
-    let fine = `Its place was seen again and is still free${held.restsOn.length ? ', and what it stands on has not changed' : ''}.`
-    if (object !== undefined) {
-      const change = k < 0 ? undefined : changes.find((c) => c.earlier.includes(k))
-      const now = change?.status === 'moved' ? after.inventory.things[change.later[0]] : undefined
-      const off = now ? apart(compared.relation.toEarlier(centreOf(now.box)), box.centre) : Infinity
-      if (off < 0.2) {
-        all.splice(0, all.length)
-        fine = `It seems to be done: ${object} now stands ${off.toFixed(2)} m from where the plan puts it.`
-      } else {
-        const reason =
-          k < 0 ? again(`It moves ${object}, which was not compared.`) : thingReason(compared, k, 'It moves')
-        if (reason) all.push(reason)
-      }
-    }
-    out.push({
-      kind: object === undefined ? 'plan' : 'layout',
-      what: `${box.name} in ${title}`,
-      ...verdictOf(all, fine, moved),
-      seenAgain,
-      restsOn: [...new Set([...held.restsOn, ...(object === undefined ? [] : [object])])],
-      reference: { ...reference, item: box.id },
-    })
-  }
-  for (const { what, a, b, reference } of sizes) {
-    const ends = [a, b].map((p) => touchedBy(compared, p)[0])
-    const [k, n] = ends
-    const base = { kind: 'size' as const, what, reference }
-    const ids = ends.flatMap((e) => (e === undefined ? [] : [things[e].id]))
-    const change = k === undefined ? undefined : changes.find((c) => c.earlier.includes(k))
-    if (k !== undefined && k === n && change?.oldPlace === 'empty' && change.status !== 'moved') {
-      out.push({
-        ...base,
-        verdict: 'check again',
-        why: [
-          `Both ends are on ${brief(before.inventory, k)}, which is gone from its place. Nobody measured it again.`,
-        ],
-        restsOn: [things[k].id],
-      })
-      continue
-    }
-    if (k !== undefined && k === n && change?.status === 'moved') {
-      out.push({
-        ...base,
-        verdict: 'still holds',
-        why: [`Both ends are on ${things[k].id}. It moved, but it has the same size.`],
-        restsOn: [things[k].id],
-      })
-      continue
-    }
-    const held = standsOn(compared, [a, b], 'It is measured to')
-    const [visit] = await revisit(compared, [[a, b]])
-    const unseen = visit.filter(({ is }) => !reached(is)).length
-    const reasons = [
-      ...held.reasons,
-      ...(unseen ? [again(unseen === 2 ? unvisited : 'One of its ends was not looked at again.')] : []),
-      ...unsure,
-    ]
-    out.push({
-      ...base,
-      ...verdictOf(reasons, 'Both of its ends were seen again and stand where they stood.'),
-      restsOn: ids.length ? [...new Set(ids)] : held.restsOn,
-    })
-  }
-  for (const { what, thing, point, mapping, reference } of taken) {
-    const k = thing === undefined ? -1 : things.findIndex((t) => t.id === thing || t.from.includes(thing))
-    const corrected = corrections.find((c) => c.was === mapping)
-    const shift = corrected && point ? shiftedBy(corrections, recordingId, '', point).length > 0 : false
-    const moved = shift
-      ? [
-          again(
-            `It was placed by ${mapping}, which has been corrected since. The reading itself is unchanged.`,
-          ),
-        ]
-      : []
-    const reason = k >= 0 ? thingReason(compared, k, 'It was taken at') : null
-    const visit = k < 0 && point ? (await revisit(compared, [[point]]))[0] : null
-    const held = visit ? standsOn(compared, [point as XYZ], 'It was taken at') : null
-    const unseen = visit?.some(({ is }) => !reached(is)) ? [again(unvisited)] : []
-    if (k < 0 && !visit) continue
-    out.push({
-      kind: 'reading',
-      what,
-      ...verdictOf(
-        [
-          ...(reason ? [reason] : []),
-          ...(held?.reasons ?? []),
-          ...(visit ? closedAt(compared, point as XYZ) : []),
-          ...unseen,
-          ...moved,
-          ...unsure,
-        ],
-        'The place where it was taken was seen again and has not changed.',
-      ),
-      restsOn: k >= 0 ? [things[k].id] : (held?.restsOn ?? []),
-      reference,
-    })
-  }
-  if (join.how === 'saved') {
-    const off = changes
-      .flatMap((c) => (c.status === 'same' ? [c.metres as number] : []))
-      .sort((a, b) => a - b)
-    const middle = off[off.length >> 1]
-    const enough = off.length >= 3 && middle <= Math.max(0.05, (join.within([0, 0, 0]) ?? 0.05) + 0.03)
-    out.push({
-      kind: 'join',
-      what: `How ${after.name} fits ${before.name}`,
-      verdict: enough ? 'still holds' : 'check again',
-      why: [
-        off.length < 3
-          ? 'Fewer than three things were recognised at their old places, so nothing checks it.'
-          : `${count(off.length, 'thing')} stand at the same places in both, half of them within ${Math.max(0.01, middle).toFixed(2)} m.`,
-      ],
-      restsOn: join.mappings,
-    })
-  }
-  const known = new Map([before, after].map((s) => [s.opened.recordingId, s.name]))
-  for (const c of corrections) {
-    const now = last(corrections, c.recordingId)
-    if (now.to?.every((v, i) => Math.abs(v - c.from[i]) < 1e-6)) continue
-    out.push({
-      kind: 'home plan',
-      what: `Home plans, routes and distances across recordings, worked out before ${c.at}`,
-      verdict: 'no longer holds',
-      why: [
-        `They placed ${known.get(c.recordingId) ?? c.recordingId.slice(0, 14)} by ${c.was}, which was ${c.to ? `corrected to ${c.now}` : 'withdrawn'}. Draw them again. The old mapping can still be read.`,
-      ],
-      restsOn: [c.was],
-    })
-  }
-  return out
-}
-
 export type Told = { number: number; status: Status; say: string; change?: Change; wall?: WallChange }
 
 const capital = (text: string) => text.replace(/^./, (c) => c.toUpperCase())
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 function sayChange({ before, after }: Compared, c: Change) {
   const [k, n] = [c.earlier[0], c.later[0]]
@@ -1702,10 +1286,20 @@ function sayChange({ before, after }: Compared, c: Change) {
 const sayWall = (w: WallChange) =>
   `${w.is === 'open now' ? 'Open now' : 'Closed now'}: ${w.metres.toFixed(2)} m of ${w.opening ?? w.wall}${w.in === 'later' ? ' of the later recording' : ''}. ${w.why}`
 
+const likelyChange = ({ oldPlace, newPlace, maybe, earlier, later, metres }: Change) =>
+  (oldPlace === 'empty' || newPlace === 'empty' ? 8 : 0) +
+  (maybe ? 4 : 0) +
+  (oldPlace === 'unclear' || newPlace === 'unclear' ? 2 : 0) +
+  (earlier.length === 1 && later.length === 1 && metres !== undefined ? 1 : 0)
+
 export function tell(compared: Compared) {
   const { before, changes, walls, coverage, join, relation } = compared
   const of = (status: Status) => changes.filter((c) => c.status === status)
   const opened = walls.filter((w) => w.is)
+  const unsure = of('unsure')
+    .filter((c) => !c.stillThere)
+    .sort((a, b) => likelyChange(b) - likelyChange(a))
+  const quiet = of('unsure').filter((c) => c.stillThere)
   const list = [
     ...[...of('moved'), ...of('gone'), ...of('new')].map((change) => ({
       status: change.status,
@@ -1713,7 +1307,7 @@ export function tell(compared: Compared) {
       change,
     })),
     ...opened.map((wall) => ({ status: wall.status, say: sayWall(wall), wall })),
-    ...[...of('unsure'), ...of('not seen')].map((change) => ({
+    ...[...unsure, ...of('not seen'), ...quiet].map((change) => ({
       status: change.status,
       say: sayChange(compared, change),
       change,
@@ -1726,7 +1320,6 @@ export function tell(compared: Compared) {
   const outside = lost.filter((c) => c.oldPlace !== 'hidden')
   const same = of('same')
   const certain = list.filter((t) => ['moved', 'gone', 'new'].includes(t.status))
-  const unsure = of('unsure')
   const share = coverage.before ? Math.round((100 * coverage.again) / coverage.before) : 0
   const names = (some: Change[], most = 8) => {
     const all = some.map((c) => brief(before.inventory, c.earlier[0]))
@@ -1767,13 +1360,18 @@ export function tell(compared: Compared) {
     ...(unsure.length > 5
       ? [`Kumo is unsure about ${unsure.length - 5} more places. Compare their photographs.`]
       : []),
+    ...(quiet.length
+      ? [
+          `${capital(count(quiet.length, 'thing'))} ${quiet.length === 1 ? 'was' : 'were'} listed differently in the two scans, and the same surfaces still stand at ${quiet.length === 1 ? 'its place' : 'each place'}.`,
+        ]
+      : []),
     ...(first.length
       ? [
           `${capital(count(first.length, 'thing'))} of the later recording ${first.length === 1 ? 'stands' : 'stand'} where the earlier one did not look, so ${first.length === 1 ? 'it' : 'they'} may have been there already.`,
         ]
       : []),
     `Seen in both and unchanged: ${count(same.length, 'thing')} and ${count(quietWalls.length, 'wall')}.`,
-    `${join.say} ${doubt === null ? `The error of that join is unknown, so Kumo allowed ${small} cm.` : ''} A shift under ${Math.max(settings.movedAtLeast * 100, 2 * small)} cm, a turn on the spot and flat things such as papers and pictures may be missed.`.replace(
+    `${join.say} ${doubt === null ? `The error of that join is unknown, so Kumo allowed ${small} cm.` : ''}${relation.left < 0.08 ? '' : ` Walls and things that did not change are still up to ${relation.left.toFixed(2)} m apart after it, so Kumo allowed for that too.`} A shift under ${Math.max(settings.movedAtLeast * 100, 2 * small)} cm, a turn on the spot and flat things such as papers and pictures may be missed.`.replace(
       /\s+/g,
       ' ',
     ),
@@ -1781,10 +1379,11 @@ export function tell(compared: Compared) {
   return { list, say }
 }
 
-export function shortened(list: Told[], unsure = 12, unseen = 12) {
-  const left = { unsure, 'not seen': unseen }
-  const shown = list.filter((t) =>
-    t.status === 'unsure' || t.status === 'not seen' ? left[t.status]-- > 0 : true,
-  )
+export function shortened(list: Told[], most = 12) {
+  const left = { unsure: most, 'not seen': most, stillThere: most }
+  const shown = list.filter(({ status, change }) => {
+    if (status !== 'unsure' && status !== 'not seen') return true
+    return left[change?.stillThere ? 'stillThere' : status]-- > 0
+  })
   return { shown, leftOut: list.length - shown.length }
 }
