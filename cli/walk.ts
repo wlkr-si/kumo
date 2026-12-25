@@ -189,12 +189,13 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
     const routes = path && !cameras ? path.routes : []
     const metres = saved ? saved.metres : routes.length ? Number(routes.reduce((sum, { route }) => sum + route.metres, 0).toFixed(2)) : null
     const line = saved ? saved.line : routes.map(({ route }) => route.line.map(([x, z]): Flat => [Number(x.toFixed(2)), Number(z.toFixed(2))]))
+    const crossed = routes.reduce((sum, { route }) => sum + route.unknown.reduce((all, u) => all + u.metres, 0), 0)
     const notes = saved
       ? saved.notes
       : [
+          ...(crossed >= 0.05 ? [`${crossed.toFixed(1)} m of the way crosses floor nobody saw.`] : []),
           ...routes.flatMap(({ route }) => [
             ...(route.narrowest ? [`The way is only about ${route.narrowest.metres.toFixed(2)} m wide near ${route.narrowest.at.join(', ')}.`] : []),
-            ...(route.unknown.length ? [`${route.unknown.reduce((sum, u) => sum + u.metres, 0).toFixed(1)} m of the way crosses floor nobody saw.`] : []),
             ...route.through.flatMap(({ door }) => (door ? [door] : [])),
           ]),
           ...(path && !cameras ? path.skipped : []),
@@ -304,7 +305,10 @@ export function describeWalk(walk: Walk, only?: number) {
   const landmarks = findLandmarks(walk.storey, now)
   const list = stations.flatMap((station, n) => (only === undefined || only === n + 1 ? [describeStation(walk, station, n + 1, landmarks)] : []))
   const checked = list.flatMap((s) => s.agreement.landmarks)
-  const off = list.filter((s) => s.agreement.agrees === false).map((s) => s.station)
+  const limit = list[0]?.agreement.limitCentimetres
+  const landed = new Map(checked.map((c) => [c.landmark, c.centimetres]))
+  const off = [...landed.values()].filter((v) => v > limit).length
+  const where = list.filter((s) => s.agreement.agrees === false).map((s) => String(s.station))
   const worst = checked.length ? Math.max(...checked.map((c) => c.centimetres)) : null
   const blocks = now.massing.blocks
   const unsure = blocks.filter((b) => b.listed && !b.heightSeen).map((b) => b.thing)
@@ -324,8 +328,8 @@ export function describeWalk(walk: Walk, only?: number) {
     missed.length ? `In no picture: ${tell(walk.storey, missed)}.` : '',
     worst === null
       ? 'No jamb, corner or edge was seen well enough to check the two looks against each other.'
-      : off.length
-        ? `At stop ${listed(off.map(String))} the two looks are more than 5 cm apart at a jamb, corner or edge, ${Math.ceil(worst)} cm at most.`
+      : off
+        ? `${off} of ${landed.size} jambs, corners and edges ${off === 1 ? 'is' : 'are'} more than ${limit} cm apart in the two looks, ${Math.ceil(worst)} cm at most, seen at stop${where.length === 1 ? '' : 's'} ${listed(where)}.`
         : `Jambs, corners and edges land within ${Math.max(1, Math.ceil(worst))} cm of each other in the two looks.`,
     now.massing.small.length ? `The simple model leaves out ${now.massing.small.length} small thing${now.massing.small.length === 1 ? '' : 's'}.` : '',
     unsure.length ? `Nobody saw the top of ${tell(walk.storey, unsure)}, so ${unsure.length === 1 ? 'its' : 'their'} height is only what was seen.` : '',

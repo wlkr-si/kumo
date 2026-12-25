@@ -45,7 +45,7 @@ Both looks use one camera and one scale. Only the last is a photograph, and ever
 | Violet | Something was seen here that the simple drawing leaves out |
 | Pink | Proposed, and not in the home. A thin pale outline is behind something |
 
-**The two looks agree on what was seen.** At every pixel the recorded points decide: where they show nothing, both looks are hatched, and where nobody saw whether a wall or a side is there, neither look shows what lies beyond it. A place counts as seen up to about 10 cm past the last recorded point, and gaps smaller than that are not hatched.
+**The two looks agree on what was seen.** At every pixel the recorded points decide: where they show nothing, both looks are hatched, and where nobody saw whether a wall or a side is there, neither look shows what lies beyond it. A place counts as seen up to about 10 cm past the last recorded point, and gaps smaller than that are not hatched. A place that only a frame or two caught can be hatched, because stray points are left out.
 
 A block is a box round what was seen, so its sides are straighter than the real ones and it can cover a little air. Things too small or unclear for [the home plan](home.md) get a block too when they stand free, with an ID such as `seen-1`. `simplified` lists the blocks, how many parts each has, and the small things left out. A doorway whose top was never seen is drawn open up to 1.95 m.
 
