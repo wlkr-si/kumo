@@ -139,20 +139,26 @@ Each statement is a new version and keeps the earlier ones. For every reading an
 
 This was checked on generated rooms only. No real home has been compared by someone who knew what had changed.
 
-400 random pairs of rooms had clutter, wrong and patchy labels, noisy depth, heights that drifted by up to 4 cm, a different light and a later scan of only part of the room.
+400 random pairs of rooms had clutter, wrong and patchy labels, noisy depth, heights that drifted by up to 4 cm, a different light and a later scan of only part of the room. Some things were pushed by 2 to 20 cm, and some were swapped for one of another colour or size.
 
 | Claim | Result |
 | --- | --- |
-| `gone`, 631 times | None was still there |
-| `new`, 495 times | None had been there before |
-| `moved`, 105 times | One was wrong, and three were another thing of the same size and colour |
-| 823 things that moved or went, with their place in view | 639 were named. 120 were never listed in the earlier scan, 35 were unsure and 29 were too flat |
-| 140 doors opened or shut in view | 129 were noticed, and none was claimed that had not changed |
-| `still holds`, 1,366 times | One place had been seen again only in part |
+| `gone`, 582 times | None was still there |
+| `new`, 533 times | None had been there before |
+| `moved`, 105 times | One was wrong, and five were another thing of about the same size and colour |
+| 773 things that moved or went, with their place in view | 602 were named. 102 were never listed in the earlier scan, 34 were unsure and 35 were too flat |
+| 141 doors opened or shut in view | 133 were noticed, and none was claimed that had not changed |
+| `still holds`, 1,142 times | Two were wrong. A leg of a new table that Kumo had not listed stood in one place, and one end of a size had not been seen again, though the size was right |
+| 126 places counted in one sentence as still standing | None had a real change that is spelled out nowhere else |
+| 188 things swapped for another in place | One white cabinet swapped for a grey one was called `same`, and so were some of the 45 that differed only in size |
+
+`still holds` is strict. It was given to 56% of the planned things, 47% of the routes and 18% of the sizes that were truly fine and seen again. The rest were `check again`, and 121 of 2,640 were called broken, mostly because something beside them had gone or arrived.
+
+With joins turned by 1 to 3 degrees more than they stated, 8 of 120 pairs were refused. The others gave 314 `gone`, `new` and `moved` claims, and none was false. `still holds` was wrong once in 276, for a place that was seen again only in part.
 
 Another 100 pairs with [landmarks](#landmarks) picked up to 1% of the picture width off, and 60 with up to 2%, gave 269 `gone` and `new` claims, and none was false. One `moved` was another chair of the same kind. In 37 of the 160 pairs a pick had landed on something else or the places were badly spread, and Kumo refused. With one wrong landmark among four, all 60 were refused, 58 of them naming exactly that one. Landmarks from two different rooms, on the corners of like door frames, gave no claim in 57 pairs.
 
-About one thing in eight was `unsure`. Of 130 pairs joined wrongly on purpose, by 0.3 m or 5 degrees, 124 were refused and nothing was called gone in the other 6.
+About one thing in five was `unsure`. Of 120 pairs joined wrongly on purpose, by 0.3 m or 5 degrees, 115 were refused and nothing was called gone in the other 5.
 
 ## Refusals
 
