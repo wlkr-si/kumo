@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { renderChanges } from '../cli/changes.ts'
 import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
@@ -40,6 +41,7 @@ const instructions = [
   '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
   '- How rooms connect, a route or distance across them, and where a better view is needed: draw_home with every room, or a place.',
+  '- What changed since the last scan, and which plans are stale: what_changed with the place, or an earlier and a later room. Say what was not looked at before what did not change.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
@@ -69,6 +71,7 @@ const fit = z.number().positive().describe('Length to fit, in metres.')
 const spot = z.array(z.number()).length(3).describe('[x, y, z] in metres in the scan, Y up.')
 const mostImageBytes = 650_000
 const mostSetBytes = 210_000
+const mostPairBytes = 400_000
 const videos =
   'An ordinary video is offered only from a folder the person added with ./kumo rooms folder add PATH --videos.'
 const measurement = { a: picks, b: picks, along, fit: fit.optional() }
@@ -670,6 +673,35 @@ function createServer() {
       attempt(async () => {
         const { jpeg, path: _, ...home } = await renderHome(request, undefined, 90)
         return show('home', 'drawn', jpeg, home)
+      }),
+  )
+  server.registerTool(
+    'what_changed',
+    {
+      description:
+        'Compare two recordings of one place: what moved, is gone, is new, is unsure, was not seen again, which walls and doors differ, and which saved names, plans, routes and readings still hold. Give place (its newest recording and the last one before it of the same rooms are taken), or place with earlier and later, or earlier and later alone. Each is a room, or for a place also a time such as 2027-01-05T09:30:00Z. Repeat say in order: what was not looked at comes first. Gone means its place was looked at and is empty. Not seen means nothing is known, so never call it gone or unchanged, and pass on what hid it. Only say that nothing changed about what both recordings saw. Unsure stays unsure: name both candidates. standing gives a verdict and a reason for each saved thing. check again means neither confirmed nor broken, so never call that plan fine. If say names a plan that was not checked, call this again with the recording it names as earlier. Nothing saved is changed. IDs belong to the recording they are listed under. The plan is in the coordinates of the earlier room; photographs are pairs, earlier on the left, numbered as in changes. Readings whose clock is unknown have no order: give the possible ones.',
+      annotations,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        earlier: z.string().optional(),
+        later: z.string().optional(),
+        sizes: z.array(z.record(z.string(), z.unknown())).max(10).optional().describe('References from measure in the earlier room.'),
+      }),
+    },
+    (request) =>
+      attempt(async () => {
+        for (const key of [request.earlier, request.later])
+          if (key?.includes('/')) throw new Refusal('invalid_argument', 'Choose a room name or ID from list_rooms, not a path.', 'request')
+        const { jpeg, pairs, unchanged, notCompared, picture: _, ...answer } = await renderChanges(request, { most: mostPairBytes, short: true })
+        const data = {
+          ...answer,
+          unchanged: { things: unchanged.things.length, walls: unchanged.walls, wallsNotSeenAgain: unchanged.wallsNotSeenAgain },
+          ...(notCompared ? { notCompared } : {}),
+          pairsFile: pairs ? await keepPicture('changes', answer.recordingId, Buffer.from(pairs, 'base64')) : null,
+        }
+        const shown = await show('changes', 'drawn', jpeg, data)
+        if (pairs) shown.content.push({ type: 'image', mimeType: Buffer.from(pairs, 'base64')[0] === 0x89 ? 'image/png' : 'image/jpeg', data: pairs })
+        return shown
       }),
   )
   server.registerTool(

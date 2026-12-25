@@ -1,0 +1,122 @@
+# See what changed
+
+“What changed since the last scan? Which parts of my plan are stale?” Scan the place again, all of it or a part. Kumo compares two recordings and says what moved, what is gone, what is new, what nobody looked at again, and which saved plans still hold.
+
+```sh
+./kumo changes Home
+./kumo changes Home home-1 home-5 --plan plan.png --photographs pairs.png
+./kumo changes home-1 home-5 --json
+```
+
+Give a [place](places.md), and Kumo takes its newest scan and the last one before it that walked through the same rooms. Name an earlier and a later one to choose, by room name, path or ID. In a place, a time such as `2027-01-05T09:30:00Z` takes the last scan made by then. The scans and everything you saved are only read. An AI app gets the same answer from `what_changed`.
+
+## Read the answer
+
+The first lines say what was **not** looked at. Read them before the rest: nothing is known about those things. Kumo says that nothing changed only about what both recordings saw.
+
+| Word | Meaning |
+| --- | --- |
+| `moved` | Its old place was seen empty later, its new place was seen empty before, and only this thing has its size and colour. An identical one swapped in would look the same |
+| `gone` | The later recording looked straight through the place where it stood |
+| `new` | The earlier recording looked straight through the place where it stands |
+| `same` | It stands where it stood, or the later recording saw the same shape and colour there |
+| `not seen` | One of the recordings did not look there, or something was in front. `hiddenBy` names what. The thing may still be there |
+| `unsure` | What was seen does not settle it. The answer names every candidate and why |
+| `closed now`, `open now` | A door, a wall or an opening that differs |
+
+**Gone needs seen empty space.** Kumo takes points on the surface of the thing and asks whether the later depth readings passed through at least half of them and met almost none. It asks again with the place moved by as much as the join and the scans may be off, and every answer must agree. A thing that is only out of view, or behind something, is `not seen`.
+
+Each change has photographs in pairs, taken from close to the same camera, with the place marked in both. Look at them before you act on a change.
+
+IDs such as `table-1` belong to the recording they are listed under. The `table-1` of the other recording may be another table.
+
+## The picture
+
+`--plan` draws the earlier plan with the changes on it, without colour, so it reads the same in grey.
+
+| Mark | Meaning |
+| --- | --- |
+| Pale box | Unchanged |
+| Dashed box, hollow number | Stood here. An arrow leads to where it stands now |
+| Dashed box with a cross | Gone |
+| Thick box, black number | New, or moved to here |
+| Dotted box | Unsure |
+| Thick double line in a wall | Closed now. A dashed line is open now |
+| Hatching, grey walls and thin boxes | Not looked at again |
+
+`--photographs` puts up to five pairs on one sheet, the earlier photograph on the left, with the numbers of the plan.
+
+## What still holds
+
+`standing` goes through what was saved: names given to things, [proposals](proposals.md) with their equipment, points and [routes](routes.md), [layouts](objects.md), sensor readings, the join itself and sizes you pass with `--size JSON_OR_FILE`. Each has a verdict, the reason, and what it rests on.
+
+| Verdict | Meaning |
+| --- | --- |
+| `still holds` | What it rests on was seen again and is unchanged, and its own place was seen again and is free |
+| `check again` | Nobody looked at it again, or only at part, so it is **neither confirmed nor broken** |
+| `no longer holds` | What it rests on moved or is gone, something stands in its place, or it runs through a door that is closed now |
+
+Nothing saved is changed or deleted. An earlier proposal, route or home plan opens exactly as before. Only plans made on the earlier recording are checked. The answer names plans made on other recordings of the place, and which recording to give as the earlier one. Kumo looks for changes along a route and does not work out its clearance again. Run `./kumo route` on a new scan for that. A plan drawn from the scan each time, such as [`plan`](plan.md), is not saved and is not listed.
+
+## How the two are joined
+
+In a place, Kumo uses the space mappings you saved. Without one it fits the two scans together itself and saves nothing. When many things moved, that fit can be refused. Then save one with [`places map-space`](places.md).
+
+- **A wrong join is refused.** When walls and unchanged things all seem shifted or turned the same way, the join is off and not the things: `join_in_doubt`. When too little agrees with the join, Kumo calls nothing gone, new or moved.
+- **A corrected mapping** makes home plans, routes and distances across recordings that used the old one stale. They are listed with the version they used. A proposal stays right inside its own recording, and the answer says how far its place in the home moved. `./kumo places show PLACE RECORDING --time S --space VERSION` still reads the old one.
+- **A camera that moved** ends the validity of its mapping. A mapping used outside that time is refused with `outside_validity`.
+
+## Sensor readings
+
+```sh
+./kumo readings add Home door.csv --source "Door sensor" --recording home-1 --point=-0.05,1,0
+./kumo readings clock "Door sensor" --zone=-05:00 --ahead 90 --within 5 --by measured --evidence "Compared with the kitchen clock"
+./kumo readings show "Door sensor"
+```
+
+A CSV file names its columns in the first line. A JSON file holds a list of objects with the same names.
+
+| Column | Meaning |
+| --- | --- |
+| `time` | Required. A date and time with or without its zone, or plain seconds |
+| `value` | Required. A number or a word |
+| `unit` | Or `--unit` for the whole file. Without either it stays unknown |
+| `recording` with `thing`, or with `x`, `y`, `z`, or alone | Where it was taken, in that recording's own metres. Or `--recording`, `--thing` and `--point` for the whole file |
+| `second` | The second of the recording at which that point was seen. Needed when its mapping covers only part of it |
+
+Kumo keeps the original file byte for byte with its checksum, and the mapping that placed each reading. The same file from the same source is added once. `remove` hides a set and `restore` brings it back.
+
+**The clock is never guessed.** A time without a zone, seconds without a start, or a sensor clock nobody compared with the clock of the place is `clock unknown`. State what you know with `readings clock`:
+
+- `--zone` for times without one, as hours from UTC. Kumo does not work out summer time.
+- `--zero` for the moment at which plain seconds start.
+- `--ahead` for how many seconds the sensor's clock is ahead, below zero when it is behind, and `--within` for the error of that.
+
+Each statement is a new version and keeps the earlier ones. For every reading and recording the answer lists the `possible` orders: `before`, `during` and `after`. Only one means it is decided. With a stated error that overlaps a recording, more than one stays, and Kumo says so. The recordings need [`map-clock`](places.md) with `--within` as well.
+
+## What it cannot tell
+
+- A thing shifted by less than about 12 cm counts as unchanged, and so does one turned on the spot. With a join worse than 6 cm the limit is twice its error.
+- Depth does not settle flat things such as papers, rugs and pictures. Kumo notices when the colour at their place differs and says `unsure`.
+- Kumo lists things by shape. Things that touch may be listed as one, and very small ones not at all. See [the inventory](inventory.md).
+- Depth passes through glass, so a glass thing can look gone.
+- Two scans are compared at a time. `notCompared` names the others in the place.
+
+## How far to trust it
+
+SWEEP
+
+## Refusals
+
+| Code | What to do |
+| --- | --- |
+| `unknown_alignment` | Kumo cannot tell how the two fit. Save a mapping with `places map-space` or film more of the same walls |
+| `join_in_doubt` | The join is off by the distance in the message. Correct it first |
+| `stale_alignment` | The join rests on a mapping that was corrected. Align that recording again |
+| `outside_validity` | The mapping holds for only part of the recording. Map the rest, or map it again with `--whole` |
+| `wrong_order` | The later recording was made first. Give them the other way round |
+| `nothing_to_compare`, `no_recording_then` | The place has no second scan, or none by that time |
+| `invalid_readings` | The file cannot be read. The message names the line |
+| `readings_damaged` | The kept original was changed. Add the file again |
+
+Readings are kept in `readings` inside `~/Library/Application Support/Kumo`, or inside `KUMO_HOME` when that is set.

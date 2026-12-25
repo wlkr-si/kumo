@@ -40,6 +40,7 @@ import { open as openRoom } from './open.ts'
 import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
+import { changes, readings } from './changes.ts'
 import { home } from './home.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
@@ -128,6 +129,10 @@ const usage = [
   '          what it stands on, the distance between two, and where a cable goes with trace --pixel or --thing.',
   '          name, merge, split, reject, undo and edit correct it with --by person|agent. The scan and its',
   '          measurements never change. history lists the corrections. See docs/inventory.md.',
+  '  ./kumo changes PLACE [EARLIER LATER] | EARLIER LATER  What moved, went, came or was not looked at, and which',
+  '          saved plans still hold  [--plan NEW.png] [--photographs NEW.png] [--size JSON_OR_FILE]... [--json]',
+  '  ./kumo readings list|add|show|clock|remove|restore  Sensor readings from a CSV or JSON file, with their',
+  '          place and clock. readings add PLACE FILE --source NAME. See docs/changes.md.',
   '  Filters   --confidence 0|1|2  --near 0.12  --far 5  --voxel 0.02  --stride 1  --frame N',
   '            --crop xmin,ymin,zmin,xmax,ymax,zmax  (metres)  --limit 2500000',
   `  Classes   ${classes.join(' ')}`,
@@ -209,6 +214,9 @@ const exitCodes: Record<string, number> = {
   corrections_unreadable: 8,
   corrections_unwritable: 8,
   corrections_busy: 8,
+  readings_not_found: 8,
+  readings_unreadable: 8,
+  readings_unwritable: 8,
   decode_failed: 7,
   missing_reference: 7,
   exact_frame_unavailable: 7,
@@ -808,6 +816,8 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   places: (argv) => (argv[0] === 'align' ? align(argv.slice(1)) : places(argv)),
   proposal,
   inventory,
+  changes,
+  readings,
   object,
   rooms,
   route,

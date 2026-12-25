@@ -364,6 +364,16 @@ func homeThings() -> [Thing] {
   return all
 }
 
+func laterHomeThings() -> [Thing] {
+  let shift = V(-1.2, 0, 0)
+  return homeThings().filter { $0.name != "pink block" }.map {
+    $0.name == "table of room A" ? $0.moved(shift) : $0
+  } + [
+    thing("crate", "object", box(V(-1.0, 0, 0.3), V(-0.6, 0.8, 1.0), 0x6b8e23)),
+    thing("closed door", "door", box(V(-0.02, 0, -0.45), V(0.02, 2.05, 0.45), 0x8d6e63, 7)),
+  ]
+}
+
 func apartThings() -> [Thing] {
   let c = 0xb9cdbb
   return [
@@ -423,6 +433,15 @@ let secondWalk = views([
   [1.7, 1.55, 0.2, 0, 1.1, -0.9], [1.7, 1.55, -0.2, 0, 1.2, 0.9],
   [2.3, 1.55, 0.0, 0, 0.6, -0.7], [2.3, 1.55, 0.0, 0, 0.6, 0.7],
   [1.2, 1.5, 0.0, 0.3, 0.3, -0.9], [1.2, 1.5, -0.2, 0.3, 0.6, 1.0],
+])
+
+let returnWalk = views([
+  [-3.2, 1.5, 1.0, -3.3, 0.6, -1.6], [-2.4, 1.55, 0.9, -3.0, 0.6, -1.6],
+  [-1.9, 1.5, 0.7, -2.2, 0.6, -1.7], [-2.6, 1.5, 0.3, -1.2, 0.2, -1.2],
+  [-2.5, 1.5, 0.0, -1.0, 0.2, -0.8], [-2.3, 1.45, -0.6, -0.9, 0.1, -0.8],
+  [-2.6, 1.5, -0.4, 0, 0.9, -0.3], [-2.4, 1.5, 0.1, 0, 1.0, 0.0],
+  [-2.5, 1.35, 0.7, -0.6, 0.5, 0.7], [-2.7, 1.35, 0.9, -0.4, 0.6, 0.6],
+  [-2.3, 1.5, -0.9, 0, 1.0, -1.2], [-2.6, 1.4, 0.8, -1.0, 0.3, 0.7],
 ])
 
 let apartWalk = views([
@@ -580,6 +599,11 @@ func catalogue(_ name: String) -> Scene? {
       space: "home", created: "2026-12-21T04:00:00Z",
       place: Place(degrees: 81, origin: V(-2.7, -0.11, 1.0)), things: homeThings(),
       views: unclearWalk, rooms: homeRooms, doorways: homeDoorways)
+  case "home-5":
+    return Scene(
+      space: "home", created: "2026-12-28T01:00:00Z",
+      place: Place(degrees: 128, origin: V(-1.4, -0.21, 0.8)), things: laterHomeThings(),
+      views: returnWalk, rooms: homeRooms, doorways: homeDoorways)
   case "equipment-1":
     return Scene(
       space: "equipment room", created: "2026-12-14T00:00:00Z",
@@ -993,6 +1017,33 @@ func record(_ name: String, _ scene: Scene, to url: Foundation.URL) throws -> [S
       "largestDepthDifferenceMetres": Double(repeatDepth), "differingColourBytes": repeatColour,
     ]
   }
+  if name == "home-5" {
+    let before = homeThings()
+    let status = { (value: String) in
+      things.filter {
+        $0["status"] as? String == value && !["floor", "wall"].contains($0["kind"] as! String)
+      }.map { $0["name"] as! String }
+    }
+    check(status("hidden").contains("blue block"), "The crate must hide the blue block")
+    check(status("seen").contains("crate"), "The crate must be seen")
+    truth["changesSince"] = [
+      "recording": "home-1",
+      "moved": scene.things.compactMap { thing -> [String: Any]? in
+        guard let old = before.first(where: { $0.name == thing.name }),
+          distance(old.centre, thing.centre) > 0.001
+        else { return nil }
+        return ["name": thing.name, "from": metres(old.centre), "to": metres(thing.centre)]
+      },
+      "gone": before.filter { old in !scene.things.contains { $0.name == old.name } }.map {
+        ["name": $0.name, "from": metres($0.centre)] as [String: Any]
+      },
+      "new": scene.things.filter { thing in !before.contains { $0.name == thing.name } }.map {
+        ["name": $0.name, "to": metres($0.centre)] as [String: Any]
+      },
+      "hidden": status("hidden"), "outsideView": status("outside view"),
+      "closed": ["the doorway between room A and room B"],
+    ]
+  }
   if name == "equipment-2" {
     let changed: [[String: Any]] = scene.things.compactMap { thing in
       let before = equipmentThings(storage: storageHome).first { $0.name == thing.name }!
@@ -1038,7 +1089,7 @@ func check(_ holds: Bool, _ message: @autoclosure () -> String) {
 @main struct Fixture {
   static func main() throws {
     let arguments = CommandLine.arguments
-    let names = "office home-1 home-2 home-3 home-4 equipment-1 equipment-2"
+    let names = "office home-1 home-2 home-3 home-4 home-5 equipment-1 equipment-2"
     guard arguments.count == 3, names.split(separator: " ").map(String.init).contains(arguments[1])
     else {
       print("Use fixture SCENE OUT.kumo, where SCENE is one of \(names).", to: &standardError)

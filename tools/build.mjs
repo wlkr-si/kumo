@@ -43,7 +43,7 @@ const office = scene('office', 'inherit').temp
 const fixture = gzipSync(readFileSync(office)).toString('base64')
 renameSync(office, 'dist/office.kumo')
 const recordings = {}
-for (const name of ['home-1', 'home-2', 'home-3', 'home-4', 'equipment-1', 'equipment-2']) {
+for (const name of ['home-1', 'home-2', 'home-3', 'home-4', 'home-5', 'equipment-1', 'equipment-2']) {
   const { temp, out } = scene(name, ['ignore', 'pipe', 'inherit'])
   recordings[name] = JSON.parse(out)
   renameSync(temp, `dist/${name}.kumo`)
