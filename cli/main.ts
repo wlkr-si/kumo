@@ -46,6 +46,7 @@ import { inventory } from './inventory.ts'
 import { object } from './object.ts'
 import { resolveInput, resolveScan, rooms } from './rooms.ts'
 import { route } from './route.ts'
+import { fit } from './fit.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
@@ -110,6 +111,9 @@ const usage = [
   '  ./kumo route ROOM PROPOSAL ALT[@REVISION] PATH [--compare ALT[@REVISION][/PATH]]  Length, what to buy',
   '          and what is in the way  [--slack METRES|PERCENT%] [--sold 1,2,3,5] [--radius METRES] [--clearance METRES]',
   '          Stretches are clear, touching, blocked or unknown. See docs/routes.md.',
+  '  ./kumo fit place ROOM PROPOSAL --file LAYOUTS.json  Put products in the room and say whether they fit.',
+  '  ./kumo fit check ROOM PROPOSAL LAYOUT[@REVISION] [OTHER] [--pictures NEW_FOLDER]  Compare one or two layouts',
+  '          before and after, on the plan and on a photograph. fit rules lists the assumptions. See docs/fit.md.',
   '  ./kumo object list|show|export|layout ROOM  Pick one object, export it and read back where it was moved.',
   '          Pick by ID, --box, --pixel or --ref. export takes --at room|base, --close and --whole-room.',
   '          layout ROOM ID MOVED.glb PROPOSAL ALTERNATIVE saves the move as a proposal. See docs/objects.md.',
@@ -802,6 +806,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   object,
   rooms,
   route,
+  fit,
   sheet,
   size,
   view,

@@ -1033,7 +1033,13 @@ type Candidate = {
   quality: number
 }
 
-async function closeLook(scan: Scan, items: Item[], geometry: Geometry | null, candidate: Candidate) {
+async function closeLook(
+  scan: Scan,
+  items: Item[],
+  geometry: Geometry | null,
+  candidate: Candidate,
+  asItWas: boolean,
+) {
   const { frame, turn, quality } = candidate
   const full = sizedTo(candidate.camera, limits.trialWidth)
   const extent = extentOf(full, items)
@@ -1051,8 +1057,8 @@ async function closeLook(scan: Scan, items: Item[], geometry: Geometry | null, c
     intrinsics: [fx, fy, cx - left, cy - top],
   }
   const layers = geometry ? [{ geometry, map: depthMap(part, geometry, null, true) }] : []
-  const whole = await depthRange(scan, frame, turn, camera)
-  const range = { ...whole, at: (x: number, y: number) => whole.at(x + left, y + top) }
+  const whole = asItWas ? await depthRange(scan, frame, turn, camera) : null
+  const range = whole ? { ...whole, at: (x: number, y: number) => whole.at(x + left, y + top) } : undefined
   const traces = traceAll(part, items, sightFrom(part, layers, { range }), { samples: limits.trialSamples })
   const seen = worth(traces)
   return showsNothing(traces) ? 0 : (seen.visible + limits.unknownWorth * seen.unknown) * quality
@@ -1063,6 +1069,7 @@ export async function chooseFrame(
   items: Item[],
   geometry: Geometry | null,
   asked?: number,
+  asItWas = true,
 ): Promise<ChosenFrame> {
   const few = some(items, limits.spreadItems)
   const points = few.map(keyPoints)
@@ -1162,7 +1169,7 @@ export async function chooseFrame(
         const at = project(camera, point)
         if (!at?.inside) return 0
         all++
-        const shown = reading(range, at.x, at.y, at.depth)
+        const shown = asItWas ? reading(range, at.x, at.y, at.depth) : 'clear'
         return shown === 'front' ? 0 : shown ? 1 : 0.6
       })
       const inside = mean((point) => (project(camera, point)?.inside ? 1 : 0))
@@ -1184,7 +1191,7 @@ export async function chooseFrame(
   const close = new Map<number, number>()
   const compare = async (candidates: Candidate[]) => {
     for (const one of candidates)
-      if (!close.has(one.frame)) close.set(one.frame, await closeLook(scan, items, geometry, one))
+      if (!close.has(one.frame)) close.set(one.frame, await closeLook(scan, items, geometry, one, asItWas))
   }
   const ranked = () =>
     inOrder

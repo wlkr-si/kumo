@@ -2,6 +2,7 @@ import { readSizeReference, requireRecording, type SizeReference } from './answe
 import { classes, type Scan, transform, type XYZ } from './capture.ts'
 import { damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
 import { nearestOnTriangle, readObjects } from './object.ts'
+import { partsOf, type Product, readWhere, storedProduct, type Where } from './product.ts'
 import { type OpenedScan, Refusal, sampleReference } from './recording.ts'
 import { fold } from './rooms.ts'
 import { pickEnd } from './size.ts'
@@ -48,13 +49,19 @@ export type Equipment = {
   yawDegrees?: number
   rotation?: Quaternion
   moves?: Moves
+  product?: Product
+  where?: Where
+  rests?: Rests
 }
+export const restSides = ['back', 'front', 'left', 'right', 'bottom', 'top'] as const
+export type Rests = Partial<Record<(typeof restSides)[number], string>>
 export type Freed = { at: XYZ; yawDegrees: number; width: number; height: number; depth: number }
 export type Moves = { object: string; at: XYZ; yawDegrees?: number; checked?: Freed }
+export type TakenOut = Omit<Moves, 'yawDegrees'>
 export type Point = { id: string; label: string } & Anchor
 export type Vertex = Anchor | { point: string } | { equipment: string; anchor: string }
 export type Path = { id: string; name: string; kind: string; vertices: Vertex[] }
-export type Document = { equipment: Equipment[]; points: Point[]; paths: Path[] }
+export type Document = { equipment: Equipment[]; points: Point[]; paths: Path[]; takeOut?: TakenOut[] }
 export type Revision = Document & { revision: number; createdAt: string }
 export type Recording = { recordingId: string; sha256: string; bytes: number }
 export type Header = {
@@ -246,11 +253,25 @@ function readEquipment(value: unknown, at: number): Equipment {
     'yawDegrees',
     'rotation',
     'moves',
+    'product',
+    'where',
+    'rests',
   ])
   const id = identifier(e.id, `equipment ${at}`)
   const where = `equipment "${id}"`
   if (!dimensionSources.includes(e.dimensionsFrom as Equipment['dimensionsFrom']))
     throw invalid(`${where} needs dimensionsFrom as ${dimensionSources.join(', ')}.`)
+  const product = e.product === undefined ? undefined : storedProduct(e.product, where)
+  if (
+    product &&
+    (['width', 'height', 'depth'] as const).some(
+      (key) => Math.abs(product.size[key].metres - (e[key] as number)) > 1e-6,
+    )
+  )
+    throw refuse(
+      'invalid_dimensions',
+      `${where} is not the size of its product. Change a product with ./kumo fit change or place_products, so the new number keeps where it came from.`,
+    )
   return {
     id,
     name: words(e.name, `the name of ${where}`),
@@ -262,6 +283,9 @@ function readEquipment(value: unknown, at: number): Equipment {
     anchor: anchorName(e.anchor, where),
     position: readAnchor(e.position, `The position of ${where}`),
     ...(e.moves === undefined ? {} : { moves: readMoves(e.moves, where) }),
+    ...(product ? { product } : {}),
+    ...(e.where === undefined ? {} : { where: readWhere(e.where, `${where} where`) }),
+    ...(e.rests === undefined ? {} : { rests: readRests(e.rests, where) }),
     ...readRotation(e, where),
   }
 }
@@ -276,6 +300,16 @@ function readMoves(value: unknown, where: string): Moves {
     at: coordinates(m.at, `${where} moves`),
     ...(yaw === undefined ? {} : { yawDegrees: tidy(yaw) }),
   }
+}
+
+function readRests(value: unknown, where: string): Rests {
+  const r = record(value, `${where} rests`, [...restSides])
+  return Object.fromEntries(Object.entries(r).map(([side, on]) => [side, identifier(on, `${where} rests`)]))
+}
+
+function readTaken(value: unknown, at: number): TakenOut {
+  const t = record(value, `takeOut ${at}`, ['object', 'at', 'checked'])
+  return { object: identifier(t.object, `takeOut ${at}`), at: coordinates(t.at, `takeOut ${at}`) }
 }
 
 function readPoint(value: unknown, at: number): Point {
@@ -314,18 +348,32 @@ function readPath(value: unknown, at: number): Path {
 export const empty: Document = { equipment: [], points: [], paths: [] }
 
 export function readDocument(value: Record<string, unknown>, base: Document = empty): Document {
-  const given = <K extends keyof Document>(key: K, read: (v: unknown, at: number) => Document[K][number]) =>
+  const given = <K extends 'equipment' | 'points' | 'paths'>(
+    key: K,
+    read: (v: unknown, at: number) => Document[K][number],
+  ) =>
     value[key] === undefined ? base[key] : list(value[key], key, proposalLimits.items).map(read)
-  const document = {
+  const takeOut =
+    value.takeOut === undefined
+      ? (base.takeOut ?? [])
+      : list(value.takeOut, 'takeOut', proposalLimits.items).map(readTaken)
+  const document: Document = {
     equipment: given('equipment', readEquipment) as Equipment[],
     points: given('points', readPoint) as Point[],
     paths: given('paths', readPath) as Path[],
+    ...(takeOut.length ? { takeOut } : {}),
   }
   const moved = new Set<string>()
+  for (const { object } of takeOut) {
+    if (moved.has(object)) throw invalid(`Observed object "${object}" is taken out twice.`)
+    moved.add(object)
+  }
   for (const { moves } of document.equipment) {
     if (!moves) continue
     if (moved.has(moves.object))
-      throw invalid(`Observed object "${moves.object}" is moved twice. One alternative puts it in one place.`)
+      throw invalid(
+        `Observed object "${moves.object}" is moved twice, or moved and taken out. One alternative puts it in one place.`,
+      )
     moved.add(moves.object)
   }
   const seen = new Set<string>()
@@ -349,10 +397,10 @@ export function readDocument(value: Record<string, unknown>, base: Document = em
   return document
 }
 
-export const content = ({ equipment, points, paths }: Document) =>
-  JSON.stringify({ equipment, points, paths }, (key, value) => (key === 'checked' ? undefined : value))
+export const content = ({ equipment, points, paths, takeOut }: Document) =>
+  JSON.stringify({ equipment, points, paths, takeOut }, (key, value) => (key === 'checked' ? undefined : value))
 
-function quaternion(e: Equipment): Quaternion {
+function quaternion(e: Pick<Equipment, 'rotation' | 'yawDegrees'>): Quaternion {
   if (e.rotation) return e.rotation
   const half = ((e.yawDegrees ?? 0) * radians) / 2
   return [0, Math.sin(half), 0, Math.cos(half)]
@@ -379,7 +427,12 @@ export function sameDocument(before: Document, after: Document) {
     return { ...rest, ...(rotation ? { rotation } : { yawDegrees }) }
   })
   const ordered = (d: Document) =>
-    content({ equipment: byId(d.equipment), points: byId(d.points), paths: byId(d.paths) })
+    content({
+      equipment: byId(d.equipment),
+      points: byId(d.points),
+      paths: byId(d.paths),
+      ...(d.takeOut ? { takeOut: [...d.takeOut].sort((a, b) => a.object.localeCompare(b.object)) } : {}),
+    })
   return ordered(before) === ordered({ ...after, equipment })
 }
 
@@ -418,16 +471,19 @@ function nearestSurface(triangles: ReturnType<typeof solidTriangles>, p: XYZ) {
   return best
 }
 
-async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Scan) {
-  const claims = equipment.flatMap((e) => (e.moves ? [{ id: e.id, moves: e.moves }] : []))
+async function checkMoves({ equipment, takeOut = [] }: Document, opened: OpenedScan, scan: Scan) {
+  const claims: { says: string; moves: Moves }[] = [
+    ...equipment.flatMap((e) => (e.moves ? [{ says: `Equipment "${e.id}" moves`, moves: e.moves }] : [])),
+    ...takeOut.map((moves) => ({ says: 'takeOut names', moves })),
+  ]
   if (!claims.length) return
   const { objects } = await readObjects(opened, scan)
-  for (const { id, moves } of claims) {
+  for (const { says, moves } of claims) {
     const found = objects.find((object) => object.id === moves.object)
     if (!found)
       throw refuse(
         'unknown_object',
-        `Equipment "${id}" moves "${moves.object}", which is not an object in this recording. Run ./kumo object list, or leave moves out.`,
+        `${says} "${moves.object}", which is not an object in this recording. Run ./kumo object list to see them.`,
         { objects: objects.map((object) => object.id) },
       )
     const off = Math.hypot(...found.box.base.map((v, k) => v - moves.at[k]))
@@ -435,7 +491,7 @@ async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Sca
     if (!(off <= most))
       throw refuse(
         'unsupported_observation',
-        `Equipment "${id}" says "${moves.object}" stood at ${JSON.stringify(moves.at)}, ${metres(off)} m from where it was scanned, ${JSON.stringify(found.box.base)}. Use that place.`,
+        `${says} "${moves.object}" at ${JSON.stringify(moves.at)}, ${metres(off)} m from where it was scanned, ${JSON.stringify(found.box.base)}. Use that place.`,
         { claimed: moves.at, supported: found.box.base, offMetres: metres(off), toleranceMetres: most },
       )
     const { base: at, yawDegrees, width, height, depth } = found.box
@@ -445,7 +501,7 @@ async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Sca
     if (!(offDegrees <= mostDegrees))
       throw refuse(
         'unsupported_observation',
-        `Equipment "${id}" says "${moves.object}" was turned ${moves.yawDegrees} degrees, ${tidy(offDegrees)} from how it was scanned, ${yawDegrees}. Use that turn, or leave moves.yawDegrees out.`,
+        `${says} "${moves.object}" turned ${moves.yawDegrees} degrees, ${tidy(offDegrees)} from how it was scanned, ${yawDegrees}. Use that turn, or leave moves.yawDegrees out.`,
         {
           claimed: moves.yawDegrees,
           supported: yawDegrees,
@@ -453,7 +509,7 @@ async function checkMoves({ equipment }: Document, opened: OpenedScan, scan: Sca
           toleranceDegrees: mostDegrees,
         },
       )
-    moves.yawDegrees ??= yawDegrees
+    if (!takeOut.includes(moves)) moves.yawDegrees ??= yawDegrees
     moves.checked = { at, yawDegrees, width, height, depth }
   }
 }
@@ -523,7 +579,9 @@ export async function checkAnchors(document: Document, opened: OpenedScan, scan:
   return result
 }
 
-function boxOf(e: Equipment) {
+type Boxed = Pick<Equipment, 'width' | 'height' | 'depth' | 'anchor' | 'position' | 'yawDegrees' | 'rotation'>
+
+function boxOf(e: Boxed) {
   const [x, y, z, w] = quaternion(e)
   const turn = [
     [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)],
@@ -553,10 +611,47 @@ const cornersOf = (size: XYZ, place: (local: XYZ) => XYZ) =>
     place([0, 1, 2].map((k) => (i & (1 << k) ? 0.5 : -0.5) * size[k]) as XYZ),
   )
 
-function freedBy({ rotation: _, ...e }: Equipment, { at, ...observed }: Freed) {
+function freedBy({ rotation: _, ...e }: Pick<Equipment, 'rotation'>, { at, ...observed }: Freed) {
   const position = { at, status: 'observed' as const }
   const { size, place } = boxOf({ ...e, ...observed, anchor: 'bottom', position })
   return cornersOf(size, place)
+}
+
+const takenBox = (checked: Freed) => freedBy({}, checked)
+
+type PlacedPart = Record<'width' | 'height' | 'depth', number> & {
+  name: string
+  from: string
+  colour?: string
+  centre: XYZ
+  pose: number[]
+  corners: XYZ[]
+}
+
+function partsPlaced(
+  e: Equipment,
+  size: XYZ,
+  place: (local: XYZ) => XYZ,
+  pose: number[],
+): { parts?: PlacedPart[]; colour?: string; light?: string } {
+  if (!e.product) return {}
+  const parts = partsOf(e.product).map(({ name, at, size: own, from, colour }) => {
+    const middle = at.map((v, k) => v + own[k] / 2 - size[k] / 2) as XYZ
+    const centre = place(middle)
+    return {
+      name,
+      from,
+      ...(colour ? { colour } : {}),
+      width: own[0],
+      height: own[1],
+      depth: own[2],
+      centre,
+      pose: [...pose.slice(0, 12), ...centre, 1],
+      corners: cornersOf(own, (local) => place(local.map((v, k) => v + middle[k]) as XYZ)),
+    }
+  })
+  const { colour, light } = e.product
+  return { parts, ...(colour ? { colour } : {}), ...(light ? { light: light.colour } : {}) }
 }
 
 export function geometryOf(document: Document) {
@@ -580,6 +675,7 @@ export function geometryOf(document: Document) {
       yawDegrees: upright ? tidy(((((yaw + 180) % 360) + 360) % 360) - 180) : null,
       pose,
       corners: cornersOf(size, place),
+      ...partsPlaced(e, size, place, pose),
       ...(e.moves?.checked ? { moves: { ...e.moves, corners: freedBy(e, e.moves.checked) } } : {}),
     }
   })
@@ -615,7 +711,11 @@ export function geometryOf(document: Document) {
     const weakEvidence = [...new Set(line.flatMap((v) => v.weakEvidence))].sort()
     return { id, name, kind, status, weakEvidence, lengthMetres: metres(length), vertices: line }
   })
-  return { surface: 'proposed' as const, boxes, points, paths }
+  const takeOut = (document.takeOut ?? []).map(({ object, checked }) => ({
+    object,
+    ...(checked ? { corners: takenBox(checked) } : {}),
+  }))
+  return { surface: 'proposed' as const, boxes, points, paths, ...(takeOut.length ? { takeOut } : {}) }
 }
 
 const apart = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
@@ -624,7 +724,7 @@ const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify
 export function compare(from: Document, to: Document) {
   const a = geometryOf(from),
     b = geometryOf(to)
-  type Item = { type: 'equipment' | 'point' | 'path'; id: string }
+  type Item = { type: 'equipment' | 'point' | 'path' | 'takeOut'; id: string }
   const added: Item[] = [],
     removed: Item[] = []
   const moved: (Item & Record<string, unknown>)[] = [],
@@ -666,6 +766,7 @@ export function compare(from: Document, to: Document) {
       ['status', x.position.status, y.position.status],
       ['source', x.position.source, y.position.source],
       ['moves', x.moves, y.moves],
+      ['product', x.product, y.product],
     ])
   })
   pair('point', from.points, to.points, (x, y, item) => {
@@ -699,6 +800,8 @@ export function compare(from: Document, to: Document) {
       ['route', JSON.parse(content({ ...empty, paths: [x] })), JSON.parse(content({ ...empty, paths: [y] }))],
     ])
   })
+  const out = (d: Document) => (d.takeOut ?? []).map(({ object: id }) => ({ id }))
+  pair('takeOut', out(from), out(to), () => undefined)
   const same = [added, removed, moved, resized, turned, changed].every((all) => !all.length)
   return { same, added, removed, moved, resized, turned, changed }
 }
@@ -732,6 +835,8 @@ export function edited(document: Document, edits: unknown): Document {
         continue
       }
       if (e.to !== undefined) item.position = e.to
+      delete item.where
+      delete item.rests
       if (turns) {
         delete item.yawDegrees
         delete item.rotation
