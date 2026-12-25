@@ -12,16 +12,13 @@ import {
 } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { alignRecordings, readForAlignment, requirePlaced, requireUncircular } from '../core/align.ts'
+import { requirePlaced, requireUncircular } from '../core/align.ts'
 import { answerSize, readSizeReference } from '../core/answer.ts'
 import type { XYZ } from '../core/capture.ts'
 import { type Compared, compare, type Join, shortened, type Side, tell } from '../core/changes.ts'
 import { type Correction, type Measured, type Planned, standings, type Taken } from '../core/standing.ts'
-import { applied, type Notes, readNotes } from '../core/corrections.ts'
 import { drawChanges, pairSheet } from '../core/drawchanges.ts'
 import { svg } from '../core/drawing.ts'
-import { damagedNote, damagedSections } from '../core/geometry.ts'
-import { boxOf, instances, measured } from '../core/inventory.ts'
 import {
   type Author,
   added,
@@ -60,6 +57,7 @@ import { keepScans } from './kept.ts'
 import { listPlaces, places, placesHolding } from './places.ts'
 import { listProposals, showProposal } from './proposal.ts'
 import { findScan, listRooms, settingsFolder, takeLock } from './rooms.ts'
+import { type Apart, apart, type Fit, listing } from './side.ts'
 import { withTemporaryDirectory } from './temporary.ts'
 
 const help =
@@ -247,13 +245,9 @@ async function savedJoin(place: { id: string }, before: Chosen, after: Chosen): 
   }
 }
 
-async function computedJoin(before: Side, after: Side): Promise<Join> {
+async function computedJoin(before: Chosen, after: Chosen, fit: Promise<Fit>): Promise<Join> {
   try {
-    const [from, to] = [
-      await readForAlignment(after.scan, after.opened.recordingId),
-      await readForAlignment(before.scan, before.opened.recordingId),
-    ]
-    const { transform, uncertainty } = alignRecordings(from, to)
+    const { transform, uncertainty } = await fit
     const { metresAtPivot, degrees, pivot } = uncertainty
     const within = (later: XYZ) => {
       const at = [0, 1, 2].map(
@@ -365,55 +359,50 @@ const joined = (a: number[], b: number[]) =>
     [0, 1, 2, 3].reduce((sum, k) => sum + a[4 * k + (i % 4)] * b[4 * Math.floor(i / 4) + k], 0),
   )
 
-async function notesOf(recordingId: string): Promise<Notes | null> {
-  let raw: string
-  try {
-    raw = await readFile(join(settingsFolder(), 'things', `${recordingId}.json`), 'utf8')
-  } catch (e) {
-    if (errorCode(e) === 'ENOENT') return null
-    throw new Refusal(
-      'corrections_unreadable',
-      `Kumo cannot read its names and corrections (${errorCode(e)}).`,
-      'request',
-    )
-  }
-  let value: unknown = null
-  try {
-    value = JSON.parse(raw)
-  } catch {}
-  return readNotes(value, recordingId)
-}
+type Opened = Chosen & { opened: Side['opened']; scan: Side['scan'] }
 
-function withSide<T>({ path, name, recordingId }: Chosen, use: (side: Side, notes: string[]) => Promise<T>) {
-  return withScan(path, async ({ opened, scan }) => {
-    if (opened.recordingId !== recordingId)
+function withRoom<T>(chosen: Chosen, use: (room: Opened) => Promise<T>) {
+  return withScan(chosen.path, async ({ opened, scan }) => {
+    if (opened.recordingId !== chosen.recordingId)
       throw new Refusal(
         'recording_conflict',
-        `The file of ${name} is a different recording now. Link the right one again.`,
+        `The file of ${chosen.name} is a different recording now. Link the right one again.`,
         'request',
       )
-    const base = await instances(opened, scan)
-    const kept = await notesOf(recordingId)
-    const hash = createHash('sha256')
-    if (kept)
-      for (let at = 0; at < scan.source.size; at += 1 << 23)
-        hash.update(await scan.source.bytes(at, Math.min(1 << 23, scan.source.size - at)))
-    const same = !!kept && kept.recording.sha256 === hash.digest('hex')
-    const found = applied(base.cloud, base.all, same ? kept.edits : [], (points) => boxOf(base, points))
-    const damaged = scan.meshes.length ? await damagedSections(scan).catch(() => 0) : 0
-    const notes = [
-      ...(kept && !same
-        ? [`Names given to things in ${name} were made on a different copy, so they were not used.`]
-        : []),
-      ...(damaged ? [`${name}: ${damagedNote(damaged)} Things there may be missing.`] : []),
-    ]
-    const inventory = {
-      ...(await measured(opened, scan, base, found.all)),
-      names: found.names,
-      rejected: found.rejected,
-    }
-    return use({ name, opened, scan, inventory }, notes)
+    return use({ ...chosen, opened, scan })
   })
+}
+
+function withSide<T>(chosen: Chosen, use: (side: Side) => Promise<T>) {
+  return withRoom(chosen, async ({ name, opened, scan }) => {
+    const { inventory } = await (await listing(chosen, opened, scan)).made
+    return use({ name, opened, scan, inventory })
+  })
+}
+
+function withSides<T>(
+  first: Chosen,
+  second: Chosen,
+  use: (before: Side, after: Side, notes: string[]) => Promise<T>,
+) {
+  return withRoom(first, (one) =>
+    withRoom(second, async (two) => {
+      const later = await listing(second, two.opened, two.scan, true)
+      const both = async () => {
+        const earlier = await listing(first, one.opened, one.scan)
+        return [await earlier.made, await later.made]
+      }
+      const [a, b] = await both().catch((e) => {
+        later.stop()
+        throw e
+      })
+      return use(
+        { name: one.name, opened: one.opened, scan: one.scan, inventory: a.inventory },
+        { name: two.name, opened: two.opened, scan: two.scan, inventory: b.inventory },
+        [...a.notes, ...b.notes],
+      )
+    }),
+  )
 }
 
 async function plansElsewhere(held: InPlace | null, besides: Chosen) {
@@ -612,136 +601,133 @@ export async function renderChanges(request: ChangesRequest, { plan, photographs
         throw e
       })
     : null
-  return withSide(first, (before, notesA) =>
-    withSide(second, async (after, notesB) => {
-      const marked = landmarks ? await markedJoin(before, after, landmarks) : null
-      const join = marked?.join ?? saved ?? (await computedJoin(before, after))
-      const compared = await compare(before, after, join)
-      if (target && !compared.relation.confirmed)
-        throw new Refusal(
-          'landmarks_not_confirmed',
-          'Too few walls and things agree with these landmarks, so the fit was not saved. Check them, or give more.',
-          'unavailable',
-        )
-      const kept =
-        marked && target && place && landmarks
-          ? await saveMarked(place, second, target, landmarks, marked.fit, request.save === 'dry-run')
-          : null
-      const { list, say } = tell(compared)
-      const { planned, skipped } = await plansOn(first.path, first.name)
-      const elsewhere = await plansElsewhere(held, first)
-      const stored = place ? await loadSets() : { sets: [], damaged: [] }
-      const live = stored.sets.filter((s) => s.placeId === place?.id && !s.removedAt)
-      const unread = stored.damaged.map(
-        (id) =>
-          `Not checked: ${id}, a set of sensor readings that may belong here, because its record is damaged. It was left alone. Add its file again with ./kumo readings add.`,
+  const fitting = landmarks || saved ? null : apart<Fit>({ do: 'fit', from: second.path, to: first.path })
+  return withSides(first, second, async (before, after, notes) => {
+    const marked = landmarks ? await markedJoin(before, after, landmarks) : null
+    const join = marked?.join ?? saved ?? (await computedJoin(first, second, (fitting as Apart<Fit>).made))
+    const compared = await compare(before, after, join)
+    if (target && !compared.relation.confirmed)
+      throw new Refusal(
+        'landmarks_not_confirmed',
+        'Too few walls and things agree with these landmarks, so the fit was not saved. Check them, or give more.',
+        'unavailable',
       )
-      const sets = (
-        await Promise.all(
-          live.map(async (s) => {
-            try {
-              return [{ ...s, rows: await rowsOf(s) }]
-            } catch (e) {
-              if (!(e instanceof Refusal)) throw e
-              unread.push(`Not checked: the readings of ${s.source}. ${e.issue.message}`)
-              return []
-            }
-          }),
-        )
-      ).flat()
-      const taken = sets.flatMap((s) =>
-        s.spots.flatMap(({ recordingId, thing, point, mapping }): Taken[] =>
-          recordingId === first.recordingId && (thing || point)
-            ? [
-                {
-                  what: `The place where ${s.source} was read${thing ? `, ${thing}` : point ? `, ${point.join(', ')}` : ''}`,
-                  ...(thing ? { thing } : {}),
-                  ...(point ? { point } : {}),
-                  mapping,
-                  reference: { readings: s.id, source: s.source },
-                },
-              ]
-            : [],
-        ),
+    const kept =
+      marked && target && place && landmarks
+        ? await saveMarked(place, second, target, landmarks, marked.fit, request.save === 'dry-run')
+        : null
+    const { list, say } = tell(compared)
+    const { planned, skipped } = await plansOn(first.path, first.name)
+    const elsewhere = await plansElsewhere(held, first)
+    const stored = place ? await loadSets() : { sets: [], damaged: [] }
+    const live = stored.sets.filter((s) => s.placeId === place?.id && !s.removedAt)
+    const unread = stored.damaged.map(
+      (id) =>
+        `Not checked: ${id}, a set of sensor readings that may belong here, because its record is damaged. It was left alone. Add its file again with ./kumo readings add.`,
+    )
+    const sets = (
+      await Promise.all(
+        live.map(async (s) => {
+          try {
+            return [{ ...s, rows: await rowsOf(s) }]
+          } catch (e) {
+            if (!(e instanceof Refusal)) throw e
+            unread.push(`Not checked: the readings of ${s.source}. ${e.issue.message}`)
+            return []
+          }
+        }),
       )
-      const notChecked = [...skipped, ...elsewhere, ...unread]
-      const standing = await standings(compared, {
-        planned,
-        sizes: await sizesOn(before, request.sizes ?? []),
-        taken,
-        corrections: await correctionsIn(place, [first.recordingId, second.recordingId]),
-      })
-      const told = short ? shortened(list) : { shown: list, leftOut: 0 }
-      const title = `What changed${place ? ` in ${place.name}` : ''}`
-      const dated = (c: Chosen) => `${c.name}${c.created ? ` (${c.created.slice(0, 10)})` : ''}`
-      const { drawing, camera } = drawChanges(
-        compared,
-        list,
-        title,
-        `${dated(first)} and then ${dated(second)}, in the coordinates of ${first.name}`,
-      )
-      const drawn = plan === false ? undefined : await drawPlan(drawing, plan, most)
-      const sheet = pairSheet(compared, list)
-      const pairs =
-        photographs === false || !sheet.panels.length
-          ? undefined
-          : await drawPairs(compared, sheet, photographs, most)
-      const about = (c: Chosen, s: Side) => ({
-        name: c.name,
-        recordingId: c.recordingId,
-        recordedAt: c.created,
-        frames: s.scan.frames.length,
-      })
-      return {
-        jpeg: drawn,
-        pairs,
-        recordingId: second.recordingId,
-        ...(place ? { place } : {}),
-        earlier: about(first, before),
-        later: about(second, after),
-        order,
-        say: [...say, ...notChecked, ...(order.decided ? [] : [order.say]), ...notesA, ...notesB].map(
-          oneLine,
-        ),
-        changes: told.shown.map((t) => entry(compared, t)),
-        ...(told.leftOut ? { changesLeftOut: told.leftOut } : {}),
-        unchanged: unchangedIn(compared),
-        standing,
-        ...(notChecked.length ? { notChecked } : {}),
-        ...(sets.length ? { readings: sets.map((s) => briefSet(s, [first, second], compared)) } : {}),
-        ...(notCompared.length
-          ? {
-              notCompared: {
-                recordings: notCompared,
-                message: 'Only two recordings are compared at a time. Name another pair to compare these.',
+    ).flat()
+    const taken = sets.flatMap((s) =>
+      s.spots.flatMap(({ recordingId, thing, point, mapping }): Taken[] =>
+        recordingId === first.recordingId && (thing || point)
+          ? [
+              {
+                what: `The place where ${s.source} was read${thing ? `, ${thing}` : point ? `, ${point.join(', ')}` : ''}`,
+                ...(thing ? { thing } : {}),
+                ...(point ? { point } : {}),
+                mapping,
+                reference: { readings: s.id, source: s.source },
               },
+            ]
+          : [],
+      ),
+    )
+    const notChecked = [...skipped, ...elsewhere, ...unread]
+    const standing = await standings(compared, {
+      planned,
+      sizes: await sizesOn(before, request.sizes ?? []),
+      taken,
+      corrections: await correctionsIn(place, [first.recordingId, second.recordingId]),
+    })
+    const told = short ? shortened(list) : { shown: list, leftOut: 0 }
+    const title = `What changed${place ? ` in ${place.name}` : ''}`
+    const dated = (c: Chosen) => `${c.name}${c.created ? ` (${c.created.slice(0, 10)})` : ''}`
+    const { drawing, camera } = drawChanges(
+      compared,
+      list,
+      title,
+      `${dated(first)} and then ${dated(second)}, in the coordinates of ${first.name}`,
+    )
+    const drawn = plan === false ? undefined : await drawPlan(drawing, plan, most)
+    const sheet = pairSheet(compared, list)
+    const pairs =
+      photographs === false || !sheet.panels.length
+        ? undefined
+        : await drawPairs(compared, sheet, photographs, most)
+    const about = (c: Chosen, s: Side) => ({
+      name: c.name,
+      recordingId: c.recordingId,
+      recordedAt: c.created,
+      frames: s.scan.frames.length,
+    })
+    return {
+      jpeg: drawn,
+      pairs,
+      recordingId: second.recordingId,
+      ...(place ? { place } : {}),
+      earlier: about(first, before),
+      later: about(second, after),
+      order,
+      say: [...say, ...notChecked, ...(order.decided ? [] : [order.say]), ...notes].map(oneLine),
+      changes: told.shown.map((t) => entry(compared, t)),
+      ...(told.leftOut ? { changesLeftOut: told.leftOut } : {}),
+      unchanged: unchangedIn(compared),
+      standing,
+      ...(notChecked.length ? { notChecked } : {}),
+      ...(sets.length ? { readings: sets.map((s) => briefSet(s, [first, second], compared)) } : {}),
+      ...(notCompared.length
+        ? {
+            notCompared: {
+              recordings: notCompared,
+              message: 'Only two recordings are compared at a time. Name another pair to compare these.',
+            },
+          }
+        : {}),
+      ...(held?.others ? { withoutScale: held.others } : {}),
+      join: {
+        how: join.how,
+        mappings: join.mappings,
+        laterToEarlier: join.toEarlier.map((v) => tidy(v, 6)),
+        withinMetres: join.within([0, 0, 0]),
+        ...(marked
+          ? {
+              landmarks: marked.fit.pairs,
+              medianMetres: marked.fit.medianMetres,
+              worstMetres: marked.fit.worstMetres,
+              error: {
+                metresAtPivot: marked.fit.uncertaintyMetres,
+                degrees: marked.fit.uncertaintyDegrees,
+                pivot: spot(marked.fit.pivot),
+              },
+              saved: kept,
             }
           : {}),
-        ...(held?.others ? { withoutScale: held.others } : {}),
-        join: {
-          how: join.how,
-          mappings: join.mappings,
-          laterToEarlier: join.toEarlier.map((v) => tidy(v, 6)),
-          withinMetres: join.within([0, 0, 0]),
-          ...(marked
-            ? {
-                landmarks: marked.fit.pairs,
-                medianMetres: marked.fit.medianMetres,
-                worstMetres: marked.fit.worstMetres,
-                error: {
-                  metresAtPivot: marked.fit.uncertaintyMetres,
-                  degrees: marked.fit.uncertaintyDegrees,
-                  pivot: spot(marked.fit.pivot),
-                },
-                saved: kept,
-              }
-            : {}),
-        },
-        picture: { camera, coordinates: `${first.name}, the earlier recording` },
-        ...(pairs ? { photographs: sheet.shown } : {}),
-      }
-    }),
-  )
+      },
+      picture: { camera, coordinates: `${first.name}, the earlier recording` },
+      ...(pairs ? { photographs: sheet.shown } : {}),
+    }
+  }).finally(() => fitting?.stop())
 }
 
 async function drawPlan(drawing: Parameters<typeof svg>[0], out: string | undefined, most?: number) {

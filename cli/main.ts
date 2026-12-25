@@ -2,6 +2,7 @@ import { constants, copyFileSync } from 'node:fs'
 import { type FileHandle, lstat, mkdir, open, stat, writeFile } from 'node:fs/promises'
 import { join, resolve, extname } from 'node:path'
 import { parseArgs } from 'node:util'
+import { isMainThread } from 'node:worker_threads'
 import { classes, metadata, observations, photo, requireValue, type Source } from '../core/capture.ts'
 import {
   annexBFrames,
@@ -843,4 +844,4 @@ async function start() {
     else throw e
   }
 }
-start().catch((e) => (e instanceof Refusal ? refuse(e.issue, e.details) : fail(e.message)))
+if (isMainThread) start().catch((e) => (e instanceof Refusal ? refuse(e.issue, e.details) : fail(e.message)))
