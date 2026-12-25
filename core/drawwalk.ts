@@ -139,7 +139,7 @@ function keyRow(keys: Key[], y: number, size: number, width: number): Mark[] {
   return marks
 }
 
-export type Told = { recordings: string[]; layouts: string[]; taken: string[] }
+export type Told = { recordings: string[]; layouts: string[]; taken: string }
 
 function shorten(text: string, size: number, width: number, bold = false) {
   if (textWidth(text, size, bold) <= width) return text
@@ -177,7 +177,7 @@ export function drawStation(
     which === 'detailed'
       ? `Drawn from the scan${recordings.length > 1 ? 's' : ''} ${listed(recordings)}. Not a photograph.`
       : `Simplified from the scan: flat walls and plain blocks, not a photograph.${small ? ` ${small} left out.` : ''}`
-  const gone = taken.length ? ` Taken out: ${listed(taken)}.` : ''
+  const gone = taken ? ` Taken out: ${taken}.` : ''
   const y = height + 30
   const heading = `${n} of ${total}  ${name}`
   const beside = textWidth(heading, page.title, true) + right + 3 * page.left < width
@@ -201,7 +201,8 @@ function moved(mark: Mark, dx: number, dy: number): Mark {
   return { ...mark, at: to(mark.at) }
 }
 
-export function drawStrip(stations: Station[], scenes: Scene[], title: string, { layouts }: Told): Sheet {
+export function drawStrip(all: Station[], shownStops: number[], scenes: Scene[], title: string, { layouts }: Told): Sheet {
+  const stations = shownStops.map((n) => ({ ...all[n], n }))
   const columns = scenes.flatMap((scene) => (['detailed', 'architectural'] as const).map((which) => ({ scene, which })))
   const inRow = scenes.length > 1 || stations.length < 4 ? 1 : 2
   const across = inRow * columns.length
@@ -221,7 +222,7 @@ export function drawStrip(stations: Station[], scenes: Scene[], title: string, {
     const camera = cellSized(station.camera, wide)
     const y0 = top + Math.floor(n / inRow) * (high + page.label) + page.label - 8
     const x0 = page.left + (n % inRow) * columns.length * (wide + page.gap)
-    marks.push({ kind: 'text', at: [x0, y0 - 16], text: shorten(`${n + 1}  ${station.name}`, 20, columns.length * wide, true), size: 20, bold: true, color: ink.text })
+    marks.push({ kind: 'text', at: [x0, y0 - 16], text: shorten(`${station.n + 1}  ${station.name}`, 20, columns.length * wide, true), size: 20, bold: true, color: ink.text })
     for (const [s, scene] of scenes.entries()) {
       const both = look(camera, scene)
       for (const [w, which] of (['detailed', 'architectural'] as const).entries()) {

@@ -136,17 +136,22 @@ export function paint<P extends Pick<Render, 'rgba' | 'depth'>>(
               Math.min(height - 1, Math.ceil(Math.max(...inside.map((p) => p.y)))),
             ]
       const colour = rgb(colours[n])
+      const ray = [0, 0, 0]
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++) {
-          const [rx, ry] = [(x - cx) / fx, (cy - y) / fy]
-          const ray = [0, 1, 2].map((k) => m[k] * rx + m[4 + k] * ry - m[8 + k])
+          const rx = (x - cx) / fx,
+            ry = (cy - y) / fy
+          ray[0] = m[0] * rx + m[4] * ry - m[8]
+          ray[1] = m[1] * rx + m[5] * ry - m[9]
+          ray[2] = m[2] * rx + m[6] * ry - m[10]
           let enter = camera.near,
             leave = Infinity,
             face = 0
           for (let k = 0; k < 3; k++) {
             const along = dot(axes[k], ray)
             const step = Math.abs(along) < 1e-9 ? 1e-9 : along
-            const [a, b] = [(-half[k] - from[k]) / step, (half[k] - from[k]) / step]
+            const a = (-half[k] - from[k]) / step,
+              b = (half[k] - from[k]) / step
             if (Math.min(a, b) > enter) {
               enter = Math.min(a, b)
               face = (k + 1) * (step > 0 ? -1 : 1)
@@ -173,11 +178,15 @@ export function paint<P extends Pick<Render, 'rgba' | 'depth'>>(
         const at = y * width + x
         const d = depth[at]
         if (!(d < Infinity)) continue
-        const [rx, ry] = [(x - cx) / fx, (cy - y) / fy]
-        const p = [0, 1, 2].map((k) => eye[k] + d * (m[k] * rx + m[4 + k] * ry - m[8 + k]) - box.centre[k])
-        const along = Math.min(reach, Math.max(-reach, dot(p, axis)))
-        const away = Math.hypot(...p.map((v, k) => v - axis[k] * along))
-        const shade = Math.max(settings.above, Math.min(1, 1 - (p[1] - box.height / 2) / 0.2))
+        const rx = (x - cx) / fx,
+          ry = (cy - y) / fy
+        const px = eye[0] + d * (m[0] * rx + m[4] * ry - m[8]) - box.centre[0],
+          py = eye[1] + d * (m[1] * rx + m[5] * ry - m[9]) - box.centre[1],
+          pz = eye[2] + d * (m[2] * rx + m[6] * ry - m[10]) - box.centre[2]
+        const along = Math.min(reach, Math.max(-reach, px * axis[0] + py * axis[1] + pz * axis[2]))
+        const away = Math.hypot(px - axis[0] * along, py - axis[1] * along, pz - axis[2] * along)
+        if (away > 3 * settings.glowMetres) continue
+        const shade = Math.max(settings.above, Math.min(1, 1 - (py - box.height / 2) / 0.2))
         const share = settings.glow * shade * Math.exp(-((away / settings.glowMetres) ** 2))
         if (share < 0.01) continue
         for (let k = 0; k < 3; k++) {

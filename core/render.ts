@@ -221,7 +221,12 @@ function drawMesh(
   }
 }
 
-function drawCloud({ camera, cut, depth, source, leftOut }: Target, cloud: RoomCloud, rest: boolean) {
+function drawCloud(
+  { camera, cut, depth, source, leftOut }: Target,
+  cloud: RoomCloud,
+  rest: boolean,
+  only?: Uint8Array,
+) {
   const { width, height, pose: m, far } = camera
   const near = rest ? settings.leastNear : camera.near
   const [fx, fy, cx, cy] = camera.intrinsics
@@ -260,6 +265,7 @@ function drawCloud({ camera, cut, depth, source, leftOut }: Target, cloud: RoomC
       const oy = ((v - y) * d) / fy
       for (let x = x0; x <= x1; x++) {
         const to = y * width + x
+        if (only && !only[to]) continue
         if (rest && (source[to] >= 0 || leftOut[to])) continue
         const ox = ((x - u) * d) / fx
         const rise = -(nx * ox + ny * oy) / tilt
@@ -323,11 +329,12 @@ export type Gaps = { wider: RoomCloud; close: (seen: Uint8Array, width: number, 
 function closeGaps(target: Target, { wider, close }: Gaps) {
   const { camera, cut, source, depth, leftOut } = target
   const under = targetFor(camera, cut)
-  drawCloud(under, wider, false)
   const seen = Uint8Array.from(source, (from) => Number(from >= 0))
   const near = close(seen, camera.width, camera.height)
+  for (let k = 0; k < source.length; k++) if (seen[k]) near[k] = 0
+  drawCloud(under, wider, false, near)
   for (let k = 0; k < source.length; k++) {
-    if (seen[k] || !near[k] || under.source[k] < 0) continue
+    if (under.source[k] < 0) continue
     source[k] = under.source[k]
     depth[k] = under.depth[k]
     leftOut[k] = 0

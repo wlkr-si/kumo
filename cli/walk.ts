@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { photo } from '../core/capture.ts'
 import { drawStation, drawStrip, type PathPlan, pathPlan, type Sheet, stateWords, type Told } from '../core/drawwalk.ts'
-import type { Home, Part, Storey } from '../core/home.ts'
+import type { Home, HomeThing, Part, Storey } from '../core/home.ts'
 import { ink } from '../core/drawplan.ts'
 import { sizedTo, uprightCamera } from '../core/overlay.ts'
 import type { Document } from '../core/proposal.ts'
@@ -33,6 +33,9 @@ import {
   stationsAlong,
   stationsGiven,
   stationsWithProposed,
+  stripStops,
+  thingsMissed,
+  thingWords,
   stationsOf,
   type WalkLook,
   walkLooks,
@@ -195,7 +198,7 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
       told: {
         recordings: storey.parts.map((p) => p.name),
         layouts: layouts.map((l) => `${l.alternative.name} (revision ${l.revision})`),
-        taken: scenes[1]?.taken.map((t) => t.id) ?? [],
+        taken: scenes[1]?.taken.length ? tell(storey, scenes[1].taken) : '',
       },
       skipped: path && !cameras ? path.skipped : [],
       notes: routes.flatMap(({ route }) => [
@@ -216,9 +219,27 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
   })
 }
 
+const shortest = 16
+
+export function tell({ rooms }: Storey, things: HomeThing[]) {
+  const places = new Map<number, Map<string, number>>()
+  for (const thing of things) {
+    const kinds = places.get(thing.room) ?? new Map<string, number>()
+    places.set(thing.room, kinds)
+    kinds.set(thingWords(thing), (kinds.get(thingWords(thing)) ?? 0) + 1)
+  }
+  return listed(
+    [...places].map(([room, kinds]) => {
+      const names = [...kinds].map(([kind, count]) => (count > 1 ? `${count} ${kind}s` : `${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind}`))
+      return `${listed(names)}${rooms[room] ? ` in Room ${rooms[room].number}` : ''}`
+    }),
+  )
+}
+
+const worthSaying = 0.05
 const percent = (share: number) => (share > 0 && share < 0.01 ? 'under 1%' : `${Math.round(share * 100)}%`)
 
-function describeStation({ sources, scenes, storey }: Walk, station: Station, n: number, landmarks: ReturnType<typeof findLandmarks>) {
+function describeStation({ sources, scenes, storey, told }: Walk, station: Station, n: number, landmarks: ReturnType<typeof findLandmarks>) {
   const small = cellSized(station.camera, measured)
   const states = scenes.map((scene) => ({ scene, shown: look(small, scene) }))
   const shares = Object.fromEntries(
@@ -238,18 +259,17 @@ function describeStation({ sources, scenes, storey }: Walk, station: Station, n:
     sampleId: sampleReference(near.source.opened, 'image', near.frame).sampleId,
   }
   const now = shares.now
+  const called = photograph && (photograph.recording.length > shortest ? `recording ${told.recordings.indexOf(photograph.recording) + 1}` : photograph.recording)
+  const more = shares.proposed ? shares.proposed.detailed.notSeen - now.detailed.notSeen : 0
   const parts = [
-    `Stop ${n}, ${station.name[0].toLowerCase()}${station.name.slice(1)}.`,
-    now.detailed.notSeen + now.detailed.otherSideOnly > 0.005
-      ? `No recording saw ${percent(now.detailed.notSeen)} of this view${now.detailed.otherSideOnly > 0.005 ? `, and ${percent(now.detailed.otherSideOnly)} only from the other side` : ''}. That is hatched.`
-      : 'All of this view was seen.',
-    ...(shares.proposed && shares.proposed.detailed.notSeen > now.detailed.notSeen + 0.005 ? [`With the proposed changes it is ${percent(shares.proposed.detailed.notSeen)}, because what was taken out hid the rest.`] : []),
-    ...(now.architectural.leftOut > 0.01 ? [`The simple picture leaves out things that cover ${percent(now.architectural.leftOut)} of it, shaded violet.`] : []),
-    photograph
-      ? `The nearest photograph is frame ${photograph.frame} of ${photograph.recording} at ${photograph.time.toFixed(1)} s, ${photograph.metresAway.toFixed(2)} m away.`
-      : 'No photograph was taken near enough to this view.',
+    `Stop ${n}, ${station.name[0].toLowerCase()}${station.name.slice(1)}.`.replace(', room', ', Room'),
+    ...(now.detailed.notSeen > worthSaying ? [`About ${percent(now.detailed.notSeen)} of this view was never recorded.`] : []),
+    ...(now.detailed.otherSideOnly > worthSaying ? [`About ${percent(now.detailed.otherSideOnly)} was recorded only from the other side.`] : []),
+    ...(more > worthSaying ? [`With the change it is ${percent(shares.proposed.detailed.notSeen)}, because nobody saw behind what goes.`] : []),
+    ...(now.architectural.leftOut > worthSaying ? [`The simple picture leaves out things that cover ${percent(now.architectural.leftOut)} of the view, shaded violet.`] : []),
+    photograph ? `The nearest photograph is frame ${photograph.frame} of ${called}, ${photograph.metresAway.toFixed(1)} m away.` : 'No photograph was taken near here.',
     ...(agreement.agrees === false
-      ? [`The two looks disagree here by ${agreement.worstCentimetres?.toFixed(0)} cm at a landmark, more than the limit of ${agreement.limitCentimetres.toFixed(0)} cm.`]
+      ? [`The two looks are ${Math.ceil(agreement.worstCentimetres ?? 0)} cm apart at one place here, more than the limit of ${agreement.limitCentimetres.toFixed(0)} cm.`]
       : []),
   ]
   const { eye, target, fov } = station.shot
@@ -267,52 +287,52 @@ function describeStation({ sources, scenes, storey }: Walk, station: Station, n:
   }
 }
 
-export function describeWalk(walk: Walk) {
+export function describeWalk(walk: Walk, only?: number) {
   const { stations, scenes, title, told, skipped, notes, reference, layouts } = walk
   const [now, then] = scenes
   const landmarks = findLandmarks(walk.storey, now)
-  const list = stations.map((station, n) => describeStation(walk, station, n + 1, landmarks))
+  const list = stations.flatMap((station, n) => (only === undefined || only === n + 1 ? [describeStation(walk, station, n + 1, landmarks)] : []))
   const checked = list.flatMap((s) => s.agreement.landmarks)
   const off = list.filter((s) => s.agreement.agrees === false).map((s) => s.station)
   const worst = checked.length ? Math.max(...checked.map((c) => c.centimetres)) : null
   const blocks = now.massing.blocks
-  const unsure = blocks.filter((b) => !b.heightSeen).map((b) => b.thing.id)
+  const unsure = blocks.filter((b) => b.listed && !b.heightSeen).map((b) => b.thing)
+  const missed = thingsMissed(walk.storey, now, stations)
+  const inStrip = stripStops(stations).map((n) => n + 1)
+  const notInStrip = stations.map((_, n) => n + 1).filter((n) => !inStrip.includes(n))
+  const items = then ? [...new Set([...then.shapes.map((s) => s.whole.name), ...then.lines.map((l) => l.name)])] : []
   const say = [
-    `A walk with ${stations.length} stop${stations.length === 1 ? '' : 's'}, ${title}${reference.metres === null ? '' : `, ${reference.metres.toFixed(2)} m along floor a camera saw`}. Every stop has the same camera in every picture.`,
-    `"Drawn from the scan" is made from what the recordings saw. "Simplified" is flat walls and plain blocks made from the plan. Neither is a photograph.`,
+    `A walk with ${stations.length} stop${stations.length === 1 ? '' : 's'}, ${title}${reference.metres === null ? '' : `, ${reference.metres.toFixed(1)} m along floor a camera saw`}. Every picture of a stop has the same camera.`,
+    'One look is drawn from the scan and the other is a simple model with flat walls and plain blocks. Neither is a photograph. Hatching was never recorded.',
     ...(then
       ? [
-          `Outlined in pink is proposed and not in the home: ${told.layouts.join('; ')}${then.shapes.some((s) => s.whole.name) ? `, with ${listed([...then.shapes.map((s) => s.whole.name), ...then.lines.map((l) => l.name)].slice(0, 6))}` : ''}.${told.taken.length ? ` Taken out of the picture: ${listed(told.taken)}. What they hid and no recording saw is hatched.` : ''}`,
+          `Outlined in pink is proposed and not in the home: ${listed(items.slice(0, 6))}, from ${listed(told.layouts)}.${told.taken ? ` Taken out of the picture: ${told.taken}.` : ''}`,
         ]
       : []),
+    ...(notInStrip.length ? [`The strip leaves out stop${notInStrip.length === 1 ? '' : 's'} ${listed(notInStrip.map(String))}. Ask for one by its number.`] : []),
+    missed.length ? `In no picture: ${tell(walk.storey, missed)}.` : '',
     worst === null
-      ? 'No door jamb, wall corner or table corner could be compared between the two looks.'
+      ? 'No jamb, corner or edge was seen well enough to check the two looks against each other.'
       : off.length
-        ? `At stop ${listed(off.map(String))} the two looks disagree by more than 5 cm at a door jamb, wall corner or table corner. The largest difference is ${worst.toFixed(1)} cm.`
-        : `Door jambs, wall corners and table corners land within ${worst.toFixed(1)} cm of each other in the two looks.`,
-    ...(now.massing.small.length || unsure.length
-      ? [
-          [
-            now.massing.small.length ? `The simple drawing leaves out ${now.massing.small.length} small thing${now.massing.small.length === 1 ? '' : 's'}.` : '',
-            unsure.length ? `Nobody saw the top of ${listed(unsure)}, so ${unsure.length === 1 ? 'its' : 'their'} height is only what was seen.` : '',
-          ]
-            .filter(Boolean)
-            .join(' '),
-        ]
-      : []),
-    ...now.gone.map(({ thing, by }) => `${thing.id} is left out, because ${by.name}, the later recording, saw that it was gone.`),
+        ? `At stop ${listed(off.map(String))} the two looks are more than 5 cm apart at a jamb, corner or edge, ${Math.ceil(worst)} cm at most.`
+        : `Jambs, corners and edges land within ${Math.max(1, Math.ceil(worst))} cm of each other in the two looks.`,
+    now.massing.small.length ? `The simple model leaves out ${now.massing.small.length} small thing${now.massing.small.length === 1 ? '' : 's'}.` : '',
+    unsure.length ? `Nobody saw the top of ${tell(walk.storey, unsure)}, so ${unsure.length === 1 ? 'its' : 'their'} height is only what was seen.` : '',
+    ...now.gone.map(({ thing }) => `${tell(walk.storey, [thing])} is left out, because a later recording saw that it was gone.`.replace(/^./, (c) => c.toUpperCase())),
     ...notes,
     ...skipped,
-  ]
+  ].filter(Boolean)
   return {
     kind: 'walk' as const,
     recordingId: `home-${createHash('sha256').update(reference.recordings.map((r) => r.recordingId).join(' ')).digest('hex').slice(0, 16)}`,
     recordings: told.recordings,
     title,
     say,
-    ...(then ? { proposed: layouts.map((l) => ({ recording: l.part.name, proposal: l.proposal, layout: l.alternative.name, revision: l.revision })), takenOut: told.taken } : {}),
+    ...(then ? { proposed: layouts.map((l) => ({ recording: l.part.name, proposal: l.proposal, layout: l.alternative.name, revision: l.revision })), takenOut: then.taken.map((t) => t.id) } : {}),
+    ...(missed.length ? { inNoPicture: missed.map((t) => t.id) } : {}),
+    ...(notInStrip.length ? { notInStrip } : {}),
     simplified: {
-      blocks: blocks.map(({ thing, openUnder, heightSeen }) => ({ id: thing.id, kind: thing.kind, ...(openUnder ? { drawn: 'top only, open below' } : {}), ...(heightSeen ? {} : { height: 'at least' }) })),
+      blocks: blocks.map(({ thing, more, openUnder, heightSeen, listed: known }) => ({ id: thing.id, kind: thing.kind, ...(known ? {} : { note: 'seen, but too small or unclear for the plan' }), ...(more.length ? { parts: more.length + 1 } : {}), ...(openUnder ? { drawn: 'top only, open below' } : {}), ...(heightSeen ? {} : { height: 'at least' }) })),
       leftOut: now.massing.small.map((t) => t.id),
       ceiling: now.massing.ceiling ? 'seen' : 'not seen',
     },
@@ -473,14 +493,14 @@ export async function renderWalk(ask: WalkAsk, out: WalkOut, seconds?: number) {
   const started = performance.now()
   return openWalk(ask, seconds, async (walk) => {
     if (out.stop) requireStation(walk, out.stop.station)
-    const told = describeWalk(walk)
+    const told = describeWalk(walk, out.page ? undefined : out.stop?.station)
     const { folder } = out
     if (folder)
       await mkdir(folder, { recursive: true, mode: 0o700 }).catch((e) => {
         throw fileRefusal(e, 'output')
       })
     const into = (name: string) => (folder ? join(folder, `${name}.png`) : undefined)
-    const strip = out.strip === false ? null : await encode(drawStrip(walk.stations, walk.scenes, told.title, walk.told), out.strip?.out ?? into('strip'), out.strip?.most)
+    const strip = out.strip === false ? null : await encode(drawStrip(walk.stations, stripStops(walk.stations), walk.scenes, told.title, walk.told), out.strip?.out ?? into('strip'), out.strip?.most)
     const stops: Awaited<ReturnType<typeof drawStop>>[] = []
     if (out.stop) stops.push(await drawStop(walk, out.stop, into, out.stop.most))
     else if (folder) for (const n of walk.stations.keys()) stops.push(await drawStop(walk, { station: n + 1, looks: stationPictures }, into))

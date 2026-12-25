@@ -15,9 +15,9 @@ import {
   type Storey,
 } from './home.ts'
 import { roomFor } from './layout.ts'
-import { buildMassing, boxOf, cellIs, cleaned, drawMassing, hatched, looked, type Massing, onWall, spareOf, type Surfaces, surfacesOf, within } from './massing.ts'
+import { buildMassing, boxOf, cellIs, cleaned, drawMassing, hatched, looked, type Massing, type Simple, type Solid, onWall, spareOf, type Surfaces, surfacesOf, within } from './massing.ts'
 import { uprightCamera } from './overlay.ts'
-import type { Flat } from './plan.ts'
+import { type Flat, planCell } from './plan.ts'
 import { type Document, empty, geometryOf } from './proposal.ts'
 import type { OpenedScan } from './recording.ts'
 import { depthMap, render } from './render.ts'
@@ -45,6 +45,9 @@ const settings = {
   wider: 2.5,
   dense: 0.35,
   enough: 0.004,
+  looks: 4,
+  stand: 0.3,
+  strip: 12,
 }
 
 export const walkLooks = ['detailed', 'architectural'] as const
@@ -330,26 +333,67 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider }: Scene, d
   return { width, height, rgba, depth, is }
 }
 
-function simple(made: Shown, scan: Shown): Shown {
-  const { width, height, rgba, depth, is } = made
-  const before = new Uint8Array(depth.length)
-  for (let k = 0; k < depth.length; k++)
-    before[k] = Number(scan.is[k] === cellIs.seen && scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
-  const more = cleaned(before, width, height, Math.max(1, Math.round(width / 200)), 0.6)
-  for (let k = 0; k < depth.length; k++) {
-    if (!more[k] || scan.is[k] !== cellIs.seen) continue
-    is[k] = cellIs.leftOut
-    depth[k] = scan.depth[k]
-    const luma = 0.3 * scan.rgba[4 * k] + 0.59 * scan.rgba[4 * k + 1] + 0.11 * scan.rgba[4 * k + 2]
-    for (let c = 0; c < 3; c++) rgba[4 * k + c] = Math.round([196, 188, 206][c] + 0.22 * (luma - 128))
+function agreed(made: Simple, scan: Shown): Shown {
+  const { width, height, rgba, depth, is, plain } = made
+  const total = depth.length
+  const reach = (share: number) => Math.max(1, Math.round(width / share))
+  const seen = cleaned(
+    Uint8Array.from(scan.is, (v) => Number(v === cellIs.seen)),
+    width,
+    height,
+    reach(300),
+    0.5,
+  )
+  const before = new Uint8Array(total)
+  const behind = new Uint8Array(total)
+  const unsure = (k: number) => is[k] === cellIs.unseen || is[k] === cellIs.worked
+  for (let k = 0; k < total; k++) {
+    if (scan.is[k] !== cellIs.seen) continue
+    before[k] = Number(scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
+    behind[k] = Number(unsure(k) && scan.depth[k] > depth[k] * 1.03 + settings.leftOut)
   }
+  const more = cleaned(before, width, height, reach(200), 0.6)
+  const covered = cleaned(behind, width, height, reach(200), 0.6)
+  for (let y = 0, k = 0; y < height; y++)
+    for (let x = 0; x < width; x++, k++) {
+      const paintAs = (to: Uint8Array, rgb: ArrayLike<number>) => {
+        for (let c = 0; c < 3; c++) to[4 * k + c] = Math.round(rgb[c])
+      }
+      if (covered[k] && unsure(k)) {
+        if (scan.is[k] === cellIs.seen) {
+          scan.is[k] = cellIs.unseen
+          scan.depth[k] = depth[k]
+          paintAs(scan.rgba, hatched(x, y, cellIs.unseen, width))
+        }
+        continue
+      }
+      if (more[k] && scan.is[k] === cellIs.seen) {
+        is[k] = cellIs.leftOut
+        depth[k] = scan.depth[k]
+        const luma = 0.3 * scan.rgba[4 * k] + 0.59 * scan.rgba[4 * k + 1] + 0.11 * scan.rgba[4 * k + 2]
+        paintAs(
+          rgba,
+          [196, 188, 206].map((v) => v + 0.22 * (luma - 128)),
+        )
+        continue
+      }
+      if (!Number.isFinite(depth[k]) || is[k] === cellIs.back) continue
+      if (unsure(k)) {
+        if (!seen[k] || scan.is[k] !== cellIs.seen) continue
+        is[k] = cellIs.seen
+        paintAs(rgba, plain.subarray(3 * k, 3 * k + 3))
+      } else if (!seen[k] && scan.is[k] !== cellIs.seen) {
+        is[k] = scan.is[k]
+        paintAs(rgba, hatched(x, y, is[k], width, plain.subarray(3 * k, 3 * k + 3)))
+      }
+    }
   return made
 }
 
 export function look(camera: PerspectiveCamera, scene: Scene): Record<WalkLook, Shown> {
   const made = drawMassing(camera, scene.massing)
   const scan = detailed(camera, scene, made)
-  const drawn = simple(made, scan)
+  const drawn = agreed(made, scan)
   const add = (shown: Shown): Shown => {
     if (!scene.shapes.length) return shown
     const painted = paint(shown, camera, scene.shapes, null)
@@ -432,13 +476,7 @@ function alongLine(line: Flat[], at: number): Flat {
 const longOf = (line: Flat[]) => line.slice(1).reduce((sum, b, n) => sum + gap(line[n], b), 0)
 const floorNear = ({ levels, levelOf, grid }: Storey, at: Flat, usual: number) => levels[levelOf[cellAt(grid, at)]]?.y ?? usual
 
-function blocked({ surfaces }: Scene, eye: XYZ, by: number) {
-  for (let n = 0; n < surfaces.count; n++) {
-    const { at } = surfaces.entry(n)
-    if (Math.abs(at[0] - eye[0]) < by && Math.abs(at[1] - eye[1]) < by && Math.abs(at[2] - eye[2]) < by && Math.hypot(...at.map((v, k) => v - eye[k])) < by) return true
-  }
-  return false
-}
+const blocked = ({ surfaces }: Scene, eye: XYZ, by: number) => surfaces.close(eye, by)
 
 function shotCamera({ eye, target, fov }: Shot) {
   const [width, height] = settings.size
@@ -451,32 +489,117 @@ function shotAt(storey: Storey, scene: Scene, spot: Flat, toward: Flat, fov: num
   return { eye, target: [tidy(spot[0] + toward[0]), tidy(y - settings.pitch), tidy(spot[1] + toward[1])], fov }
 }
 
-function around(storey: Storey, scene: Scene, room: number, spots: Flat[], already: PerspectiveCamera[]) {
-  const { surfaces } = scene
-  const shown: { at: XYZ; normal: XYZ; worth: number }[] = []
-  for (let n = 0; n < surfaces.count; n += surfaces.count > 60000 ? 3 : 1) {
+export const thingWords = ({ kind }: Pick<HomeThing, 'kind'>) => (kind === 'object' ? 'thing' : kind)
+
+type Goals = { things: { thing: HomeThing; spots: XYZ[] }[]; walls: { at: XYZ; normal: XYZ }[] }
+
+function spotsOn({ corners, top, bottom }: Solid): XYZ[] {
+  const [mx, mz] = mix(corners[0], corners[2], 0.5)
+  const y = bottom + 0.7 * (top - bottom)
+  return [[mx, top, mz], ...corners.map((c, n): XYZ => {
+    const [x, z] = mix(c, corners[(n + 1) % 4], 0.5)
+    return [x, y, z]
+  })]
+}
+
+function goalsIn(storey: Storey, { massing, surfaces }: Scene, room: number): Goals {
+  const walls: Goals['walls'] = []
+  for (let n = 0; n < surfaces.count; n++) {
     const { at, normal } = surfaces.entry(n)
-    const k = cellAt(storey.grid, [at[0] + normal[0] * 0.15, at[2] + normal[2] * 0.15])
-    if (storey.room[k] !== room) continue
-    const seen = already.some((camera) => project(camera, at)?.inside && dot(camera.pose.slice(12, 15).map((v, i) => v - at[i]), normal) > 0)
-    shown.push({ at, normal, worth: seen ? 0.15 : 1 })
+    if (Math.abs(normal[1]) > 0.4 || at[1] < massing.floor + 0.3 || at[1] > massing.floor + 2.2) continue
+    if (storey.room[cellAt(storey.grid, [at[0] + normal[0] * 0.15, at[2] + normal[2] * 0.15])] !== room) continue
+    if (!storey.walls.some((wall) => Math.abs(flatDot([at[0], at[2]], wall.normal) - wall.offset) < 0.08 && normal[0] * wall.normal[0] + normal[2] * wall.normal[1] > 0.8)) continue
+    walls.push({ at, normal })
   }
-  let best: { shot: Shot; camera: PerspectiveCamera; score: number } | null = null
-  for (const spot of spots)
-    for (let turn = 0; turn < 16; turn++) {
-      const angle = (turn * Math.PI) / 8
+  const every = Math.max(1, Math.floor(walls.length / 500))
+  return {
+    things: massing.blocks.filter(({ thing, listed: known }) => known && thing.room === room).map(({ thing, main }) => ({ thing, spots: spotsOn(main) })),
+    walls: walls.filter((_, n) => n % every === 0),
+  }
+}
+
+function showsIn(camera: PerspectiveCamera, scene: Scene, { things, walls }: Goals) {
+  const small = cellSized(camera, 96)
+  const { depth } = drawMassing(small, scene.massing)
+  const clear = (at: XYZ) => {
+    const spot = project(small, at)
+    return !!spot?.inside && depth[Math.min(small.height - 1, Math.round(spot.y)) * 96 + Math.min(95, Math.round(spot.x))] > spot.depth - 0.15 - 0.03 * spot.depth
+  }
+  const eye = camera.pose.slice(12, 15)
+  return {
+    things: things.filter(({ spots }) => spots.filter(clear).length > 1).map(({ thing }) => thing),
+    walls: walls.flatMap(({ at, normal }, n) => (dot(eye.map((v, k) => v - at[k]), normal) > 0 && clear(at) ? [n] : [])),
+  }
+}
+
+function placesIn(storey: Storey, scene: Scene, room: number, line: Flat[]) {
+  const { grid, room: rooms, floorBy, blocked: solid } = storey
+  const { floor } = scene.massing
+  const stands = (at: Flat) => !blocked(scene, [at[0], floorNear(storey, at, floor) + settings.eye, at[1]], settings.stand)
+  const own = line.filter((at) => rooms[cellAt(grid, at)] === room)
+  const every = Math.max(1, Math.floor(own.length / 4))
+  const out = own.filter((at, n) => n % every === 0 && stands(at))
+  const cells: Flat[] = []
+  for (let j = 2; j < grid.rows - 2; j += 4)
+    for (let i = 2; i < grid.columns - 2; i += 4) {
+      const k = j * grid.columns + i
+      if (rooms[k] !== room || !floorBy[k] || [-4, 4, -4 * grid.columns, 4 * grid.columns].some((d) => solid[k + d] || rooms[k + d] !== room)) continue
+      cells.push([grid.x + (i + 0.5) * planCell, grid.z + (j + 0.5) * planCell])
+    }
+  const free = [storey.rooms[room].middle, ...cells].filter(stands)
+  while (out.length < 7 && free.length) {
+    const far = (at: Flat) => Math.min(...out.map((other) => gap(at, other)))
+    const next = out.length ? free.reduce((a, b) => (far(b) > far(a) ? b : a)) : free[0]
+    if (out.length && far(next) < 0.6) break
+    out.push(next)
+  }
+  return out.length ? out : [storey.rooms[room].middle]
+}
+
+function looksIn(storey: Storey, scene: Scene, room: number, line: Flat[], already: PerspectiveCamera[]) {
+  const goals = goalsIn(storey, scene, room)
+  const known = already.map((camera) => showsIn(camera, scene, goals))
+  const things = new Set(known.flatMap((shown) => shown.things))
+  const walls = new Set(known.flatMap((shown) => shown.walls))
+  const options = placesIn(storey, scene, room, line).flatMap((spot, place) =>
+    Array.from({ length: 12 }, (_, turn) => {
+      const angle = (turn * Math.PI) / 6
       const shot = shotAt(storey, scene, spot, [Math.sin(angle), Math.cos(angle)], settings.fov.around)
       const camera = shotCamera(shot)
-      const eye = [camera.pose[12], camera.pose[13], camera.pose[14]]
-      let score = 0
-      for (const { at, normal, worth } of shown) {
-        const away = eye.map((v, k) => v - at[k])
-        if (dot(away, normal) <= 0 || Math.hypot(...away) < 0.8) continue
-        if (project(camera, at)?.inside) score += worth
-      }
-      if (!best || score > best.score * 1.02) best = { shot, camera, score }
+      return { place, shot, camera, shown: showsIn(camera, scene, goals) }
+    }),
+  )
+  const made: { shot: Shot; camera: PerspectiveCamera; things: HomeThing[] }[] = []
+  const places = new Set<number>()
+  const total = goals.walls.length || 1
+  while (made.length < settings.looks) {
+    const fresh = ({ shown }: (typeof options)[number]) => ({
+      things: shown.things.filter((thing) => !things.has(thing)),
+      walls: shown.walls.filter((n) => !walls.has(n)).length / total,
+    })
+    const open = options.filter(({ place }) => places.size < 2 || places.has(place))
+    let best: { option: (typeof options)[number]; score: number; gain: ReturnType<typeof fresh> } | null = null
+    for (const option of open) {
+      const gain = fresh(option)
+      const score = 0.25 * gain.things.length + gain.walls + 0.05 * (option.shown.walls.length / total) + (places.has(option.place) ? 0.03 : 0)
+      if (!best || score > best.score + 1e-9) best = { option, score, gain }
     }
-  return best
+    if (!best || (made.length && !best.gain.things.length && (best.gain.walls < 0.12 || walls.size > 0.8 * total))) break
+    const { option, gain } = best
+    places.add(option.place)
+    for (const thing of option.shown.things) things.add(thing)
+    for (const n of option.shown.walls) walls.add(n)
+    made.push({ shot: option.shot, camera: option.camera, things: gain.things })
+  }
+  return made
+}
+
+export function thingsMissed(storey: Storey, scene: Scene, stations: Station[]) {
+  return storey.rooms.flatMap((_, room) => {
+    const goals = goalsIn(storey, scene, room)
+    const shown = new Set(stations.flatMap(({ camera }) => showsIn(camera, scene, goals).things))
+    return goals.things.filter(({ thing }) => !shown.has(thing)).map(({ thing }) => thing)
+  })
 }
 
 export function stationsAlong(storey: Storey, scene: Scene, { routes, stops }: ReturnType<typeof findRoutes>): Station[] {
@@ -502,14 +625,13 @@ export function stationsAlong(storey: Storey, scene: Scene, { routes, stops }: R
     return stations
   }
   const placeRound = (n: number, line: Flat[], index: number) => {
-    const long = longOf(line)
-    const count = Math.max(1, Math.round(long / 0.3))
-    const spots = Array.from({ length: count + 1 }, (_, i) => alongLine(line, (i * long) / count)).filter((at) => roomAt(at) === n)
-    const free = spots.filter((at) => !blocked(scene, [at[0], floorNear(storey, at, scene.massing.floor) + settings.eye, at[1]], settings.clear))
-    const found = around(storey, scene, n, free.length ? free : [rooms[n].middle], looks)
-    if (!found) return
-    looks.push(found.camera)
-    stations.splice(index, 0, { name: `Looking around ${called(n)}`, room: numberOf(n), kind: 'around', shot: found.shot, camera: found.camera })
+    const found = looksIn(storey, scene, n, line, looks)
+    for (const [k, { shot, camera, things }] of found.entries()) {
+      looks.push(camera)
+      const kinds = [...new Set(things.map(thingWords).filter((kind) => kind !== 'thing'))]
+      const name = !k ? `Looking around ${called(n)}` : kinds.length ? `${called(n)}, toward the ${kinds.slice(0, 2).join(' and ')}` : `${called(n)}, look ${k + 1}`
+      stations.splice(index + k, 0, { name, room: numberOf(n), kind: 'around', shot, camera })
+    }
   }
   if (!routes.length) {
     const [only] = stops
@@ -566,10 +688,12 @@ export function stationsAlong(storey: Storey, scene: Scene, { routes, stops }: R
 
 function shownOf(shape: Shape, camera: PerspectiveCamera, scene: Scene) {
   const small = cellSized(camera, 240)
-  const bare = look(small, { ...scene, shapes: [] }).detailed
-  const painted = paint(bare, small, [{ ...shape, light: null }], null)
+  const bare = drawMassing(small, scene.massing)
+  const others = scene.shapes.filter((other) => other !== shape).map((other) => ({ ...other, light: null }))
+  const before = others.length ? paint(bare, small, others, null) : bare
+  const painted = paint(before, small, [{ ...shape, light: null }], null)
   let count = 0
-  for (let k = 0; k < bare.depth.length; k++) if (painted.depth[k] !== bare.depth[k]) count++
+  for (let k = 0; k < bare.depth.length; k++) if (painted.depth[k] !== before.depth[k]) count++
   return count / bare.depth.length
 }
 
@@ -586,7 +710,8 @@ export function stationsWithProposed(storey: Storey, scene: Scene, stations: Sta
   }
   const out = [...stations]
   for (const shape of [...scene.shapes].sort((a, b) => b.box.width * b.box.height * b.box.depth - a.box.width * a.box.height * a.box.depth)) {
-    if (out.some(({ camera }) => shownOf(shape, camera, scene) > settings.enough)) continue
+    const already = Math.max(0, ...out.map(({ camera }) => shownOf(shape, camera, scene)))
+    if (already > settings.enough) continue
     const { centre, name } = shape.box
     let best: { station: Station; score: number; at: number } | null = null
     for (const { at, spot } of spots) {
@@ -603,7 +728,8 @@ export function stationsWithProposed(storey: Storey, scene: Scene, stations: Sta
       const k = cellAt(storey.grid, spot)
       best = { station: { name: `Looking at ${name}`, room: storey.rooms[storey.room[k]]?.number ?? null, kind: 'around', shot, camera }, score, at }
     }
-    if (!best || shownOf(shape, best.station.camera, scene) < settings.enough / 4) continue
+    const shown = best ? shownOf(shape, best.station.camera, scene) : 0
+    if (!best || shown < settings.enough / 8 || already > 0.3 * shown) continue
     const { at } = best
     const next = out.findIndex((s) => placeOf(s) > at)
     out.splice(next < 0 ? out.length : next, 0, best.station)
@@ -624,7 +750,7 @@ export function stationsGiven(storey: Storey, scene: Scene, cameras: GivenCamera
       if (!Array.isArray(at) || at.length !== 3 || !at.every(Number.isFinite))
         throw request('invalid_camera', `Camera ${n + 1} needs an eye and a target as [x, y, z] in metres.`)
     const [a, b] = [eye, target].map((at) => (part ? apply(part.placement.transform, at[0], at[1], at[2]) : at).map((v) => tidy(v)) as XYZ)
-    if (blocked(scene, a, 0.08) || scene.massing.blocks.some(({ thing, openUnder }) => !openUnder && within(thing, a, 0)))
+    if (blocked(scene, a, 0.08) || scene.massing.blocks.some(({ main, more, openUnder }) => [...(openUnder ? [] : [main]), ...more].some((solid) => within(solid, a, 0))))
       throw request('camera_inside', `Camera ${n + 1} stands in something that was scanned. Move its eye.`, { camera: n + 1, eye: a })
     const k = cellAt(storey.grid, [a[0], a[2]])
     const room = k < 0 ? null : (storey.rooms[storey.room[k]]?.number ?? null)
@@ -659,7 +785,7 @@ export function nearestPhotograph(sources: Source[], { pose }: PerspectiveCamera
   return best?.found ?? null
 }
 
-export type Landmark = { id: string; kind: 'door jamb' | 'wall corner' | 'table corner'; simple: XYZ; scan: XYZ; metres: number }
+export type Landmark = { id: string; kind: 'door jamb' | 'wall corner' | 'wall end' | 'table corner' | 'corner of a thing'; simple: XYZ; scan: XYZ; metres: number }
 
 type Points = { count: number; at: (n: number) => XYZ; normal: (n: number) => XYZ }
 
@@ -728,13 +854,28 @@ export function findLandmarks(storey: Storey, { cloud, massing }: Scene): Landma
         const [a, b] = onWall({ ...wall, offset: wall.offset + median(own.map(([, d]) => d)) }, end + edge * sign)
         add(`${opening.id}, ${n ? 'high' : 'low'} side`, 'door jamb', [x, y, z], [a, y, b])
       }
+  for (const wall of storey.walls)
+    for (const [n, end] of [wall.low, wall.high].entries()) {
+      if (end.is !== 'edge' || wall.openings.some((o) => isOpen(o) && Math.min(Math.abs(o.from - end.at), Math.abs(o.to - end.at)) < 0.3)) continue
+      const [x, z] = onWall(wall, end.at)
+      const y = floor + 1.1
+      const sign = n ? -1 : 1
+      const own = wallPoints(wall, nearPoints(cloud, [x, y, z], 0.45), 0.4, 1.8).filter(([t]) => (t - end.at) * sign > -0.25 && (t - end.at) * sign < 0.4)
+      const edge = edgeOf(own.map(([t, , h]) => [h, (end.at - t) * sign]), 0.1)
+      if (edge === null) continue
+      const at = onWall(wall, end.at - edge * sign)
+      const past = onWall(wall, end.at - (edge + 0.1) * sign)
+      const { past: through, met } = looked(storey.parts, [past[0], y, past[1]], null, 0.05)
+      if (through && !met) add(`${wall.id}, ${n ? 'high' : 'low'} end`, 'wall end', [x, y, z], [at[0], y, at[1]])
+    }
   for (const [i, wall] of storey.walls.entries())
     for (const other of storey.walls.slice(i + 1)) {
       if (Math.abs(flatDot(wall.normal, other.normal)) > 0.3) continue
       const ends = [wall.low, wall.high].flatMap((a, n) => [other.low, other.high].map((b, m) => ({ a, b, n, m })))
-      const met = ends.find(({ a, b }) => a.is === 'corner' && b.is === 'corner' && gap(onWall(wall, a.at), onWall(other, b.at)) < 0.1)
+      const met = ends.find(({ a, b }) => (a.is === 'corner' || b.is === 'corner') && gap(onWall(wall, a.at), onWall(other, b.at)) < 0.15)
       if (!met) continue
-      const [x, z] = onWall(wall, met.a.at)
+      const turnOf = cross(wall.normal, other.normal)
+      const [x, z] = [(wall.offset * other.normal[1] - other.offset * wall.normal[1]) / turnOf, (other.offset * wall.normal[0] - wall.offset * other.normal[0]) / turnOf]
       const y = floor + 1.2
       const near = nearPoints(cloud, [x, y, z], 1)
       const lines = ([[wall, met.a.at, met.n], [other, met.b.at, met.m]] as const).map(([w, at, n]) =>
@@ -747,9 +888,10 @@ export function findLandmarks(storey: Storey, { cloud, massing }: Scene): Landma
       const scan: XYZ = [(c * other.normal[1] - d * wall.normal[1]) / under, y, (d * wall.normal[0] - c * other.normal[0]) / under]
       add(`${wall.id} and ${other.id}`, 'wall corner', [x, y, z], scan)
     }
-  for (const { thing } of massing.blocks) {
-    if (thing.kind !== 'table' || thing.outline?.length) continue
+  for (const { thing: { id, kind: called, outline }, main: thing, listed: known } of massing.blocks) {
+    if (!known || (outline?.length && thing.corners === massing.blocks.find((b) => b.main === thing)?.thing.corners)) continue
     const { from, u, v, wide, deep } = boxOf(thing)
+    if (Math.min(wide, deep) < 0.3) continue
     for (const [n, corner] of thing.corners.entries()) {
       const near = nearPoints(cloud, [corner[0], thing.top, corner[1]], 0.45)
       const signs = [n === 1 || n === 2 ? 1 : -1, n > 1 ? 1 : -1]
@@ -775,7 +917,7 @@ export function findLandmarks(storey: Storey, { cloud, massing }: Scene): Landma
         return past > 0 && !met
       })
       if (!isEdge) continue
-      add(`${thing.id}, corner ${n + 1}`, 'table corner', [corner[0], thing.top, corner[1]], [at[0], median(own.map((p) => p[2])), at[1]])
+      add(`${id}, corner ${n + 1}`, called === 'table' ? 'table corner' : 'corner of a thing', [corner[0], thing.top, corner[1]], [at[0], median(own.map((p) => p[2])), at[1]])
     }
   }
   return out
@@ -823,6 +965,24 @@ export function shareApart(scan: Shown, drawn: Shown) {
   }
   const all = scan.is.length
   return { apart: tidy(both ? apart / both : 0), solidOverUnseen: tidy(solidOverUnseen / all), hatchedOverSeen: tidy(hatchedOverSeen / all) }
+}
+
+export function stripStops(stations: Station[]) {
+  if (stations.length <= settings.strip) return stations.map((_, n) => n)
+  const first = new Set<number | null>()
+  const worth = stations.map(({ kind, name, room }) => {
+    if (kind === 'around' && name.startsWith('Looking at')) return 0
+    if (kind === 'around' && !first.has(room)) {
+      first.add(room)
+      return 0
+    }
+    return { given: 1, doorway: 1, around: 2, walk: 3 }[kind]
+  })
+  return stations
+    .map((_, n) => n)
+    .sort((a, b) => worth[a] - worth[b] || a - b)
+    .slice(0, settings.strip)
+    .sort((a, b) => a - b)
 }
 
 export type WalkReference = {
