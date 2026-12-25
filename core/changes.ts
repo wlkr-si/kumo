@@ -764,7 +764,7 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
       ...change.earlier.map((k) => stillOld.get(k)?.best ?? null),
       ...change.later.map((n) => stillNew.get(n)?.best ?? null),
     ]
-    if (!stillStands(looks)) continue
+    if (!relation.confirmed || !stillStands(looks)) continue
     change.stillThere = true
     change.why =
       'The same surfaces and colours were seen here in both recordings, but they were told apart differently in each.'
