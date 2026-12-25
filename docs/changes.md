@@ -137,6 +137,8 @@ This was checked on generated rooms only. No real home has been compared by some
 | 140 doors opened or shut in view | 129 were noticed, and none was claimed that had not changed |
 | `still holds`, 1,366 times | One place had been seen again only in part |
 
+Another 100 pairs with [landmarks](#landmarks) picked up to 1% of the picture width off, and 60 with up to 2%, gave 269 `gone` and `new` claims, and none was false. One `moved` was another chair of the same kind. In 37 of the 160 pairs a pick had landed on something else or the places were badly spread, and Kumo refused. With one wrong landmark among four, all 60 were refused, 58 of them naming exactly that one. Landmarks from two different rooms, on the corners of like door frames, gave no claim in 57 pairs.
+
 About one thing in eight was `unsure`. Of 130 pairs joined wrongly on purpose, by 0.3 m or 5 degrees, 124 were refused and nothing was called gone in the other 6.
 
 ## Refusals

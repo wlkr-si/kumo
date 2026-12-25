@@ -514,7 +514,7 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
   const nodes = [...earlierLoose.map((k) => `a${k}`), ...laterLoose.map((n) => `b${n}`)]
   const linked = links.filter(([p, q]) => nodes.includes(p) && nodes.includes(q))
   const flatWords =
-    'Its place may be empty now, but it is too flat or too close to other things for the depth to settle it. Compare the photographs.'
+    'Its place may be empty now, but it is too flat, or the join too rough there, for the depth to settle it. Compare the photographs.'
   const doubtWords = {
     alone:
       'Its place looks empty now, but too little that both recordings saw agrees with how they were joined to be sure it is the same place.',
