@@ -21,14 +21,16 @@ Give a [place](places.md) or the rooms to join, as in [`home`](home.md). The rec
 
 ## Stops
 
-There is one look around each room, one before and one in each doorway, and more along the way, 1.5 m above the floor and looking where one walks. When a proposed thing would show in none of them, a stop that looks at it is added.
+Each room gets one to four looks, from at most two places, until the things listed in it and most of its seen walls are in a picture. There is a stop before and in each doorway, and more along the way, 1.5 m above the floor and looking where one walks. When a proposed thing would show in none of them, a stop that looks at it is added. `say` names what is in no picture.
+
+The strip holds up to 12 stops. When there are more, `notInStrip` lists the ones to ask for by number.
 
 ## The two looks
 
 | Look | What it is |
 | --- | --- |
 | `detailed` | The coloured depth points of all joined recordings. Where two recordings saw the same surface, the one that saw it more finely is drawn. They are never blended |
-| `architectural` | Flat walls, floor and ceiling from the home plan, with their openings, and a plain block for each thing. A table with air under it is a top on the legs that were seen |
+| `architectural` | Flat walls, floor and ceiling from the home plan, with their openings, and plain blocks for each thing. A table with air under it is a top on the legs that were seen. Where the height differs across a thing, it gets a block for each level: a desk and the screens on it, or the seat and the back of a chair |
 | `photograph` | The nearest original photograph, when one was taken within 1 m and 35 degrees. It is from another place, so it does not line up exactly |
 
 Both looks use one camera and one scale. Only the last is a photograph, and every picture says which it is.
@@ -43,7 +45,9 @@ Both looks use one camera and one scale. Only the last is a photograph, and ever
 | Violet | Something was seen here that the simple drawing leaves out |
 | Pink | Proposed, and not in the home. A thin pale outline is behind something |
 
-A block is a box round what was seen, so it also covers air, such as the space above a chair seat. A gap under about 10 cm in what was seen is not hatched. `simplified` lists the blocks and the small things left out.
+**The two looks agree on what was seen.** At every pixel the recorded points decide: where they show nothing, both looks are hatched, and where nobody saw whether a wall or a side is there, neither look shows what lies beyond it. A place counts as seen up to about 10 cm past the last recorded point, and gaps smaller than that are not hatched.
+
+A block is a box round what was seen, so its sides are straighter than the real ones and it can cover a little air. Things too small or unclear for [the home plan](home.md) get a block too when they stand free, with an ID such as `seen-1`. `simplified` lists the blocks, how many parts each has, and the small things left out. A doorway whose top was never seen is drawn open up to 1.95 m.
 
 What a layout takes out or moves is cleared from every recording that saw it. What it hid is hatched, unless a camera saw it from elsewhere. The picture clears what stands on it too. [The fit check](fit.md#the-pictures) decides whether it can really go. A moved thing is drawn as a plain block at its new place.
 
@@ -54,9 +58,11 @@ When a later recording saw that a thing was gone, it is left out and `say` names
 `say` is ready to pass on. Each entry in `stations` has its camera, a sentence, the nearest photograph with its recording, frame and time, and:
 
 - `share`: for each state and look, the part of the picture that is `notSeen`, `otherSideOnly` or `leftOut`. `apart` is the part drawn in both looks whose distance differs by more than 10 cm and 3%.
-- `agreement`: door jambs, wall corners and table corners that show in the scan. Each is measured again from the depth points and compared with the simple model, in `pixels` of the 1200 × 900 picture and in `centimetres`. `agrees` is false when one is more than 5 cm off, and `say` names the stop. It is `null` when no landmark shows.
+- `agreement`: door jambs, wall corners, wall ends and the top corners of tables and other things that show in the scan. Each is measured again from the depth points and compared with the simple model, in `pixels` of the 1200 × 900 picture and in `centimetres`. `agrees` is false when one is more than 5 cm off, and `say` names the stop. It is `null` when no landmark shows.
 
-`reference` holds the recordings, how they were joined, every camera and the revision of each layout. The same version of Kumo on the same Mac draws the same bytes from it.
+Sentences name a room and a kind of thing, and the JSON has the IDs. They mention what was never recorded only when it is more than 5% of the view.
+
+`reference` holds the recordings, how they were joined, the path, every camera and the revision of each layout. The same version of Kumo on the same Mac draws the same bytes from it.
 
 ## The page
 

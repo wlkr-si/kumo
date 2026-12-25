@@ -17,6 +17,7 @@ const settings = {
   graze: 0.25,
   farthest: 5,
   lintel: 1.6,
+  usualHead: 1.95,
   slab: 0.06,
   underTop: 0.12,
   openUnder: 0.35,
@@ -380,7 +381,7 @@ function wallFaces(evidence: Evidence, wall: HomeWall, floor: number, massing: M
       )
       head = last ?? null
     }
-    const from = head ?? Math.max(passed + 1, Math.ceil((settings.lintel * rows) / (top - floor)))
+    const from = head ?? Math.max(passed + 1, Math.ceil((settings.usualHead * rows) / (top - floor)))
     for (const i of free)
       for (let j = 0; j < rows; j++) {
         const k = j * columns + i
