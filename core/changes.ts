@@ -32,6 +32,7 @@ const settings = {
   tall: 0.08,
   skirt: 0.03,
   movedAtLeast: 0.12,
+  partly: 0.3,
   column: 0.1,
   wallHeights: [0.3, 2],
   heightStep: 0.2,
@@ -325,12 +326,12 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
     const n = b.get(m.later) as number
     const [only, ...others] = candidatesOf(m)
     const k = only === undefined ? undefined : a.get(only)
-    if (m.status === 'same' && k !== undefined) {
+    if (m.status === 'same' && k !== undefined && offOf(k, n) <= settings.partly) {
       same(k, n, 'It stands where it stood, with a size and colour that fit.')
       continue
     }
     const like = m.alternatives.find((x) => x.id === only)
-    const alike = m.status === 'moved' || (like?.size !== 'different' && like?.colour === 'alike')
+    const alike = m.earlier !== null || (like?.size !== 'different' && like?.colour === 'alike')
     const rivals = matches.filter((x) => x !== m && only !== undefined && candidatesOf(x).includes(only))
     const spare = Math.max(settings.movedAtLeast, 2 * within(centreOf(now.things[n].box)))
     if (k !== undefined && !others.length && !rivals.length && alike && offOf(k, n) <= spare) {
@@ -608,7 +609,7 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
     const match = loose.find((m) => m.later === now.things[n].id) as Match
     const pair = match.alternatives.find((x) => x.id === old.things[k].id)
     const fits =
-      (match.status === 'moved' || (pair?.size === 'same' && pair.colour === 'alike')) &&
+      (match.earlier !== null || (pair?.size === 'same' && pair.colour === 'alike')) &&
       alikeInSize(old.things[k], now.things[n])
     if (ks.length === 1 && ns.length === 1 && fits && was === 'empty' && is === 'empty') {
       changes.push({
@@ -635,7 +636,7 @@ async function compareThings(before: Side, after: Side, relation: Relation) {
     }
     const [a0, b0] = [old.things[k].box, now.things[n].box]
     const inside = holds(b0, toLater(centreOf(a0)), 0.05) || holds(a0, toEarlier(centreOf(b0)), 0.05)
-    const looks = match.status === 'moved' || (pair?.size !== 'different' && pair?.colour === 'alike')
+    const looks = match.earlier !== null || (pair?.size !== 'different' && pair?.colour === 'alike')
     const kept = Math.max(oldPlaces.get(k)?.kept ?? 0, newPlaces.get(n)?.kept ?? 0)
     if (ks.length === 1 && ns.length === 1 && inside && looks && kept >= settings.kept) {
       changes.push({
@@ -1341,7 +1342,12 @@ const crosses = (a: Flat, b: Flat, c: Flat, d: Flat) => {
   return turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
 }
 
+const unconfirmed = again(
+  'Too little that both recordings saw agrees with how they were joined, so nothing here is confirmed or broken.',
+)
+
 function verdictOf(reasons: Reason[], fine: string, notes: string[] = []) {
+  if (reasons.includes(unconfirmed)) return { verdict: unconfirmed.verdict, why: [unconfirmed.why, ...notes] }
   const verdict = words[worst(reasons)]
   const why = reasons.filter((r) => r.verdict === verdict).map((r) => r.why)
   return { verdict, why: [...(verdict === 'still holds' ? [fine] : new Set(why)), ...notes] }
@@ -1401,13 +1407,7 @@ export async function standings(
   const { things, names } = before.inventory
   const { recordingId } = before.opened
   const out: Standing[] = []
-  const unsure = compared.relation.confirmed
-    ? []
-    : [
-        again(
-          'Too little that both recordings saw agrees with how they were joined, so nothing here is confirmed.',
-        ),
-      ]
+  const unsure = compared.relation.confirmed ? [] : [unconfirmed]
   for (const [k, { id }] of things.entries()) {
     const naming = names.get(id)
     if (!naming) continue
