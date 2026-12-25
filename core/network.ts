@@ -29,6 +29,7 @@ const settings = {
   unseenRun: 0.3,
   cornerSpare: 0.15,
   sameSpot: 0.5,
+  onWall: 0.03,
   firmJoin: 0.03,
   faintest: -90,
   needed: 0.9,
@@ -657,9 +658,42 @@ const wallChoice = (material: WallMaterial, [low, high]: [number, number], weigh
 const nothing = (name: string, weight = 1): Choice => ({ name, weight, loss: () => 0 })
 const isAbsent = ({ name }: Choice) => name.startsWith('no wall')
 
+type Told = NonNullable<NetworkRequest['walls']>[number]
+
+function agreed(own: Told[]): Told | undefined {
+  const [first] = own
+  if (!first) return undefined
+  const isOf = ({ is }: Told) => wallMaterials.filter((m) => is.includes(m))
+  const other = own.find((w) => isOf(w).join() !== isOf(first).join())
+  if (other) {
+    const [a, b] = orderBy([first, other], (w) => `${w.id} ${isOf(w).join()}`)
+    const said = (w: Told) => `${w.id === 'all' ? 'every wall' : w.id} is ${list(isOf(w)).replace(' and ', ' or ')} (${reasonOf(w)})`
+    throw new Refusal(
+      'wall_told_twice',
+      `Two statements about one wall disagree: ${said(a)}, and ${said(b)}. ${a.id === b.id ? '' : 'Both name the same wall. '}Find out which is right and give only that one.`,
+      'request',
+      { walls: [a, b] },
+    )
+  }
+  const reasons = [...new Set(own.map(reasonOf))].sort()
+  return { ...first, is: isOf(first), because: list(reasons) }
+}
+const reasonOf = ({ because }: { because: string }) => because.trim().replace(/\.$/, '')
+const heardOf = (walls: Told[], solid: Solid) =>
+  agreed(walls.filter((w) => solid.ids.includes(w.id))) ?? agreed(walls.filter((w) => w.id === 'all'))
+
+function toldWalls(walls: Told[], solids: Solid[]) {
+  const all = agreed(walls.filter((w) => w.id === 'all'))
+  const own = solids.flatMap((solid) => {
+    const told = agreed(walls.filter((w) => solid.ids.includes(w.id)))
+    return told ? [{ ...told, name: nameWall(solid) }] : []
+  })
+  return [...orderBy(own, (w) => w.name), ...(all ? [{ ...all, name: own.length ? 'every other wall' : 'every wall' }] : [])]
+}
+
 type End = { at: Flat; y: number; storey: Storey; part: Part | null }
 
-function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], told?: NetworkRequest['floors']) {
+function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTold?: NetworkRequest['floors']) {
   const factors: Factor[] = []
   const byKey = new Map<string, number>()
   const factorOf = (key: string, make: () => Omit<Factor, 'key'>) => {
@@ -676,9 +710,10 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], told?: N
       throw new Refusal('unknown_wall', `No wall here is called "${id}". Use an ID from the answer or draw_home, or "all".`, 'request', {
         walls: solids.flat().map((s) => s.id),
       })
+  const told = toldWalls(walls, solids.flat())
   const wallFactor = (solid: Solid) =>
     factorOf(`wall ${solid.id}`, () => {
-      const told = walls.find((w) => solid.ids.includes(w.id)) ?? walls.find((w) => w.id === 'all')
+      const told = heardOf(walls, solid)
       const choices = (told?.is ?? unknownWall).map((m) => wallChoice(m, solid.metres))
       if (!solid.sure && !told) choices.push(nothing('no wall, such as the front of a cupboard', choices.length))
       return { kind: 'wall', id: solid.id, choices, solid, ...(told ? { because: told.because } : {}) }
@@ -774,12 +809,12 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], told?: N
           factorOf(`floor ${s}`, () => ({
             kind: 'floor',
             id: `the floor between storey ${s} and storey ${s + 1}`,
-            choices: (told?.is ?? floorMaterials).map((name) => ({
+            choices: floorMaterials.filter((m) => floorsTold?.is.includes(m) ?? true).map((name) => ({
               name,
               weight: 1,
               loss: (band, share) => floorLoss[band][name][0] + (floorLoss[band][name][1] - floorLoss[band][name][0]) * share,
             })),
-            ...(told ? { because: told.because } : {}),
+            ...(floorsTold ? { because: floorsTold.because } : {}),
           })),
           spotAt(0.5),
         )
@@ -787,7 +822,7 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], told?: N
     if (drawn) hits.push(...drawn.hits.filter((h) => ['unseen', 'floor'].includes(factors[h.factor].kind)))
     return { metres, hits }
   }
-  return { factors, solids: solids.flat(), trace }
+  return { factors, told, trace }
 }
 
 function hash(text: string) {
@@ -807,7 +842,7 @@ function random(seed: number) {
   return { next, normal: () => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(2 * Math.PI * next()) }
 }
 
-type Draw = { picked: Int8Array; share: Float64Array; alike: WallMaterial | null }
+type Draw = { picked: Int8Array; share: Float64Array; alike: WallMaterial | null; apart: boolean }
 
 function drawFactors(factors: Factor[], count: number): Draw[] {
   const turns = random(66)
@@ -815,6 +850,7 @@ function drawFactors(factors: Factor[], count: number): Draw[] {
     picked: new Int8Array(factors.length),
     share: new Float64Array(factors.length),
     alike: n % 2 ? unknownWall[Math.floor(turns.next() * unknownWall.length)] : null,
+    apart: n % 4 > 1,
   }))
   for (const [f, { key, choices, kind }] of factors.entries()) {
     const { next } = random(hash(key))
@@ -830,13 +866,18 @@ function drawFactors(factors: Factor[], count: number): Draw[] {
   return draws
 }
 
-function sharedErrors(seed: string, places: XYZ[][]) {
+function errorsOf(seed: string, places: XYZ[][]) {
+  const [shared, alone] = [settings.sharedOver, 1e-6].map((over) => errorsOver(`${seed} ${over}`, places, over))
+  return (draw: Draw) => (draw.apart ? alone() : shared())
+}
+
+function errorsOver(seed: string, places: XYZ[][], reach: number) {
   const { normal } = random(hash(seed))
   const apart = (a: XYZ[], b: XYZ[]) => a.reduce((sum, p, n) => sum + Math.hypot(...p.map((v, k) => v - b[n][k])), 0)
   const lower = places.map(() => new Float64Array(places.length))
   for (const [n, a] of places.entries())
     for (let m = 0; m <= n; m++) {
-      let left = Math.exp(-apart(a, places[m]) / settings.sharedOver)
+      let left = Math.exp(-apart(a, places[m]) / reach)
       for (let k = 0; k < m; k++) left -= lower[n][k] * lower[m][k]
       lower[n][m] = m === n ? Math.sqrt(Math.max(0, left)) : lower[m][m] > 1e-6 ? left / lower[m][m] : 0
     }
@@ -864,7 +905,13 @@ function oftenCrossed(rays: Ray[][][], single: Ray[]) {
   return often
 }
 
-const isBeside = (a: Place, b: Place) => a.storey === b.storey && gap(a.at, b.at) < settings.sameSpot && Math.abs(a.y - b.y) < 1
+function isBeside(a: Place, b: Place, trace: ReturnType<typeof tracer>['trace']) {
+  const away = gap(a.at, b.at)
+  if (a.storey !== b.storey || away >= settings.sameSpot || Math.abs(a.y - b.y) >= 1) return false
+  const share = Math.min(settings.onWall / Math.max(away, 1e-9), 0.25)
+  const off = (from: Place, to: Place): Place => ({ ...from, at: [from.at[0] + (to.at[0] - from.at[0]) * share, from.at[1] + (to.at[1] - from.at[1]) * share] })
+  return !trace(off(a, b), off(b, a)).hits.length
+}
 
 type Router = { name: string; place: Place; backhaul: 'cable' | 'wireless' | null; site: number }
 type Layout = { name: string; routers: Router[] }
@@ -1028,21 +1075,34 @@ function cableTo(home: Home, a: Place, b: Place) {
   }
 }
 
-function sourcesOf(places: Place[]) {
+type Site = Place & { errorAt: XYZ }
+
+function errorPlaces(places: Place[]): XYZ[] {
   const groups: Place[][] = []
-  for (const place of places) {
+  for (const place of orderBy(places, keyOf)) {
     const near = groups.filter((group) =>
       group.some((other) => other.storey === place.storey && Math.hypot(gap(other.at, place.at), other.y - place.y) < settings.sameSpot),
     )
     for (const group of near) groups.splice(groups.indexOf(group), 1)
     groups.push([...near.flat(), place])
   }
-  return new Map(
-    groups.flatMap((group) => {
-      const mean = (of: (p: Place) => number) => group.reduce((sum, p) => sum + of(p), 0) / group.length
-      const source = group.length > 1 ? { ...group[0], at: [mean((p) => p.at[0]), mean((p) => p.at[1])] as Flat, y: mean((p) => p.y) } : group[0]
-      return group.map((p) => [p, source] as const)
-    }),
+  return places.map((place) => {
+    const [first] = groups.find((group) => group.includes(place)) as Place[]
+    return [first.at[0], first.y, first.at[1]]
+  })
+}
+
+function aloneIn(routers: Router[], trace: ReturnType<typeof tracer>['trace']): number[][] {
+  const together = (n: number, m: number) => isBeside(routers[n].place, routers[m].place, trace)
+  return routers.reduce<number[][]>(
+    (choices, _, n) => {
+      const next = choices.flatMap((own) => {
+        const near = own.filter((m) => together(m, n))
+        return near.length ? [own, [...own.filter((m) => !near.includes(m)), n]] : [[...own, n]]
+      })
+      return [...new Map(next.map((own) => [own.join(), own])).values()]
+    },
+    [[]],
   )
 }
 
@@ -1093,21 +1153,25 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   ])
   const wired = orderBy(asked, (l) => l.name.toLowerCase()).map(({ name, routers }) => {
     const own = wiredFirst(home, name, routers, entry)
-    return { name, own, sources: sourcesOf(own.map((r) => r.place)) }
+    return { name, own, errorAt: errorPlaces(own.map((r) => r.place)) }
   })
-  const sites = orderBy([...new Map(wired.flatMap((l) => [...l.sources.values()].map((p) => [keyOf(p), p] as const))).values()], keyOf)
-  const layouts: Layout[] = wired.map(({ name, own, sources }) => ({
+  const siteKey = (site: Site) => `${keyOf(site)} ${site.errorAt.join()}`
+  const sites: Site[] = orderBy(
+    [...new Map(wired.flatMap((l) => l.own.map((r, n) => ({ ...r.place, errorAt: l.errorAt[n] }))).map((s) => [siteKey(s), s] as const)).values()],
+    siteKey,
+  )
+  const layouts: Layout[] = wired.map(({ name, own, errorAt }) => ({
     name,
     routers: own.map((r, n) => ({
       name: r.name || `router ${n + 1}`,
       place: r.place,
       backhaul: n ? (r.backhaul ?? 'cable') : null,
-      site: sites.findIndex((s) => keyOf(s) === keyOf(sources.get(r.place) as Place)),
+      site: sites.findIndex((s) => siteKey(s) === siteKey({ ...r.place, errorAt: errorAt[n] })),
     })),
   }))
   const parts = storeys.length > 1 || storeys[0].parts.length > 1 ? storeys.flatMap((s) => s.parts) : []
   const unchecked = parts.filter((part) => worstDoubt(part) === null).map((p) => p.name)
-  const { factors, trace } = tracer(storeys, request.walls, request.floors)
+  const { factors, told, trace } = tracer(storeys, request.walls, request.floors)
   const { drawn: shifts, edges } = movesOf(parts)
   const phone = (storey: Storey, at: Flat, part: Part | null): End => ({ at, storey, part, y: mainFloor(storey) + receiver })
   const rays = targets.map(({ storey, cells, parts }) => sites.map((site) => cells.map((at, c) => trace(site, phone(storey, at, parts[c])))))
@@ -1144,10 +1208,11 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   })
   const farthest = Math.max(0, ...parts.map((part) => worstDoubt(part) ?? 0))
   const loose = crossesOther ? parts.filter((part) => (worstDoubt(part) ?? 0) > farthest / 2) : []
-  const cables = layouts.map(({ routers }) => {
+  const atEntry = layouts.map(({ routers }) => !!entry && isBeside(entry, routers[0].place, trace))
+  const cables = layouts.map(({ routers }, l) => {
     const out: Cable[] = []
     const [first, ...others] = routers
-    if (entry && !isBeside(entry, first.place)) out.push(cableBetween(home, 'cable-1', { name: 'internet entry', place: entry }, first, trace, factors))
+    if (entry && !atEntry[l]) out.push(cableBetween(home, 'cable-1', { name: 'internet entry', place: entry }, first, trace, factors))
     for (const [n, other] of others.entries())
       if (other.backhaul === 'cable') out.push(cableBetween(home, `cable-${n + 2}`, first, other, trace, factors))
     return out
@@ -1176,21 +1241,22 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const through = (ray: Ray, losses: Float64Array) => ray.hits.reduce((sum, h) => sum + losses[h.factor], 0)
   const where = ({ at, y }: Place): XYZ => [at[0], y, at[1]]
   const roomKeys = [...new Set(targets.map((t) => t.key))]
-  const inRoom = roomKeys.map((key) => sharedErrors(key, sites.map((site) => [where(site)])))
+  const inRoom = roomKeys.map((key) => errorsOf(key, sites.map((site) => [site.errorAt])))
   const linkOf = (from: Place, to: Place) => `${keyOf(from)} ${keyOf(to)}`
   const wireless = orderBy(
     [...new Map(layouts.flatMap(({ routers }) => routers.flatMap((r) => (r.backhaul === 'wireless' ? [[linkOf(routers[0].place, r.place), [where(routers[0].place), where(r.place)] as XYZ[]] as const] : [])))).entries()],
     ([key]) => key,
   )
-  const onLinks = sharedErrors('links', wireless.map(([, ends]) => ends))
+  const onLinks = errorsOf('links', wireless.map(([, ends]) => ends))
   const linkAt = layouts.map(({ routers }) =>
     routers.map((r) => wireless.findIndex(([key]) => r.backhaul === 'wireless' && key === linkOf(routers[0].place, r.place))),
   )
+  const alone = layouts.map(({ routers }) => aloneIn(routers, trace))
   const base = variants.map((v) => v.rays.map((bySite) => bySite.map((cells) => Float64Array.from(cells, (ray) => power - openLoss(ray.metres, gigahertz)))))
   for (const [d, draw] of draws.entries()) {
     const losses = lossesIn(factors, draw, band)
-    const errors = inRoom.map((next) => next())
-    const linkErrors = onLinks()
+    const errors = inRoom.map((next) => next(draw))
+    const linkErrors = onLinks(draw)
     const v = d % variants.length
     const levels = variants[v].rays.map((bySite, t) =>
       bySite.map((cells, s) => {
@@ -1206,33 +1272,40 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
         linkLevels[l][n][d] = level
         return level
       })
-      let weakest = Infinity
-      for (const t of targets.keys()) {
-        const best = Float64Array.from(targets[t].cells, (_, c) =>
-          routers.reduce((most, r, n) => Math.max(most, Math.min(caps[n], levels[t][r.site][c])), -Infinity),
+      scores[l][d] = -Infinity
+      for (const own of alone[l]) {
+        const reached = targets.map(({ cells }, t) =>
+          quantile(
+            Float64Array.from(cells, (_, c) => own.reduce((most, n) => Math.max(most, Math.min(caps[n], levels[t][routers[n].site][c])), -Infinity)),
+            0.1,
+          ),
         )
-        const level = quantile(best, 0.1)
-        byTarget[l][t][d] = level
-        weakest = Math.min(weakest, level)
+        const weakest = Math.min(...reached)
+        if (weakest <= scores[l][d]) continue
+        scores[l][d] = weakest
+        for (const [t, level] of reached.entries()) byTarget[l][t][d] = level
       }
-      scores[l][d] = weakest
     }
   }
 
-  const general = layouts.map(({ routers }) =>
-    Math.min(
-      ...targets.map((_, t) =>
-        quantile(
-          rays[t][0].map((_, c) =>
-            Math.max(...routers.map((r) => power - generalLoss(rays[t][r.site][c].metres, gigahertz, !rays[t][r.site][c].hits.length))),
+  const general = layouts.map(({ routers }, l) =>
+    Math.max(
+      ...alone[l].map((own) =>
+        Math.min(
+          ...targets.map((_, t) =>
+            quantile(
+              rays[t][0].map((_, c) =>
+                Math.max(...own.map((n) => power - generalLoss(rays[t][routers[n].site][c].metres, gigahertz, !rays[t][routers[n].site][c].hits.length))),
+              ),
+              0.1,
+            ),
           ),
-          0.1,
         ),
       ),
     ),
   )
   const compared = readings.length
-    ? { ...compareReadings(readings, factors, draws, power, band), rankLayouts: rankByReadings(readings, layouts, targets, sites, band) }
+    ? { ...compareReadings(readings, factors, draws, power, band), rankLayouts: rankByReadings(readings, layouts, targets, band, trace) }
     : null
   const single = [...links.flat().flatMap((ray) => (ray ? [ray] : [])), ...readings.map((r) => r.ray)]
   const crossed = oftenCrossed(rays, links.flat().flatMap((ray) => (ray ? [ray] : [])))
@@ -1269,7 +1342,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
           : {}),
       }
     }),
-    ...(entry && isBeside(entry, routers[0].place)
+    ...(entry && atEntry[l]
       ? {
           atEntry:
             gap(entry.at, routers[0].place.at) < 0.05
@@ -1319,7 +1392,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const allEnough = stands && !weakReading && described.every((l) => (l.enoughIn ?? 0) >= settings.needed)
   const say = [
     ...ranking.say,
-    ...(request.walls ?? []).map((w) => `${w.id === 'all' ? 'Every wall' : w.id} was taken as ${list(w.is).replace(' and ', ' or ')}, because: ${w.because.trim().replace(/\.$/, '')}.`),
+    ...told.map((w) => `${w.name[0].toUpperCase()}${w.name.slice(1)} was taken as ${list(w.is).replace(' and ', ' or ')}, because: ${reasonOf(w)}.`),
     ...(request.floors ? [`Every floor between storeys was taken as ${list(request.floors.is).replace(' and ', ' or ')}, because: ${request.floors.because.trim().replace(/\.$/, '')}.`] : []),
     ...(allEnough && layouts.length > 1
       ? [`Every layout is estimated to give at least ${enough} dBm in every target in at least 9 of 10 trials, so cable, power and looks may matter more.`]
@@ -1345,7 +1418,9 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
         phone: `Held ${receiver} m above the floor, facing any way, with nobody in between`,
         enoughDbm: enough,
         enoughFrom: request.enoughDbm === undefined ? 'Cisco plans voice calls for -67 dBm, https://www.cisco.com/en/US/docs/solutions/Enterprise/Mobility/emob30dg/Voice.html' : 'given',
-        ...(layouts.some(({ routers }) => new Set(routers.map((r) => r.site)).size < routers.length) ? { together: 'Routers within 0.5 m of each other count as one, standing between them' } : {}),
+        ...(alone.some((own) => own.length > 1)
+          ? { together: 'Routers within 0.5 m of each other with no wall between count as the better one of them alone. Each keeps its own place and its own walls' }
+          : {}),
         doors: 'Every doorway up to 1.2 m wide was tried open and with a shut 4 cm wooden door',
         walls: met
           .filter((f) => f.kind === 'wall')
@@ -1357,7 +1432,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
             ...(f.because ? { because: f.because } : {}),
           })),
         ...(floors.length ? { floors: floors.map((f) => ({ id: f.id, triedAs: lossOf(f), ...(f.because ? { because: f.because } : {}) })) } : {}),
-        trials: `${settings.trials}. In half, every unknown wall is of one material. In the others each has its own. Each trial draws one error for each router and room, shared by routers near each other, and moves each recording within the error of its join`,
+        trials: `${settings.trials}. In half, every unknown wall is of one material. In the others each has its own. Each trial draws one error for each router and room, in half of them shared by routers near each other and in half not, and moves each recording within the error of its join`,
       },
       model: networkModel,
     },
@@ -1440,12 +1515,13 @@ function judge(own: Judged[]) {
   const middle = (of: (j: Judged) => number) => (own.length ? quantile(own.map(of), 0.5) : 0)
   const steady = middle((j) => j.point.residual)
   const beyond = middle(({ point, least, most }) => point.given.dbm - Math.min(most, Math.max(least, point.given.dbm)))
-  const reach = own.length > 20 ? 4 : own.length > 5 ? 3.5 : 3
+  const near = own.filter((j) => j.point.inside).length
+  const reach = near > 20 ? 4 : near > 5 ? 3.5 : 3
   const far = (by: number) => own.filter(({ point, sigma, least, most }) => point.given.dbm - by < least - reach * sigma || point.given.dbm - by > most + reach * sigma).length
   const outside = (by: number) => own.filter(({ point: p }) => p.given.dbm - by < p.low || p.given.dbm - by > p.high).length
-  const fails = (by: number) => far(by) > 0 || (outside(by) >= 2 && outside(by) > own.length / 4)
+  const fails = (by: number) => far(by) > 0 || (outside(by) >= 2 && 3 * outside(by) > own.length - outside(by))
   const few = spots.length < 3
-  const verdict = few ? (far(0) ? 'contradicts' : 'too_few') : fails(steady) ? 'contradicts' : fails(0) || Math.abs(beyond) >= settings.steady ? 'offset' : 'fits'
+  const verdict = few ? (far(0) ? 'contradicts' : 'too_few') : !fails(0) && Math.abs(beyond) < settings.steady ? 'fits' : fails(steady) ? 'contradicts' : 'offset'
   return { verdict: verdict as 'contradicts' | 'too_few' | 'offset' | 'fits', steady, places: spots.length, outside: outside(0), own }
 }
 
@@ -1484,9 +1560,11 @@ function compareReadings(readings: Reading[], factors: Factor[], draws: Draw[], 
   const points = judged.map((j) => j.point)
   const own = judged.filter((j) => j.point.given.band === band)
   const [real, madeUp] = [false, true].map((synthetic) => judge(own.filter((j) => !!j.point.given.synthetic === synthetic)))
-  const others = (Object.keys(bands) as Band[]).filter((b) => b !== band).map((b) => judge(judged.filter((j) => j.point.given.band === b)))
+  const others = (Object.keys(bands) as Band[])
+    .filter((b) => b !== band)
+    .flatMap((b) => [false, true].map((synthetic) => judge(judged.filter((j) => j.point.given.band === b && !!j.point.given.synthetic === synthetic))))
   const against = [real, madeUp, ...others].find((j) => j.verdict === 'contradicts')
-  const shifted = [real, madeUp].find((j) => j.verdict === 'offset')
+  const shifted = [real, madeUp, ...others].find((j) => j.verdict === 'offset')
   const verdict = against
     ? ('contradicts' as const)
     : shifted
@@ -1498,9 +1576,11 @@ function compareReadings(readings: Reading[], factors: Factor[], draws: Draw[], 
           : madeUp.verdict === 'fits'
             ? ('made_up' as const)
             : ('too_few' as const)
-  const counted = (list: Judged[]) => {
-    const synthetic = list.every((j) => j.point.given.synthetic) ? 'made-up ' : ''
-    return `${list.length} ${synthetic}reading${list.length === 1 ? '' : 's'}`
+  const counted = (some: Judged[]) => {
+    const synthetic = some.every((j) => j.point.given.synthetic) ? 'made-up ' : ''
+    const own = [...new Set(some.map((j) => j.point.given.band))].sort()
+    const on = own.length && own.join() !== band ? ` on ${list(own)} GHz` : ''
+    return `${some.length} ${synthetic}reading${some.length === 1 ? '' : 's'}${on}`
   }
   const main = against ?? shifted ?? (real.own.length ? real : madeUp)
   const one = main.own.length === 1
@@ -1526,13 +1606,13 @@ function compareReadings(readings: Reading[], factors: Factor[], draws: Draw[], 
     points,
     say: [
       says[verdict],
-      ...(elsewhere.length ? [`${counted(elsewhere)} ${elsewhere.length === 1 ? 'is' : 'are'} on another band than these layouts, ${list([...new Set(elsewhere.map((j) => j.point.given.band))])} GHz, and ${elsewhere.length === 1 ? 'does' : 'do'} not count as a fit.`] : []),
+      ...(elsewhere.length ? [`${counted(elsewhere)} ${elsewhere.length === 1 ? 'is' : 'are'} on another band than these layouts and ${elsewhere.length === 1 ? 'does' : 'do'} not count as a fit.`] : []),
       ...(real.own.length && madeUp.own.length ? [`${counted(madeUp.own)} ${madeUp.own.length === 1 ? 'does' : 'do'} not count as a fit.`] : []),
     ],
   }
 }
 
-function rankByReadings(readings: Reading[], layouts: Layout[], targets: Target[], sites: Place[], band: Band) {
+function rankByReadings(readings: Reading[], layouts: Layout[], targets: Target[], band: Band, trace: ReturnType<typeof tracer>['trace']) {
   const each = 3
   const measured: { layout: string; measuredDbm: number }[] = []
   for (const { name, routers } of layouts) {
@@ -1540,12 +1620,10 @@ function rankByReadings(readings: Reading[], layouts: Layout[], targets: Target[
     for (const target of orderBy(targets, (t) => t.name)) {
       let best = -Infinity
       for (const router of routers) {
-        const site = sites[router.site]
         const own = readings.filter(
           ({ given, at, router: heard }) =>
             given.band === band &&
-            heard.storey === site.storey &&
-            gap(heard.at, site.at) < settings.sameSpot &&
+            isBeside(heard, router.place, trace) &&
             at.storey === target.storey &&
             target.cells.some((c) => gap(c, at.at) < 0.3),
         )
@@ -1602,10 +1680,14 @@ function rank({
     const near = scores.flatMap((s, l) => (best - s[d] < settings.tie ? [l] : []))
     return near.length === 1 ? near[0] : -1
   })
-  const sharesOf = (test: (draw: Draw) => boolean) => {
+  const sharesIn = (test: (draw: Draw) => boolean) => {
     const own = winners.filter((_, d) => test(draws[d]))
     return layouts.map((_, l) => own.filter((w) => w === l).length / Math.max(1, own.length))
   }
+  const all = sharesIn(() => true)
+  const front = all.indexOf(Math.max(...all))
+  const [together, apart] = [false, true].map((own) => sharesIn((draw) => draw.apart === own)[front])
+  const sharesOf = (test: (draw: Draw) => boolean) => sharesIn((draw) => draw.apart === (apart < together) && test(draw))
   const wins = sharesOf(() => true)
   const middles = scores.map((s) => quantile(s, 0.5))
   const ordered = [...layouts.keys()].sort((a, b) => wins[b] - wins[a] || middles[b] - middles[a])

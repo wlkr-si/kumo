@@ -62,6 +62,22 @@ const cases = {
   'wall-known': { ...wall, walls: [{ id: 'home-1/wall-1', is: ['concrete'], because: 'Synthetic: someone knocked on it' }] },
   'readings-fit': { ...longer, readings: readings([-35, -31, -46, -49, -44]) },
   'readings-contradict': { ...longer, readings: readings([-33, -35, -72, -75, -78]) },
+  'readings-other-band': { ...longer, readings: readings([-73, -75, -85, -84, -86]).map((r) => ({ ...r, band: '2.4' })) },
+  'back-to-back': {
+    targets: ['Room 1', 'Room 2'],
+    walls: [{ id: 'all', is: ['concrete'], because: 'Synthetic: someone knocked on them' }],
+    layouts: [
+      { name: 'Back to back', routers: [{ at: '-0.2,1.4' }, { at: '0.2,1.4', backhaul: 'cable' }] },
+      { name: 'One by the door', routers: [{ at: '-0.3,0' }] },
+    ],
+  },
+  'wall-told-twice': {
+    ...longer,
+    walls: [
+      { id: 'home-1/wall-1', is: ['concrete'], because: 'Synthetic: someone knocked on it' },
+      { id: 'home-1/wall-7', is: ['plasterboard'], because: 'Synthetic: it sounded hollow' },
+    ],
+  },
   'join-unknown': { ...longer, layouts: byPoints },
   'join-loose': { ...longer, layouts: byPoints },
   'other-equipment': { ...longer, layouts: [longer.layouts[0], { ...each, equipment: { powerDbm: 30 } }] },

@@ -33,14 +33,14 @@ Give a [place](places.md) or the rooms, as in [`home`](home.md). `layouts.json` 
 | `equipment` | `band` is `2.4`, `5` or `6` GHz. Without a value, 5 GHz, 20 dBm and 0 dBi are assumed, and the answer says so. The antenna is taken to send the same in every direction |
 | `entry` | Where the internet comes in, and whether that was `seen`, `told` or `assumed`. Leave it out if nobody knows |
 | `layouts` | 1 to 4, each with 1 to 3 routers. `backhaul` says how a router reaches the one that is wired to the entry: `cable` or `wireless`. Leave it out for that one. If several have none, Kumo wires the one that needs the least cable |
-| `walls` | What someone found a wall to be: `{"id", "is": ["brick"], "because"}`. `all` stands for every wall |
+| `walls` | What someone found a wall to be: `{"id", "is": ["brick"], "because"}`. `all` stands for every wall that has no statement of its own. Two statements about one wall, through either of its faces, count as one when they agree and are refused when they do not |
 | `floors` | What someone found the floors between storeys to be: `{"is": ["timber"], "because"}`, or `concrete` |
 | `readings` | What a phone measured. See [readings](#readings) |
 | `enoughDbm`, `receiverHeight` | The level to reach, -67 dBm, and the height of the phone, 1 m |
 
 A place is a thing or a room from the home plan, a point `"x,z"` in that plan, or `{"recording", "at": [x, y, z]}` in the coordinates of one recording. A router placed on a thing stands on top of it. `height` is metres above the floor. At a bare point it is assumed to be 1 m unless you give it.
 
-**Every layout gets the same targets, equipment and entry.** A layout may state its own, but if they differ the comparison is refused with `layouts_not_alike`, which names the difference. The order in which you list layouts, targets and routers changes nothing.
+**Every layout gets the same targets, equipment and entry.** A layout may state its own, but if they differ the comparison is refused with `layouts_not_alike`, which names the difference. The order in which you list layouts, targets, routers and walls changes nothing.
 
 ## Read the picture
 
@@ -55,7 +55,7 @@ The power sent, less the loss of open space, less the loss of every wall, door a
 - **Distance** uses equation 2 of [ITU-R P.1238-13](https://www.itu.int/rec/R-REC-P.1238-13-202509-I/en) with a coefficient of 20, its value for a clear line and for large rooms. Closer than 1 m counts as 1 m.
 - **Walls** are counted one at a time, as in a multi-wall model. The loss of each comes from the slab formula and the material table of [ITU-R P.2040-4](https://www.itu.int/rec/R-REC-P.2040-4-202509-I/en), straight on and averaged over the band. The thickness is the one scanned when one recording shows both faces, or two that are joined to within 0.03 m. Otherwise it is 0.1 to 0.2 m, assumed. The error of a join never makes a wall thicker. Plasterboard is taken as two 12.5 mm boards with air between them.
 - **Floors** between storeys are tried as timber and as concrete. For models that count floors one by one P.1238-13 gives one figure: 20 dB at 5.2 GHz for reinforced concrete with a suspended false ceiling. Kumo uses 17 to 23. Lamps in that ceiling raise it to 30 and air ducts to 36, which Kumo does not try. It gives no such figure for timber or for 2.4 GHz. So timber takes the value for a house from table 5, 5 dB at 2.4 GHz and 7 at 5 GHz, and concrete at 2.4 GHz runs from the 10 dB for an apartment there to 20. 6 GHz takes the values of 5 GHz.
-- **The error of the method** is the spread in table 2 of P.1238-13: 3.68 dB in the open and 5.01 dB behind something. Those are from offices, because the table has none for homes. Routers near each other share their error. How far it reaches is the 6 m that [3GPP TR 38.901](https://www.etsi.org/deliver/etsi_TR/138900_138999/138901/14.00.00_60/tr_138901v140000p.pdf) table 7.5-6 gives for indoor offices behind something. Routers within 0.5 m of each other count as one, standing between them.
+- **The error of the method** is the spread in table 2 of P.1238-13: 3.68 dB in the open and 5.01 dB behind something. Those are from offices, because the table has none for homes. How far two routers in one home share an error is not known. So half of the trials let routers near each other share it and half give each router its own. The answer gives the shares of whichever half is less sure of the leader. How far a shared error reaches is the 6 m that [3GPP TR 38.901](https://www.etsi.org/deliver/etsi_TR/138900_138999/138901/14.00.00_60/tr_138901v140000p.pdf) table 7.5-6 gives for indoor offices behind something. Each router keeps its own place and its own walls. Routers within 0.5 m of each other with no wall between count as the better one of them alone, because the hard edge of a doorway in this method would otherwise reward standing side by side.
 
 The formulas were checked against their sources. Concrete 0.5 m thick at 1 GHz comes to 17.9 dB, where figure 6 of P.2040-4 shows about 18, and 1 m comes to 34.4 dB, where it shows about 34.5. Concrete 0.1 m thick comes to 8.1 dB at 2.4 GHz and 13.3 dB at 5.2 GHz, where P.1238-13 lists 10 and 13 for a concrete wall in an apartment.
 
@@ -101,7 +101,7 @@ A phone on a router with a wireless link is counted as no better served than tha
 
 ## Cables
 
-Each cable follows the shortest [route over floor that was seen](home.md#route-and-distance), with its rises at both ends, and the length says what joining the recordings adds. Round the edges of the rooms is longer. The answer names the doorways it passes and what to buy with 10% spare. When one recording shows at least 85% of the way, the same run is [checked for things in the way](routes.md). `drilled` gives the straight line instead, with each wall that would need a hole. Nothing inside a wall is known.
+Each cable follows the shortest [route over floor that was seen](home.md#route-and-distance), with its rises at both ends, and the length says what joining the recordings adds. Round the edges of the rooms is longer. The answer names the doorways it passes and what to buy with 10% spare. An entry within 0.5 m of the router needs only a short lead, unless a wall or doorway is between them. When one recording shows at least 85% of the way, the same run is [checked for things in the way](routes.md). `drilled` gives the straight line instead, with each wall that would need a hole. Nothing inside a wall is known.
 
 Between storeys Kumo knows no route, because it does not follow stairs. `drilled` then gives the way straight through the floor: the level distance plus the difference in height, the storey included.
 
@@ -126,12 +126,14 @@ Between storeys Kumo knows no route, because it does not follow stairs. `drilled
 | --- | --- |
 | `too_few` | Fewer than 3 places, which settles nothing |
 | `fits` | None is far out and at most a quarter lie outside the estimated range. This says nothing about other places |
-| `offset` | All differ by about the same, 8 dB or more past what the walls could explain. The equipment is not as assumed, so the layouts are not ranked |
+| `offset` | All differ by about the same, on any band: 8 dB or more past what the walls could explain, or so many are outside the range that only a shift explains them. The equipment is not as assumed, so the layouts are not ranked |
 | `contradicts` | At least one is far outside what any wall, door or usual error explains, or too many are outside the range. The layouts are not ranked |
 | `made_up` | They lie near the estimate but were made up, so they confirm nothing |
 | `other_band` | None is on the band of the layouts |
 
-Made-up readings and readings on another band never count as a fit, but they can contradict. The test is strict: in generated homes it turned down about 1 in 5 sets of readings that were true.
+Made-up readings and readings on another band never count as a fit, but they block the ranking in the same way when they contradict or are offset. Another contradicting reading never makes the answer firmer.
+
+**The test is strict on purpose.** Turning down a set of honest readings costs less than a wrong ranking. RATE_HERE
 
 Layouts are compared by readings only when there are 3 in every target from every router place. Otherwise `rankLayouts` says what is missing.
 
@@ -141,6 +143,7 @@ Layouts are compared by readings only when there are 3 in every target from ever
 | --- | --- |
 | `invalid_network` | The message names the field to fix |
 | `layouts_not_alike` | Give the layouts the same targets, equipment and entry |
+| `wall_told_twice` | Two statements about one wall disagree. Both are named. Find out which is right and give only that one |
 | `target_not_seen` | Less than 0.5 m² of floor was seen there. Film it |
 | `place_not_seen` | A router, the entry or a reading is outside everything recorded. Choose a place inside the plan |
 | `rooms_not_joined`, `join_in_doubt` | The recordings do not show how these places meet. `nextView` says what to film |
@@ -159,4 +162,4 @@ npm run build
 node --experimental-strip-types tools/network.mjs NEW_FOLDER
 ```
 
-It runs the cases above on the generated home and writes each request, answer and picture: a longer cable that improves the estimate where it matters, a wall that changes the order, made-up readings that fit and that contradict, two joins that are not known well enough, two refusals, and cables up, down and on one floor beside sums by hand. The home, the signals and the readings are all made up. No real coverage has been measured.
+It runs the cases above on the generated home and writes each request, answer and picture: a longer cable that improves the estimate where it matters, a wall that changes the order, made-up readings that fit, that contradict and that are off on another band, two routers back to back, two joins that are not known well enough, three refusals, and cables up, down and on one floor beside sums by hand. The home, the signals and the readings are all made up. No real coverage has been measured.

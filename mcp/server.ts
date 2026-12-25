@@ -713,7 +713,8 @@ function createServer() {
         ),
         walls: z
           .array(z.strictObject({ id: z.string().describe('Wall ID, or "all".'), is: z.array(z.enum(wallMaterials)), because: z.string() }))
-          .optional(),
+          .optional()
+          .describe('Two statements about one wall that disagree are refused with wall_told_twice: ask the person which is right.'),
         readings: z
           .array(
             z.strictObject({
