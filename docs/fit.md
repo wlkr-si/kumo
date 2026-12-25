@@ -40,7 +40,14 @@
 | `colour`, `material`, `light` | For the picture only. `light` is `{"colour": "#7a5cff"}`. |
 | `invented` | `true` for a made-up product. |
 
-Every length keeps its number as given, its metres and where it came from: `product` when the source and the words are there, `stated` when someone said it, or `assumed`. A number that its words do not say is refused, and so is one without a unit. Kumo never fills in a missing number. Add `"assumed": true` to a length only when the person agreed to assume it. The answer then stays `cannot tell`, because it depends on that number.
+Every length keeps its number as given, its metres and where it came from: `product` when the source and the words are there, `stated` when someone said it, or `assumed`.
+
+- Give `words` exactly as they are on the page. Kumo reads `62½ in`, `62-1/2"`, `5'2"`, `5 ft 2 in`, `1 400 mm`, `1.400 mm`, `140 x 70 x 74 cm` and the like, with any kind of quote mark or space.
+- Words that say another number are refused with `words_do_not_match`. Part of a number is another number: `62 in` does not match `62½ in`, and `5 ft` does not match `5'2"`. Correct the number and leave the words alone.
+- When Kumo cannot read the words, it keeps them, takes the number as `stated` by the agent and says so in `notes`. It does the same for a size chosen from a range, such as `Height 62–127 cm`.
+- A number without a unit is refused, and so is one that is not more than zero.
+
+Kumo never fills in a missing number. Add `"assumed": true` to a length only when the person agreed to assume it. The answer then stays `cannot tell`, because it depends on that number.
 
 Without `parts`, a product is one solid box. With `clearUnder` it is a top on four assumed legs.
 
@@ -58,18 +65,22 @@ Without `parts`, a product is one solid box. With `clearUnder` it is a top on fo
 
 Add `height` for metres above the floor, `gap` for metres away from the wall, and `shift` with `right`, `front` and `up` to nudge it. List what holds something before what it holds.
 
-A thing that is taken out takes along what stands on it. Its place counts as free, but what it hid does not: nobody saw that.
+A thing that is taken out takes along what stands on it. Its place counts as free, but what it hid does not: nobody saw that. Anything else that is still seen in that place, up to 0.8 m above it, makes the answer `cannot tell` and never `does not fit`. Kumo asks whether it goes too, and names what stands under it as something that has to move first.
 
 ## The answer
 
-**`fits`** means that every part has room, by more than the scan can be out, and that a camera saw all of that space. **`does not fit`** names what it runs into, by how much and on which side. Everything else is **`cannot tell`**, with the reason and a `settle` line that says what to measure with a tape or look at.
+**`fits`** means that every part has room, by more than the scan can be out, and that a camera saw all of that space. **`does not fit`** names what is in the way, where, by how much and the photograph that shows it. When a thing is short of room between two others it says by how many centimetres. Everything else is **`cannot tell`**. The first sentence then says whether anything seen is in the way and where to look.
 
-- `say` is ready to pass on. `detail` holds every side with its clearance and range, each hit with the photograph that shows it, and each place that was not seen.
+- `say` is ready to pass on: the verdict for each product, then what decides it, in about six sentences.
+- `settle` holds at most three things to do, most useful first. One look that settles it comes before any tape.
+- `detail` holds every side with its clearance and range, each hit and each place that was not seen.
 - A range is 2 cm and 1% of the distance either way, and 2 cm more for a thing that was scanned and then moved.
 - `needs` lists missing dimensions and how much room there is for each. `matters` is false when the number would not change the answer. A layout with a missing dimension is not saved.
-- `tryMoving` is a change that would clear the thing in the way, when there is seen room for it.
+- `tryMoving` is a change that makes a product fit. Kumo checked the moved place first, and leaves the suggestion out unless it fits there.
 
-`usable` is a separate answer: `yes`, `no` or `cannot tell`. It covers pulling a chair out, walking to it, knees, the space above, and standing in front of a door, window, opening or cupboard. It rests on four numbers that are assumptions and not facts:
+**The phone's labels never excuse anything.** They only help to name it. Floor is a level surface less than 3 cm above the floor around it. Whatever stands higher is a thing, whether the phone called it floor, wall or seat. A chair in the place makes the answer `cannot tell`: move it and look.
+
+`usable` is a separate answer: `yes`, `no` or `cannot tell`. It covers pulling a chair out, walking to it, knees, the space above, whether what stood on the old thing still has room, and standing in front of a door, window, opening or cupboard. It rests on four numbers that are assumptions and not facts:
 
 | Rule | Metres | Where it comes from |
 | --- | --- | --- |
@@ -90,7 +101,7 @@ Change them with `--rules '{"walkMetres": 0.8}'`. The answer lists those it used
 ] }] }
 ```
 
-`change` makes a new revision, and whatever stands on or hangs from the changed item moves with it. Add `from` with the name of another layout to change a copy. `remove` takes an item away, and a new `id` with a `product` and `where` adds one. Give `revision` to be refused if someone else changed it first. A product you resize is no longer the one in the source, so its name and numbers say so.
+`change` makes a new revision, and whatever stands on or hangs from the changed item moves with it. Add `from` with the name of another layout to change a copy. `remove` takes an item away. What is placed above or under it has to go or move in the same change. A new `id` with a `product` and `where` adds one. Give `revision` to be refused if someone else changed it first. A product you resize is no longer the one in the source, so its name and numbers say so.
 
 Layouts are ordinary [proposals](proposals.md). `proposal show`, `compare`, `hide` and `delete` work on them.
 
@@ -105,7 +116,7 @@ Layouts are ordinary [proposals](proposals.md). `proposal show`, `compare`, `hid
 
 Pink outlines are proposed. Shapes are simple, and colours and light are illustrative. The glow shows where a light goes and its colour. It says nothing about how bright it is. Hatching was never scanned, often because the thing that was taken out hid it.
 
-With two layouts the camera is the same for both. The answer holds `view`. Pass it back with `--view` to keep that camera after a change. `--only` picks pictures and `--frame N` picks the photograph.
+With two layouts, or two revisions of one, the camera is the same for both. The camera stands where a photograph was taken, or up to 1.5 m behind it when the layout would not fit in the picture. The answer holds `view`. Pass it back with `--view` to keep that camera after a change. `--only` picks pictures and `--frame N` picks the photograph.
 
 ## What it cannot know
 
@@ -113,14 +124,15 @@ With two layouts the camera is the same for both. The answer holds `view`. Pass 
 - An unseen pocket smaller than about 10 cm is not reported.
 - What is inside a wall, and whether it can carry a shelf.
 - Which way a door opens, and whether a cupboard has doors or drawers. Kumo reports the space in front of it.
-- A small seat counts as a chair that can move out of the way. The answer says when one stands where something goes.
+- Whether a thing that looks like a chair is one. The chair and walking checks assume it can move, and the notes name it. In clearances it counts like everything else.
+- What the phone joined to the thing you take out. If a drawer unit became part of the old desk, it leaves with it in the pictures, and the answer says that something tall under it has to move first.
 - Doors and windows are known only when the phone labelled them or the camera saw a gap in the wall.
 - Whether the product gets through the door on its way in.
 
 ## From an AI app
 
-[Connected apps](connect.md) get `place_products` and `show_layouts`. They do the same with room names, and write only proposals. Pictures together stay under 700,000 bytes.
+[Connected apps](connect.md) get `place_products` and `show_layouts`. They do the same with room names, and write only proposals. `show_layouts` leaves `detail` out unless asked. Pictures together stay under 700,000 bytes.
 
 ## For code
 
-`core/product.ts` reads a specification. `arrange` and `changed` in `core/layout.ts` work out places. `checkFit` in `core/fit.ts` takes its surfaces and its seen space from `surroundings` in `core/obstruct.ts`, the same evidence a [route](routes.md) is checked against. `drawFit` in `core/drawfit.ts` makes the pictures.
+`core/product.ts` reads a specification. `core/lengths.ts` reads sizes as pages print them. `arrange` and `changed` in `core/layout.ts` work out places. `core/leftover.ts` decides what is floor, wall, part of what is taken out, or something that stays. `checkFit` in `core/fit.ts` takes its surfaces and its seen space from `surroundings` in `core/obstruct.ts`, the same evidence a [route](routes.md) is checked against. `drawFit` in `core/drawfit.ts` makes the pictures.

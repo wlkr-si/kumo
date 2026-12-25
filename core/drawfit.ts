@@ -37,7 +37,9 @@ export type FitPicture = (typeof fitPictures)[number]
 export type Layout = { proposed: Omit<Proposed, 'geometry'>; document: Document; fit: Fit }
 export type Drawn = {
   shows: FitPicture
+  nth: number | null
   layout: string | null
+  revision?: number
   kind: 'drawn' | 'rendered' | 'photograph'
   say: string
   drawing: Drawing
@@ -50,7 +52,8 @@ type Taken = ReturnType<typeof takenAway>
 
 const settings = {
   height: 860,
-  fov: [50, 85],
+  fov: [50, 75],
+  back: 1.5,
   fill: 0.72,
   mostlyHidden: 0.2,
   plain: '#ecd9e2',
@@ -326,8 +329,14 @@ function standingAt(eye: XYZ, wholes: Item[]) {
     return (Math.min(...all) + Math.max(...all)) / 2
   }) as XYZ
   const lens = { width: sheet.width, height: settings.height }
-  for (let fov: number = settings.fov[0]; ; fov += 5) {
-    const camera = lookAt(eye, target, { ...lens, fov })
+  const level = Math.hypot(eye[0] - target[0], eye[2] - target[2]) || 1
+  for (let fov: number = settings.fov[0], back = 0; ; ) {
+    const from: XYZ = [
+      eye[0] + ((eye[0] - target[0]) / level) * back,
+      eye[1],
+      eye[2] + ((eye[2] - target[2]) / level) * back,
+    ]
+    const camera = lookAt(from, target, { ...lens, fov })
     const inside = points.every((p) => {
       const at = project(camera, p)
       return (
@@ -336,7 +345,9 @@ function standingAt(eye: XYZ, wholes: Item[]) {
         Math.abs(at.y / lens.height - 0.5) < settings.fill / 2
       )
     })
-    if (inside || fov >= settings.fov[1]) return { camera, target }
+    if (inside || back >= settings.back) return { camera, target, back }
+    if (fov < settings.fov[1]) fov += 5
+    else back += 0.1
   }
 }
 
@@ -352,14 +363,10 @@ async function matched(room: Room, layouts: Layout[], frame: number | null) {
   if (frame !== null) {
     const { pose } = scan.frames[frame]
     const geometry = await geometryOfLook(scan, 'colour')
+    const { back, ...stand } = standingAt([pose[12], pose[13], pose[14]], wholes)
     return {
-      from: {
-        ...shared,
-        look: geometry ? 'colour' : 'surface',
-        cutY: null,
-        ...standingAt([pose[12], pose[13], pose[14]], wholes),
-      },
-      how: `It stands where the camera stood for photograph ${frame}, which shows the most of the layout.`,
+      from: { ...shared, look: geometry ? 'colour' : 'surface', cutY: null, ...stand },
+      how: `It stands ${back ? `${back.toFixed(1)} m behind ` : ''}where the camera stood for photograph ${frame}, which shows the most of the layout.`,
     }
   }
   const { geometry, eye, target, cutY, fov, tried } = await chooseView(
@@ -434,7 +441,8 @@ export async function drawFit(
       omitted.push({ picture, layout, code: e.issue.code, message: e.issue.message })
     }
   }
-  const prepared = layouts.map((layout) => ({
+  const prepared = layouts.map((layout, nth) => ({
+    nth,
     ...layout,
     proposed: { ...layout.proposed, geometry: geometryOf(layout.document) },
     shapes: shapesOf(layout.document),
@@ -487,6 +495,7 @@ export async function drawFit(
         })
         return {
           shows: 'before',
+          nth: null,
           layout: null,
           kind: 'rendered',
           say: 'The room as it was scanned, from the same place as the picture after.',
@@ -496,7 +505,7 @@ export async function drawFit(
         }
       })
     if (pictures.includes('after'))
-      for (const { proposed, shapes, taken, name, document } of prepared)
+      for (const { nth, proposed, shapes, taken, name, document } of prepared)
         await attempt('after', name, async () => {
           const geometry = without(opening.geometry, taken)
           const bare = await openView(opened, scan, { saved: from }, geometry)
@@ -538,9 +547,11 @@ export async function drawFit(
           })
           return {
             shows: 'after',
+            nth,
             layout: name,
+            revision: proposed.revision,
             kind: 'rendered',
-            say: `The same view with "${name}". Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.`,
+            say: `The same view with "${name}", revision ${proposed.revision}. Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.`,
             drawing,
             rendered,
             more: { shares: Object.fromEntries(shared.items.map(({ id, share }) => [id, share])) },
@@ -548,7 +559,7 @@ export async function drawFit(
         })
   }
   if (pictures.includes('plan'))
-    for (const { proposed, shapes, taken, name, fit, document } of prepared)
+    for (const { nth, proposed, shapes, taken, name, fit, document } of prepared)
       await attempt('plan', name, async () => {
         const gone = (id: string | undefined) =>
           !!id && taken.ids.some((t) => id === t || id.startsWith(`${t}.`))
@@ -644,15 +655,17 @@ export async function drawFit(
         )
         return {
           shows: 'plan',
+          nth,
           layout: name,
+          revision: proposed.revision,
           kind: 'drawn',
-          say: `Plan from above, to scale, with "${name}" in pink and the free space beside it.`,
+          say: `Plan from above, to scale, with "${name}", revision ${proposed.revision}, in pink and the free space beside it.`,
           drawing: made.drawing,
           more: { camera: made.result.camera },
         }
       })
   if (pictures.includes('photograph'))
-    for (const { proposed, shapes, taken, name, document } of prepared)
+    for (const { nth, proposed, shapes, taken, name, document } of prepared)
       await attempt('photograph', name, async () => {
         const { shown, hung } = apart(document, shapes)
         const solid = await geometryOfLook(scan, 'surface')
@@ -691,9 +704,11 @@ export async function drawFit(
         })
         return {
           shows: 'photograph',
+          nth,
           layout: name,
+          revision: proposed.revision,
           kind: 'photograph',
-          say: `Original photograph, frame ${chosen.frame}, with "${name}" marked in pink on a copy.${taken.ids.length ? ` ${listed(taken.ids)} can still be seen in it.` : ''}`,
+          say: `Original photograph, frame ${chosen.frame}, with "${name}", revision ${proposed.revision}, marked in pink on a copy.${taken.ids.length ? ` ${listed(taken.ids)} can still be seen in it.` : ''}`,
           drawing,
           frame: chosen.frame,
           more: {

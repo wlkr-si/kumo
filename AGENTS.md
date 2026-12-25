@@ -35,7 +35,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Things, matches and cables | `core/inventory.ts`, `core/things.ts`, `core/trace.ts`, `core/strand.ts`, `core/photographed.ts`, `core/corrections.ts`, `core/drawthings.ts`, `cli/inventory.ts`, [inventory guide](docs/inventory.md) |
 | Route length and obstructions | `core/route.ts`, `core/obstruct.ts`, `cli/route.ts`, [routes guide](docs/routes.md) |
 | Single objects | `core/object.ts`, `cli/object.ts`, `web/objects.ts`, [objects guide](docs/objects.md) |
-| Products, fit and layouts | `core/product.ts`, `core/layout.ts`, `core/fit.ts`, `core/drawfit.ts`, `cli/fit.ts`, [fit guide](docs/fit.md) |
+| Products, fit and layouts | `core/product.ts`, `core/lengths.ts`, `core/layout.ts`, `core/leftover.ts`, `core/fit.ts`, `core/drawfit.ts`, `cli/fit.ts`, [fit guide](docs/fit.md) |
 | Proposals on pictures | `core/overlay.ts`, `core/drawoverlay.ts`, `core/overlaylabels.ts`, `cli/overlay.ts`, [overlays guide](docs/overlays.md) |
 
 Run `npm run check`, `npm run build` and the affected command. For viewer changes, exercise the same operation in the viewer. For Swift and iPhone changes, follow the [iPhone build steps](docs/build.md#iphone). Report physical checks separately from compile results.

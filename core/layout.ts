@@ -501,6 +501,16 @@ export function changed(document: Document, changes: Change[], takeOut?: string[
       size: { ...(before.size as object), ...size },
     }
   }
+  const removed = new Set(changes.flatMap(({ id, remove }) => (remove ? [id] : [])))
+  for (const { id, where } of place) {
+    const { above, under } = (where ?? {}) as Where
+    const holder = above ?? under
+    if (holder && removed.has(holder))
+      throw refuse(
+        'holds_something',
+        `"${id}" is placed from "${holder}", so "${holder}" cannot be removed on its own. Remove "${id}" too, or give it another where in the same change.`,
+      )
+  }
   return { place, takeOut: takeOut ?? (document.takeOut ?? []).map((t) => t.object) }
 }
 

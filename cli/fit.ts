@@ -182,9 +182,8 @@ async function pictured(
     wish,
   )
   const pictures = []
-  for (const { drawing, rendered, more, ...one } of drawn) {
-    const nth = documents.findIndex(({ name }) => name === one.layout)
-    const name = one.layout === null || documents.length === 1 ? one.shows : `${one.shows}-${nth + 1}`
+  for (const { drawing, rendered, more, nth, ...one } of drawn) {
+    const name = nth === null || documents.length === 1 ? one.shows : `${one.shows}-${nth + 1}`
     const { out, most } = await save(name, drawn.length)
     const { backdrop } = drawing
     const whole =

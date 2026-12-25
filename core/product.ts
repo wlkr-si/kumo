@@ -1,4 +1,5 @@
 import type { XYZ } from './capture.ts'
+import { readLengths, type Unit, units, wordsSay } from './lengths.ts'
 import { Refusal } from './select.ts'
 
 export const productLimits = {
@@ -9,10 +10,8 @@ export const productLimits = {
   insideMetres: 0.005,
 } as const
 
-const units = { mm: 0.001, cm: 0.01, m: 1, in: 0.0254, ft: 0.3048 } as const
-type Unit = keyof typeof units
 export type From = 'product' | 'stated' | 'assumed'
-export type Length = { metres: number; given: string; from: From; words?: string }
+export type Length = { metres: number; given: string; from: From; words?: string; note?: string }
 export type Part = {
   name: string
   at: XYZ
@@ -81,44 +80,15 @@ function colourOf(value: unknown, where: string) {
   return value.toLowerCase()
 }
 
-const amount = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?(?:[ -]\d+/\d+)?|\d+/\d+`
-const unitWords = `mm|millimet(?:er|re)s?|cm|centimet(?:er|re)s?|m|met(?:er|re)s?|in|inch|inches|ft|foot|feet|"|”|″|'|’|′`
-const measures = () => new RegExp(`(${amount})\\s*(${unitWords})?(?![\\p{L}\\d])`, 'giu')
-
-function unitOf(word: string | undefined): Unit | null {
-  const w = word?.toLowerCase()
-  if (!w) return null
-  if (/^(mm|milli)/.test(w)) return 'mm'
-  if (/^(cm|centi)/.test(w)) return 'cm'
-  if (/^(in|"|”|″)/.test(w)) return 'in'
-  if (/^(f|'|’|′)/.test(w)) return 'ft'
-  return 'm'
-}
-
-function numberOf(written: string) {
-  const [whole, fraction] = written.includes('/')
-    ? (/^(?:(.*)[ -])?(\d+\/\d+)$/.exec(written)?.slice(1) ?? [])
-    : [written]
-  const base = whole ? Number(whole.replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(',', '.')) : 0
-  if (!fraction) return base
-  const [over, under] = fraction.split('/').map(Number)
-  return base + over / under
-}
-
-function measuresIn(words: string) {
-  const found = [...words.matchAll(measures())].map((m) => ({
-    value: numberOf(m[1]),
-    unit: unitOf(m[2]),
-    at: m.index,
-    end: m.index + m[0].length,
-  }))
-  const joined: { value: number; unit: Unit | null }[] = [...found]
-  for (const [i, a] of found.entries()) {
-    const b = found[i + 1]
-    if (a.unit === 'ft' && b && (b.unit === 'in' || !b.unit) && !words.slice(a.end, b.at).trim())
-      joined.push({ value: a.value * 12 + b.value, unit: 'in' })
-  }
-  return joined
+function printed(value: unknown, where: string) {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.length > 300 ||
+    /\p{Cc}/u.test(value.replace(/[\t\n\r]/g, ' '))
+  )
+    throw invalid(`Give the words of ${where} as the text on the page, up to 300 characters.`)
+  return value
 }
 
 function lengthOf(value: unknown, usual: Unit | null, where: string, sourced: boolean): Length {
@@ -129,10 +99,12 @@ function lengthOf(value: unknown, usual: Unit | null, where: string, sourced: bo
   let measured: { value: number; unit: Unit | null }
   if (typeof given.value === 'number') measured = { value: given.value, unit: own }
   else if (typeof given.value === 'string') {
-    const all = measuresIn(given.value)
-    const [only] = all.slice(-1)
-    if (!only || (all.length > 1 && !(all.length === 3 && only.unit === 'in')))
-      throw invalid(`${where}: "${given.value}" is not one length. Give one, such as 160 cm or 62 1/2 in.`)
+    const { tokens } = readLengths(given.value)
+    const [only] = tokens
+    if (tokens.length !== 1 || only.kind === 'other' || only.kind === 'unclear')
+      throw invalid(
+        `${where}: "${given.value}" is not one clear length. Give one, such as 160 cm or 62.5 in.`,
+      )
     measured = { value: only.value, unit: only.unit ?? own }
   } else
     throw invalid(
@@ -144,6 +116,7 @@ function lengthOf(value: unknown, usual: Unit | null, where: string, sourced: bo
       'missing_unit',
       `${where} is ${number} without a unit. Read the unit in the source and give it, or set unit for the whole product. Do not guess it.`,
     )
+  if (!(number > 0)) throw invalid(`${where} is ${number} ${unit}. A size is more than 0.`)
   const metres = tidy(number * units[unit])
   if (!(metres >= productLimits.leastMetres && metres <= productLimits.mostMetres))
     throw refuse(
@@ -155,18 +128,30 @@ function lengthOf(value: unknown, usual: Unit | null, where: string, sourced: bo
     throw invalid(`${where}: give assumed as true or leave it out.`)
   if (given.assumed) return { metres, given: said, from: 'assumed' }
   if (given.words === undefined) return { metres, given: said, from: 'stated' }
-  const words = text(given.words, `the words of ${where}`, 300)
-  const same = measuresIn(words).filter((m) => Math.abs(m.value - number) < 1e-6)
-  if (!same.length)
+  const words = printed(given.words, where)
+  const match = wordsSay(words, number, unit)
+  const what = where.charAt(0).toLowerCase() + where.slice(1)
+  if (match === 'different')
     throw refuse(
       'words_do_not_match',
-      `${where} is given as ${said}, but its words "${words}" do not say ${number}. Give the number and unit exactly as printed, and Kumo converts it.`,
+      `${where} is given as ${said}, but its words "${words}" say another number. Keep the words as they are on the page and correct the number or its unit. If the words are about something else, give the ones that print this size, or leave words out.`,
     )
-  if (!same.some((m) => !m.unit || m.unit === unit))
-    throw refuse(
-      'words_do_not_match',
-      `${where} is given in ${unit}, but its words "${words}" say ${same[0].unit}. Give the unit as printed.`,
-    )
+  if (match === 'unreadable')
+    return {
+      metres,
+      given: said,
+      from: 'stated',
+      words,
+      note: `Kumo could not read "${words}", so ${what} is ${said} as the agent stated it.`,
+    }
+  if (match === 'in range')
+    return {
+      metres,
+      given: said,
+      from: 'stated',
+      words,
+      note: `The page gives a range, "${words}". Kumo used ${said} for ${what}, as the agent chose.`,
+    }
   return { metres, given: said, from: sourced ? 'product' : 'stated', words }
 }
 
@@ -252,12 +237,21 @@ export function readSpecification(value: unknown): Specification {
     const at = e.at.map((v, k) =>
       v === 0 ? 0 : lengthOf(v, unit, of(`${where} ${['right', 'up', 'front'][k]}`), !!source).metres,
     )
+    const said =
+      typeof e.words === 'string' &&
+      e.size.some((v) => {
+        const { value, unit: own } = plain(v) ? (v as { value: unknown; unit?: Unit }) : { value: v }
+        const [one] =
+          typeof value === 'string' ? readLengths(value).tokens : [{ value: value as number, unit: null }]
+        const by = one?.unit ?? own ?? unit
+        return !!one && !!by && wordsSay(e.words as string, one.value, by) === 'same'
+      })
     return {
       name: text(e.name, of(`${where} name`)),
       at: at as XYZ,
       size: lengths as XYZ,
-      from: e.assumed ? 'assumed' : e.words === undefined ? 'stated' : source ? 'product' : 'stated',
-      ...(e.words === undefined ? {} : { words: text(e.words, of(`${where} words`), 300) }),
+      from: e.assumed ? 'assumed' : source && said ? 'product' : 'stated',
+      ...(e.words === undefined ? {} : { words: printed(e.words, of(where)) }),
       ...(e.colour === undefined ? {} : { colour: colourOf(e.colour, of(`${where} colour`)) }),
     }
   })
@@ -287,6 +281,11 @@ export function readSpecification(value: unknown): Specification {
     ...(light ? { light: { colour: colourOf(light.colour, of('light colour')) } } : {}),
   }
 }
+
+export const notesOf = ({ size, clearUnder, inUse }: Product) =>
+  [...Object.values(size), clearUnder?.height, clearUnder?.width, inUse?.front].flatMap((one) =>
+    one?.note ? [one.note] : [],
+  )
 
 export const missingSides = ({ size }: Specification) => sides.filter((side) => !size[side])
 
@@ -344,7 +343,8 @@ const isLength = (value: unknown): value is Length =>
   value.metres <= productLimits.mostMetres &&
   typeof value.given === 'string' &&
   ['product', 'stated', 'assumed'].includes(value.from as string) &&
-  (value.words === undefined || typeof value.words === 'string')
+  (value.words === undefined || typeof value.words === 'string') &&
+  (value.note === undefined || typeof value.note === 'string')
 
 export function storedProduct(value: unknown, where: string): Product {
   const p = value as Partial<Product>

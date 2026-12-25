@@ -28,6 +28,7 @@ import { renderView } from '../cli/view.ts'
 import { fitPictures } from '../core/drawfit.ts'
 import { briefOverlay, pictures } from '../core/drawoverlay.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
+import { wordedDetail } from '../core/fit.ts'
 import { looks, presets } from '../core/render.ts'
 import { briefRoute } from '../core/route.ts'
 import { axes } from '../core/size.ts'
@@ -365,7 +366,7 @@ function fitTools(server: McpServer) {
     'place_products',
     {
       description:
-        'Put products in a room as named layouts, save them as a proposal and learn whether each fits. Kumo opens no links: read the page yourself and pass what it prints. products: {key: {name, kind, source: {url or title, read: date}, unit: mm|cm|m|in|ft, size: {width, depth, height}, clearUnder: {height}, inUse: {front}, seated: true if someone sits at it, parts: [{name, at: [right, up, front] from its left bottom back corner, size: [width, height, depth]}], colour: "#c49a6c", material, light: {colour}}}. Width is along the front. Each length is {value, words: the text it was read from}. Leave out what the source does not say and needs will tell you what to ask. Add assumed: true to a length only when the person agreed to assume it. layouts: {name, place: [{id, product: key, where}], takeOut: [object IDs]}, or {name, change: [{id, size, where, colour, light, remove}]} for a new revision of a saved one, or with from to change a copy. To move a thing already there, give object: its ID instead of product. where is one of {instead: object ID} (takes it out and uses its place), {wall: ID, near: [x, z]} (back against that wall), {above: id, gap}, {under: id}, {at: [x, z], yawDegrees}. Inside where you can add height above the floor for what hangs, gap from the wall, flush: left|right for a corner, and shift: {right, front, up}, all in metres. List what is stood on or hung under first. answer is fits, does not fit or cannot tell. usable covers the chair, the walk, knees, doors and windows. say is ready to pass on, settle says what tape reading or look would decide it, and tryMoving is a change to send back.',
+        'Put products in a room as named layouts, save them as a proposal and learn whether each fits. Kumo opens no links: read the page yourself and pass what it prints. products: {key: {name, kind, source: {url or title, read: date}, unit: mm|cm|m|in|ft, size: {width, depth, height}, clearUnder: {height}, inUse: {front}, seated: true if someone sits at it, parts: [{name, at: [right, up, front] from its left bottom back corner, size: [width, height, depth]}], colour: "#c49a6c", material, light: {colour}}}. Width is along the front. Each length is {value, words}: value as printed, such as 62½ in or 5\'2", and words copied exactly from the page, never tidied. When Kumo cannot read the words it says so in notes and takes the value as stated by you. Leave out what the source does not say and needs will tell you what to ask. Add assumed: true to a length only when the person agreed to assume it. layouts: {name, place: [{id, product: key, where}], takeOut: [object IDs]}, or {name, change: [{id, size, where, colour, light, remove}]} for a new revision of a saved one, or with from to change a copy. To move a thing already there, give object: its ID instead of product. where is one of {instead: object ID} (takes it out and uses its place), {wall: ID, near: [x, z]} (back against that wall), {above: id, gap}, {under: id}, {at: [x, z], yawDegrees}. Inside where you can add height above the floor for what hangs, gap from the wall, flush: left|right for a corner, and shift: {right, front, up}, all in metres. List what is stood on or hung under first. answer is fits, does not fit or cannot tell. usable covers the chair, the walk, knees, doors and windows. say is ready to pass on, verdict first. settle says what look or tape reading would decide it, most useful first. notes name what Kumo assumed. tryMoving is there only when Kumo checked the moved place: send it back as a change.',
       annotations: writes,
       inputSchema: z.strictObject({
         room,
@@ -408,9 +409,13 @@ function fitTools(server: McpServer) {
         view: z.record(z.string(), z.unknown()).optional().describe('view from an earlier answer.'),
         frame: z.int().optional().describe('Photograph to use, and to stand where it was taken.'),
         rules,
+        detail: z
+          .boolean()
+          .optional()
+          .describe('true adds every side, hit, unseen place and check in words.'),
       }),
     },
-    ({ room, proposal, layouts, pictures, view, frame, rules }) =>
+    ({ room, proposal, layouts, pictures, view, frame, rules, detail }) =>
       attempt(async () => {
         const wanted = pictures ?? (layouts.length > 1 ? (['before', 'after', 'plan'] as const) : fitPictures)
         const found = await checkLayouts(await scanOf(room), proposal, layouts, rules, {
@@ -426,7 +431,10 @@ function fitTools(server: McpServer) {
         const result = reply({
           recordingId,
           ...answer,
-          layouts: fits.map(({ detail: _, ...layout }) => layout),
+          layouts: fits.map(({ detail: all, ...layout }) => ({
+            ...layout,
+            ...(detail ? { detail: wordedDetail(all) } : {}),
+          })),
           pictures: shown.map(({ structuredContent }) => {
             const { recordingId: _, ...one } = structuredContent as Record<string, unknown>
             return one
