@@ -140,7 +140,7 @@ Each statement is a new version and keeps the earlier ones. For every reading an
 
 ## How far to trust it
 
-This was checked on generated rooms only. No real home has been compared by someone who knew what had changed.
+This was checked on generated rooms. No real home has been compared by someone who knew what had changed. Expect many `unsure` places in a cluttered real room: things that hang flat on a wall, lie against something or were told apart differently in the two scans often cannot be settled. Read them as "look at the photographs", not as changes.
 
 400 random pairs of rooms had clutter, wrong and patchy labels, noisy depth, heights that drifted by up to 4 cm, a different light and a later scan of only part of the room. Some things were pushed by 2 to 20 cm, and some were swapped for one of another colour or size.
 
