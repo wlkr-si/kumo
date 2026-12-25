@@ -433,11 +433,15 @@ function leafFace({ surfaces, spare }: Evidence, n: number, [a, b]: [Flat, Flat]
   const u: XYZ = [(b[0] - a[0]) / long, 0, (b[1] - a[1]) / long]
   const normal: XYZ = [-u[2], 0, u[0]]
   const other: XYZ = [u[2], 0, -u[0]]
-  const face = quad(`door-${n + 1}`, 'door', [a[0], floor, a[1]], [u, long], [up, settings.leafHigh], normal, paint.door, (at) =>
-    surfaces.near(at, normal, settings.onBlock + spare).length || surfaces.near(at, other, settings.onBlock + spare).length ? cellIs.seen : cellIs.open, true)
-  const { cells, columns, rows } = face
-  smooth(cells, columns, rows)
-  return cells.reduce((sum, v) => sum + Number(v === cellIs.seen), 0) > 0.15 * cells.length ? [face] : []
+  return [normal, other].flatMap((facing, side) => {
+    const far = side ? normal : other
+    const face = quad(`door-${n + 1}`, 'door', [a[0], floor, a[1]], [u, long], [up, settings.leafHigh], facing, paint.door, (at) =>
+      surfaces.near(at, facing, settings.onBlock + spare).length ? cellIs.seen : surfaces.near(at, far, settings.onBlock + spare).length ? cellIs.back : cellIs.open,
+    )
+    const { cells, columns, rows } = face
+    smooth(cells, columns, rows)
+    return cells.reduce((sum, v) => sum + Number(v !== cellIs.open), 0) > 0.15 * cells.length ? [face] : []
+  })
 }
 
 function headFace(evidence: Evidence, opening: HomeOpening, y: number): Face[] {
@@ -717,7 +721,7 @@ export function buildMassing(storey: Storey, surfaces: Surfaces, cloud: RoomClou
   const alone = jambs.filter(([a, b], n) => !jambs.slice(0, n).some(([c, d]) => (gap(a, c) < 0.04 && gap(b, d) < 0.04) || (gap(a, d) < 0.04 && gap(b, c) < 0.04)))
   for (const [n, jamb] of alone.entries()) faces.push(...jambFace(evidence, n, jamb, floor, high))
   for (const [n, { ends }] of leaves.entries()) faces.push(...leafFace(evidence, n, ends, floor))
-  massing.doors = faces.filter((f) => f.of === 'door').length
+  massing.doors = new Set(faces.filter((f) => f.of === 'door').map((f) => f.id)).size
   for (const [opening, y] of massing.heads) if (y !== null) faces.push(...headFace(evidence, opening, y))
   const shown: number[] = [cellState.floor, cellState.covered, cellState.unseen]
   const flat = (y: number, normal: XYZ, of: 'floor' | 'ceiling', is: (at: XYZ, k: number) => number) =>
@@ -817,6 +821,7 @@ export type Simple = {
   is: Uint8Array
   plain: Uint8Array
   mixed: Uint8Array
+  block: Uint8Array
 }
 
 const sun: XYZ = [0.35, 0.8, 0.49]
@@ -918,6 +923,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
     is: new Uint8Array(camera.width * camera.height),
     plain: new Uint8Array(3 * camera.width * camera.height),
     mixed: new Uint8Array(camera.width * camera.height),
+    block: new Uint8Array(camera.width * camera.height),
   }
   const solid = (is: number) => is !== cellIs.open && is !== cellIs.unseen && is !== cellIs.worked && is !== cellIs.back
   const creased = (a: number, b: number) => {
@@ -956,6 +962,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
         if (depth[at] < out.depth[to]) out.depth[to] = depth[at]
       }
       const nearest = four.find((at) => face[at] >= 0)
+      out.block[to] = Number(nearest !== undefined && faces[face[nearest]].of === 'block')
       if (nearest !== undefined) for (let c = 0; c < 3; c++) out.plain[3 * to + c] = tones[face[nearest]][c]
       let most = cell[four[0]]
       let votes = 0

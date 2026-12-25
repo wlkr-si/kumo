@@ -43,6 +43,7 @@ const settings = {
   limit: 0.05,
   hidden: 0.06,
   leftOut: 0.1,
+  free: 0.2,
   wider: 2.5,
   dense: 0.35,
   enough: 0.004,
@@ -244,33 +245,39 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
   const gone = goneSince(storey)
   const taken = new Set<HomeThing>()
   const clouds = new Map(sources.map(({ part, cloud }) => [part, cloud]))
-  const strip = (part: Part, goes: (p: XYZ) => boolean) => {
-    const made = cleared({ look: 'colour', cloud: clouds.get(part) as RoomCloud }, { test: goes })
+  const onWallFace = (at: XYZ, facing: Flat) =>
+    storey.walls.some((wall) => Math.abs(flatDot([at[0], at[2]], wall.normal) - wall.offset) < 0.08 && flatDot(facing, wall.normal) > 0.8)
+  const strip = (part: Part, goes: (p: XYZ, at: XYZ, facing: Flat) => boolean) => {
+    const cloud = clouds.get(part) as RoomCloud
+    const { positions: p, normals: n } = cloud
+    const m = part.placement.transform
+    const gone = new Set<string>()
+    for (let i = 0; i < p.length; i += 3) {
+      const own: XYZ = [p[i], p[i + 1], p[i + 2]]
+      const facing: Flat = [(m[0] * n[i] + m[4] * n[i + 1] + m[8] * n[i + 2]) / 127, (m[2] * n[i] + m[6] * n[i + 1] + m[10] * n[i + 2]) / 127]
+      if (goes(own, apply(m, ...own), facing)) gone.add(own.join(' '))
+    }
+    if (!gone.size) return
+    const made = cleared({ look: 'colour', cloud }, { test: (own) => gone.has(own.join(' ')) })
     if (made.look === 'colour') clouds.set(part, made.cloud)
   }
   const clear = async (part: Part, document: Document) => {
     const { opened, scan } = sources.find((s) => s.part === part) as Source
     const cleaner = clearing(await roomFor(opened, scan), document)
     if (!cleaner.ids.length) return []
-    strip(part, cleaner.test)
+    const own = storey.things.filter((thing) => thing.readings.some((r) => r.part === part && cleaner.ids.includes(r.id)))
+    const isWall = (at: XYZ, facing: Flat) => onWallFace(at, facing) && !own.some((thing) => within(thing, at, 0.03))
     for (const other of storey.parts) {
-      if (other === part) continue
       const m = product(part.into, other.placement.transform)
-      strip(other, (p) => cleaner.test(apply(m, ...p)))
+      strip(other, (p, at, facing) => cleaner.test(other === part ? p : apply(m, ...p)) && !isWall(at, facing))
     }
     return cleaner.ids
   }
   const remains = (thing: HomeThing) => {
     if (thing.kind === 'table') return
-    for (const part of storey.parts) {
-      const m = part.placement.transform
-      strip(part, (p) => {
-        const at = apply(m, ...p)
-        if (within({ ...thing, bottom: thing.bottom - 0.05 }, at, 0.012)) return true
-        if (!within(thing, at, 0.03) || at[1] < thing.bottom + 0.02) return false
-        return !storey.walls.some((wall) => Math.abs(flatDot([at[0], at[2]], wall.normal) - wall.offset) < 0.02)
-      })
-    }
+    const box = { ...thing, bottom: thing.bottom - 0.05 }
+    for (const part of storey.parts)
+      strip(part, (_, at, facing) => within(box, at, at[1] < thing.bottom + 0.02 ? 0.012 : 0.03) && !onWallFace(at, facing))
   }
   for (const { part, document } of layouts) {
     if (!(document.takeOut?.length || document.equipment.some((e) => e.moves))) continue
@@ -347,7 +354,7 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider, from, part
 }
 
 function agreed(made: Simple, scan: Shown): Shown {
-  const { width, height, rgba, depth, is, plain, mixed } = made
+  const { width, height, rgba, depth, is, plain, mixed, block } = made
   const total = depth.length
   const reach = (share: number) => Math.max(1, Math.round(width / share))
   const seen = cleaned(
@@ -362,7 +369,8 @@ function agreed(made: Simple, scan: Shown): Shown {
   const unsure = (k: number) => is[k] === cellIs.unseen || is[k] === cellIs.worked
   for (let k = 0; k < total; k++) {
     if (scan.is[k] !== cellIs.seen) continue
-    before[k] = Number(scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
+    const free = !block[k] && (is[k] === cellIs.seen || is[k] === cellIs.door) && scan.depth[k] > depth[k] * 1.03 + settings.free
+    before[k] = Number(free || scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
     behind[k] = Number(unsure(k) && scan.depth[k] > depth[k] * 1.03 + settings.leftOut)
   }
   const more = cleaned(before, width, height, reach(200), 0.6)
