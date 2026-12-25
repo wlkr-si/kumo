@@ -511,15 +511,15 @@ export type Heights = {
 const plot = 0.4
 const plotLeast = 3
 const mostGap = 0.42
-const leastPart = 0.15
+const leastPart = 0.2
 const mostPart = 0.06
 const headroom = 1.9
 
 type Place = (x: number, y: number, z: number) => Vec
-type Room = { coarse: Patches; middle: Patches; shell: Shell }
+type Room = { level: Patches; middle: Patches; shell: Shell }
 const asIs: Place = (x, y, z) => [x, y, z]
 
-function levelPlots({ coarse: s, shell: { floor, ceiling } }: Room, facing: 1 | -1, place: Place) {
+function levelPlots({ level: s, shell: { floor, ceiling } }: Room, facing: 1 | -1, place: Place) {
   const [near, far] = facing > 0 ? [floor, ceiling] : [ceiling, floor]
   const plots = new Map<string, Vec[]>()
   const found = new Map<string, { at: Vec; area: number }>()

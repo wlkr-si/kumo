@@ -54,6 +54,7 @@ export type Reading = {
   fine: Surface
   middle: Surface
   coarse: Surface
+  level: Surface
   room: Room
   shell: Shell
   fixed: Record<'fine' | 'middle' | 'coarse', Uint8Array>
@@ -288,6 +289,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
       { recordingId },
     )
   const cloud = gather(fine, Math.min(mostSurfels, chosen.length * depthColumns * depthColumns))
+  const flat = gather(coarse, mostSurfels / 8)
   const views: View[] = []
   let samples = 0
   for (const index of chosen) {
@@ -323,7 +325,9 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     const facing = normals(points, depth, width, height, pose)
     for (let i = 0; i < depth.length; i++) {
       if (!facing[3 * i] && !facing[3 * i + 1] && !facing[3 * i + 2]) continue
-      cloud.put(points, facing, tones, 3 * i, 1 / (1 + (depth[i] / 2.5) ** 4))
+      const sure = 1 / (1 + (depth[i] / 2.5) ** 4)
+      cloud.put(points, facing, tones, 3 * i, sure)
+      if (Math.abs(facing[3 * i + 1]) > 0.8) flat.put(points, facing, tones, 3 * i, sure)
       samples++
     }
     views.push({ index, pose, width, height, lens, depth })
@@ -347,6 +351,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
     fine: surface,
     middle: next,
     coarse: wide,
+    level: flat.finish(0.8, 1),
     room: carve(views, wide),
     shell,
     furniture: furnitureIn(next, shell, fixedIn(next, shell)),

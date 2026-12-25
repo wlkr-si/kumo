@@ -83,7 +83,7 @@ Walls and floor cannot tell two rooms built alike apart. Only what stands in the
 | What it finds | Result |
 | --- | --- |
 | One wall 3.5 cm or more off, or walls that make the room a different size | Refused |
-| A connected part of the floor or ceiling, 0.15 square metres or more, that is over 6 cm higher or lower in one recording | Refused |
+| A connected part of the floor or ceiling, 0.2 square metres or more, that is over 6 cm higher or lower in one recording | Refused |
 | A room over 4.5 cm taller from floor to ceiling in one recording | Refused |
 | A connected piece of wall, floor or ceiling over 0.2 square metres that the other recording saw clearly past | Refused |
 | Over 0.15 square metres of wall in one piece, or 0.25 in all, that carries something else | Refused |
