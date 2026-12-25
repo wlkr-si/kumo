@@ -3,7 +3,7 @@ import type { XYZ } from './capture.ts'
 import { type Drawing, type Mark, type Point, type Slab, slabsTouch, textSlab, textWidth } from './drawing.ts'
 import { ink } from './drawplan.ts'
 import { proposedInk } from './drawoverlay.ts'
-import { type Home, type HomeRoute, isOpen, type Storey, wallPieces } from './home.ts'
+import { isOpen, type Storey, wallPieces } from './home.ts'
 import { cellIs, hatching, onWall } from './massing.ts'
 import { type Flat, outlines } from './plan.ts'
 import { cellSized, listed, look, type Scene, type Shown, type Station, type WalkLook, type WalkState } from './walk.ts'
@@ -252,7 +252,7 @@ export function drawStrip(all: Station[], shownStops: number[], scenes: Scene[],
   }
 }
 
-export function pathPlan(storey: Storey, _home: Home, routes: HomeRoute[]) {
+export function pathPlan(storey: Storey, line: Flat[][]) {
   const tidy = ([x, z]: Flat): Flat => [Number(x.toFixed(2)), Number(z.toFixed(2))]
   const walls = storey.walls.flatMap((wall) => wallPieces(wall).map(({ from, to, status }) => ({ seen: status === 'observed', line: [from, to].map((t) => tidy(onWall(wall, t))) })))
   const openings = storey.walls.flatMap((wall) => wall.openings.filter(isOpen).map((o) => o.ends.map(tidy)))
@@ -263,7 +263,7 @@ export function pathPlan(storey: Storey, _home: Home, routes: HomeRoute[]) {
     openings,
     things: storey.things.filter((t) => t.standing).map((t) => t.corners.map(tidy)),
     rooms: storey.rooms.map((room) => ({ name: `Room ${room.number}`, at: tidy(room.middle) })),
-    line: routes.map((route) => route.line.map(tidy)),
+    line,
   }
 }
 export type PathPlan = ReturnType<typeof pathPlan>

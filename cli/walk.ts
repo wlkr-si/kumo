@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { photo } from '../core/capture.ts'
 import { drawStation, drawStrip, type PathPlan, pathPlan, type Sheet, stateWords, type Told } from '../core/drawwalk.ts'
-import type { Home, HomeThing, Part, Storey } from '../core/home.ts'
+import type { HomeThing, Part, Storey } from '../core/home.ts'
+import type { Flat } from '../core/plan.ts'
 import { ink } from '../core/drawplan.ts'
 import { sizedTo, uprightCamera } from '../core/overlay.ts'
 import type { Document } from '../core/proposal.ts'
@@ -128,7 +129,6 @@ function scenesFor(key: string, storey: Storey, sources: Source[], layouts: Layo
 }
 
 export type Walk = {
-  home: Home
   storey: Storey
   members: Member[]
   sources: Source[]
@@ -138,7 +138,6 @@ export type Walk = {
   reference: WalkReference
   title: string
   told: Told
-  skipped: string[]
   notes: string[]
   plan: PathPlan
 }
@@ -184,10 +183,20 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
     if (!stations.length) throw new Refusal('nothing_to_walk', 'There is no seen floor to walk on here. Record the rooms again with the floor in view.', 'unavailable')
     const routes = path && !cameras ? path.routes : []
     const metres = saved ? saved.metres : routes.length ? Number(routes.reduce((sum, { route }) => sum + route.metres, 0).toFixed(2)) : null
+    const line = saved ? saved.line : routes.map(({ route }) => route.line.map(([x, z]): Flat => [Number(x.toFixed(2)), Number(z.toFixed(2))]))
+    const notes = saved
+      ? saved.notes
+      : [
+          ...routes.flatMap(({ route }) => [
+            ...(route.narrowest ? [`The way is only about ${route.narrowest.metres.toFixed(2)} m wide near ${route.narrowest.at.join(', ')}.`] : []),
+            ...(route.unknown.length ? [`${route.unknown.reduce((sum, u) => sum + u.metres, 0).toFixed(1)} m of the way crosses floor nobody saw.`] : []),
+            ...route.through.flatMap(({ door }) => (door ? [door] : [])),
+          ]),
+          ...(path && !cameras ? path.skipped : []),
+        ]
     const names = [...new Set(stations.flatMap((s) => (s.room === null ? [] : [`Room ${s.room}`])))]
     const titled = names.length > 1 ? `${names[0]} to ${names[names.length - 1]}` : (names[0] ?? 'Given cameras')
     return use({
-      home,
       storey,
       members,
       sources,
@@ -200,18 +209,15 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
         layouts: layouts.map((l) => `${l.alternative.name} (revision ${l.revision})`),
         taken: scenes[1]?.taken.length ? tell(storey, scenes[1].taken) : '',
       },
-      skipped: path && !cameras ? path.skipped : [],
-      notes: routes.flatMap(({ route }) => [
-        ...(route.narrowest ? [`The way is only about ${route.narrowest.metres.toFixed(2)} m wide near ${route.narrowest.at.join(', ')}.`] : []),
-        ...(route.unknown.length ? [`${route.unknown.reduce((sum, u) => sum + u.metres, 0).toFixed(2)} m of the way crosses floor nobody saw.`] : []),
-        ...route.through.flatMap(({ door }) => (door ? [door] : [])),
-      ]),
-      plan: pathPlan(storey, home, routes.map(({ route }) => route)),
+      notes,
+      plan: pathPlan(storey, line),
       reference: {
         kind: 'walk',
         version: 1,
         recordings,
         metres,
+        line,
+        notes,
         stations: stations.map(({ name, room, kind, shot }) => ({ name, room, kind, ...shot })),
         proposed: made,
       },
@@ -288,7 +294,7 @@ function describeStation({ sources, scenes, storey, told }: Walk, station: Stati
 }
 
 export function describeWalk(walk: Walk, only?: number) {
-  const { stations, scenes, title, told, skipped, notes, reference, layouts } = walk
+  const { stations, scenes, title, told, notes, reference, layouts } = walk
   const [now, then] = scenes
   const landmarks = findLandmarks(walk.storey, now)
   const list = stations.flatMap((station, n) => (only === undefined || only === n + 1 ? [describeStation(walk, station, n + 1, landmarks)] : []))
@@ -320,7 +326,6 @@ export function describeWalk(walk: Walk, only?: number) {
     unsure.length ? `Nobody saw the top of ${tell(walk.storey, unsure)}, so ${unsure.length === 1 ? 'its' : 'their'} height is only what was seen.` : '',
     ...now.gone.map(({ thing }) => `${tell(walk.storey, [thing])} is left out, because a later recording saw that it was gone.`.replace(/^./, (c) => c.toUpperCase())),
     ...notes,
-    ...skipped,
   ].filter(Boolean)
   return {
     kind: 'walk' as const,

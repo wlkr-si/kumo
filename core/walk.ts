@@ -341,7 +341,7 @@ function agreed(made: Simple, scan: Shown): Shown {
     Uint8Array.from(scan.is, (v) => Number(v === cellIs.seen)),
     width,
     height,
-    reach(300),
+    reach(120),
     0.5,
   )
   const before = new Uint8Array(total)
@@ -535,7 +535,9 @@ function showsIn(camera: PerspectiveCamera, scene: Scene, { things, walls }: Goa
 function placesIn(storey: Storey, scene: Scene, room: number, line: Flat[]) {
   const { grid, room: rooms, floorBy, blocked: solid } = storey
   const { floor } = scene.massing
-  const stands = (at: Flat) => !blocked(scene, [at[0], floorNear(storey, at, floor) + settings.eye, at[1]], settings.stand)
+  const footprints = scene.massing.blocks.flatMap(({ main, more }) => [main, ...more]).filter(({ bottom, top }) => bottom < floor + 1.9 && top > floor + 0.15)
+  const stands = (at: Flat) =>
+    !footprints.some((solid) => within({ ...solid, bottom: floor - 1, top: floor + 3 }, [at[0], floor, at[1]], 0.2)) && !blocked(scene, [at[0], floorNear(storey, at, floor) + settings.eye, at[1]], settings.stand)
   const own = line.filter((at) => rooms[cellAt(grid, at)] === room)
   const every = Math.max(1, Math.floor(own.length / 4))
   const out = own.filter((at, n) => n % every === 0 && stands(at))
@@ -990,6 +992,8 @@ export type WalkReference = {
   version: 1
   recordings: { recordingId: string; mark: string; transform: number[] }[]
   metres: number | null
+  line: Flat[][]
+  notes: string[]
   stations: ({ name: string; room: number | null; kind: Station['kind'] } & Shot)[]
   proposed: { recordingId: string; proposal: string; alternative: string; revision: number }[]
 }
@@ -1004,12 +1008,15 @@ export function readWalkReference(value: unknown): WalkReference {
   if (ref.kind !== 'walk' || ref.version !== 1 || ![ref.recordings, ref.stations, ref.proposed].every(Array.isArray) || !ref.recordings.length || !ref.stations.length || ref.stations.length > 40) throw wrong()
   const text = (v: unknown): v is string => typeof v === 'string' && v.length < 300
   if (!ref.recordings.every((r) => text(r?.recordingId) && text(r.mark) && Array.isArray(r.transform) && r.transform.length === 16 && r.transform.every(Number.isFinite))) throw wrong()
+  if (![ref.line, ref.notes].every(Array.isArray) || !ref.notes.every((note) => typeof note === 'string') || !ref.line.every((leg) => Array.isArray(leg) && leg.every((at) => Array.isArray(at) && at.length === 2 && at.every(Number.isFinite)))) throw wrong()
   if (!ref.proposed.every((p) => text(p?.recordingId) && text(p.proposal) && text(p.alternative) && Number.isInteger(p.revision))) throw wrong()
   return {
     kind: 'walk',
     version: 1,
     recordings: ref.recordings.map(({ recordingId, mark, transform }) => ({ recordingId, mark, transform })),
     metres: Number.isFinite(ref.metres) ? ref.metres : null,
+    line: ref.line,
+    notes: ref.notes,
     stations: ref.stations.map((s) => {
       if (!text(s?.name) || !['around', 'walk', 'doorway', 'given'].includes(s.kind)) throw wrong()
       const { eye, target, fov } = s
