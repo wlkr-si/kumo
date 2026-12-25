@@ -5,7 +5,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { photo } from '../core/capture.ts'
-import { drawStation, drawStrip, type PathPlan, pathPlan, type Sheet, stateWords, type Told } from '../core/drawwalk.ts'
+import { drawStation, drawStrip, showsWorked, type PathPlan, pathPlan, type Sheet, stateWords, type Told } from '../core/drawwalk.ts'
 import type { HomeThing, Part, Storey } from '../core/home.ts'
 import type { Flat } from '../core/plan.ts'
 import { ink } from '../core/drawplan.ts'
@@ -455,7 +455,7 @@ export type WalkPage = {
   say: string[]
   size: [number, number]
   plan: PathPlan
-  stations: (Pick<ReturnType<typeof describeStation>, 'station' | 'name' | 'eye' | 'target' | 'photograph' | 'say' | 'share' | 'agreement'> & { pictures: string[] })[]
+  stations: (Pick<ReturnType<typeof describeStation>, 'station' | 'name' | 'eye' | 'target' | 'photograph' | 'say' | 'share' | 'agreement'> & { pictures: string[]; worked: WalkState[] })[]
   reference: WalkReference
 }
 
@@ -472,13 +472,18 @@ async function buildPage(walk: Walk, told: ReturnType<typeof describeWalk>) {
       own.push(name)
       parts.push(data(`stop-${n}-${name}`, Buffer.from(jpeg, 'base64')))
     }
+    const worked: WalkState[] = []
     for (const scene of scenes) {
       const both = look(station.camera, scene)
-      for (const which of walkLooks) add(`${which}-${scene.state}`, (await encode(drawStation(station, [n, stations.length], both[which], scene, which, walk.told, true), undefined, 260_000)).jpeg)
+      for (const which of walkLooks) {
+        const sheet = drawStation(station, [n, stations.length], both[which], scene, which, walk.told, true)
+        if (which === 'architectural' && showsWorked(both[which], sheet.drawing.marks)) worked.push(scene.state)
+        add(`${which}-${scene.state}`, (await encode(sheet, undefined, 260_000)).jpeg)
+      }
     }
     add('photograph', (await photograph(walk, station, n, undefined, 260_000, true))?.jpeg)
     const { name, eye, target, photograph: near, say, share, agreement } = told.stations[k]
-    page.stations.push({ station: n, name, eye, target, photograph: near, say, share, agreement, pictures: own })
+    page.stations.push({ station: n, name, eye, target, photograph: near, say, share, agreement, pictures: own, worked })
   }
   const template = await readFile(new URL('./walk.html', import.meta.url), 'utf8').catch(() => {
     throw new Refusal('missing_viewer', 'The walk page is missing. Run npm run build.', 'missing')

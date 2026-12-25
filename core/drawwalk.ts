@@ -104,12 +104,15 @@ const keyWords: Record<Key, string> = {
   proposed: 'Proposed',
 }
 
+export const showsWorked = ({ is }: Shown, marks: Mark[]) =>
+  marks.some((mark) => mark.kind === 'line' && mark.stroke === ink.inferred) || is.reduce((n, v) => n + Number(v === cellIs.worked), 0) > 0.002 * is.length
+
 function keysIn(list: { shown: Shown; look: WalkLook; marks: Mark[] }[], proposed: boolean): Key[] {
   const share = (is: number) => Math.max(...list.map(({ shown }) => shown.is.reduce((n, v) => n + Number(v === is), 0) / shown.is.length))
   return [
     ...(share(cellIs.unseen) > 0.002 ? ['unseen' as const] : []),
     ...(share(cellIs.back) > 0.004 ? ['back' as const] : []),
-    ...(share(cellIs.worked) > 0.002 || list.some(({ marks }) => marks.some((m) => m.kind === 'line' && m.stroke === ink.inferred)) ? ['worked' as const] : []),
+    ...(list.some(({ shown, marks }) => showsWorked(shown, marks)) ? ['worked' as const] : []),
     ...(share(cellIs.leftOut) > 0.004 ? ['leftOut' as const] : []),
     ...(proposed ? ['proposed' as const] : []),
   ]

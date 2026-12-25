@@ -59,7 +59,7 @@ function keys() {
   return [
     ...(own.notSeen > 0.002 ? [['unseen', 'No recording saw this']] : []),
     ...(own.otherSideOnly > 0.002 ? [['back', 'Seen only from the other side']] : []),
-    ...(at.look === 'architectural' ? [['worked', 'Worked out, not seen']] : []),
+    ...(at.look === 'architectural' && page.stations[at.station - 1].worked.includes(proposed ? at.state : 'now') ? [['worked', 'Worked out, not seen']] : []),
     ...(at.look === 'architectural' && one.architectural.leftOut > 0.002 ? [['left', 'Seen, left out here']] : []),
     ...(proposed && at.state === 'proposed' ? [['proposed', 'Proposed']] : []),
   ]
@@ -135,7 +135,7 @@ function paint() {
 
 function report() {
   const one = page.stations[at.station - 1]
-  const { pictures: _, ...station } = one
+  const { pictures: _, worked: _w, ...station } = one
   return {
     ...at,
     layouts: page.layouts,
@@ -171,7 +171,7 @@ const kumo = {
   say: page.say,
   reference: page.reference,
   get stations() {
-    return page.stations.map(({ pictures, ...station }) => ({ ...station, pictures }))
+    return page.stations.map(({ worked: _, ...station }) => station)
   },
   get current() {
     return report()
