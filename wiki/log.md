@@ -85,3 +85,4 @@
 - 2026-12-24 · Decided the wall limit for joining recordings (#65) stays at 3.5 cm. 4.5 cm would join about 26 more of 1,012 good pairs, and leave 5 mm before a room 5 cm longer passes.
 - 2026-12-24 · Started #68, and #66 on the unmerged home plan branch, so the network work is ready when #65 merges.
 - 2026-12-25 · Merged the joined home (#65) as #89 (wlkr-si/kumo@41f6477) and the two-router comparison (#66) as #91 (wlkr-si/kumo@ec9e42e). Closed #66 and milestone 08. See [milestone-08](milestone-08.md).
+- 2026-12-25 · The 598 blind pairs of #65 were repeated on main with the same result. Closed #65 and milestone 07. See [milestone-07](milestone-07.md). Milestone 10 is next.

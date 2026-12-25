@@ -140,3 +140,11 @@ One section per closed issue: where a human stepped in, what was slow, what went
 - **Wrong:** the first version ranked layouts across a join nobody knew, and past readings that contradicted it. The clean demonstration showed neither.
 - **Fix:** the reviewer checked the coefficients at the source and wrote homes with a known answer. Reversed rankings are now counted against the stated odds.
 - **Keep:** a sweep whose truth shares the formulas proves the logic only, and the issue says so.
+
+## #65 a home from separate recordings (closed 2026-12-25, #89)
+
+- **Human step-in:** none.
+- **Slow:** the longest issue of the run, with five rounds on alignment and five on the plan. Each rule that stopped a false join also refused good pairs.
+- **Wrong:** a round that looked better on generated rooms joined only 2 of 6 real pairs. The private run caught it before the review did.
+- **Fix:** the private pairs now run on every candidate, not only the last. The stop was agreed in advance: no false join of really different rooms, and look-alikes that differ in size are a stated limit.
+- **Keep:** split alignment and the plan between two builders with one shared file each way. The merge had one conflict.
