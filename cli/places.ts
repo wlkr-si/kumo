@@ -37,10 +37,13 @@ import {
   type Proposed,
   recordingMark,
   relate,
+  requireAgainst,
   requireSame,
   rigid,
   sameRecording,
   type Seen,
+  staleIn,
+  staleJoin,
   stateOf,
   turned,
   unlinkRecording,
@@ -243,6 +246,22 @@ function standing({ path: _, ...link }: Kept) {
   return { ...link, state: stateOf(link), clock: current(link.clock), space: current(link.space) }
 }
 
+const staleOf = (place: Place, link: Kept) => {
+  const stale = staleIn(place.recordings, link)
+  return stale ? { stale } : {}
+}
+
+function restingOn(place: Place, link: Kept) {
+  const stale = place.recordings.filter(
+    (r) => !r.unlinkedAt && staleIn(place.recordings, r)?.recordingId === link.recordingId,
+  )
+  if (!stale.length) return {}
+  return {
+    nowStale: stale.map((r) => r.recordingId),
+    note: 'These recordings were placed against the mapping this one replaced. Align them again with ./kumo places align PLACE RECORDING --to RECORDING --save.',
+  }
+}
+
 const linkView = async (link: Kept) => ({ ...standing(link), file: await fileOf(link) })
 
 async function placeView(place: Place) {
@@ -253,7 +272,9 @@ async function placeView(place: Place) {
     ...named(place),
     createdAt: place.createdAt,
     sources: place.sources,
-    recordings: await Promise.all(active.map(linkView)),
+    recordings: await Promise.all(
+      active.map(async (link) => ({ ...(await linkView(link)), ...staleOf(place, link) })),
+    ),
     unlinked: await Promise.all(
       place.recordings
         .filter((r) => r.unlinkedAt)
@@ -308,6 +329,7 @@ export async function listPlaces() {
           sourceId: r.sourceId,
           span: r.recorded.span,
           state: stateOf(r),
+          ...staleOf(place, r),
         })),
       unlinked: place.recordings.filter((r) => r.unlinkedAt).length,
     })),
@@ -332,6 +354,7 @@ const options = {
   within: text,
   'within-metres': text,
   'within-degrees': text,
+  against: text,
   from: text,
   to: text,
   whole: flag,
@@ -350,7 +373,7 @@ const actions: Record<string, { names: [number, number]; flags: string[] }> = {
   'map-clock': { names: [2, 2], flags: [...mapping, 'start', 'within'] },
   'map-space': {
     names: [2, 2],
-    flags: [...mapping, 'yaw', 'translate', 'matrix', 'pivot', 'within-metres', 'within-degrees'],
+    flags: [...mapping, 'yaw', 'translate', 'matrix', 'pivot', 'within-metres', 'within-degrees', 'against'],
   },
   history: { names: [1, 2], flags: [] },
   combine: { names: [3, 3], flags: ['time', 'other-time', 'point'] },
@@ -419,7 +442,8 @@ function proposal(action: string, values: Values): Proposed {
   const turns = yaw !== undefined || translate !== undefined
   if ([turns, matrix !== undefined, !!values.unknown].filter(Boolean).length !== 1)
     throw invalid('Give one of --yaw DEGREES and --translate X,Y,Z, or --matrix 16 numbers, or --unknown.')
-  if (values.unknown && values.pivot !== undefined) throw invalid('Give --pivot with a transform, not with --unknown.')
+  if (values.unknown && (values.pivot !== undefined || values.against !== undefined))
+    throw invalid('Give --pivot and --against with a transform, not with --unknown.')
   return {
     ...common,
     kind: 'space',
@@ -431,6 +455,7 @@ function proposal(action: string, values: Values): Proposed {
     uncertaintyMetres: optional(values['within-metres'], 'within-metres'),
     uncertaintyDegrees: optional(values['within-degrees'], 'within-degrees'),
     pivot: values.pivot === undefined ? null : numbers(values.pivot, 3, 'pivot'),
+    against: values.against ?? null,
   }
 }
 
@@ -442,6 +467,13 @@ function inSpan({ recorded: { span } }: Kept, time: number | undefined) {
       'request',
     )
   return time
+}
+
+function spaceView(place: Place, link: Kept, time: number | undefined, version: string | undefined) {
+  const space = mapSpace(link, time, version)
+  const used = space.known && link.space.find((v) => v.id === space.mapping)
+  const stale = used ? staleJoin(place.recordings, used) : null
+  return stale ? { ...space, stale } : space
 }
 
 async function show(store: Store, query: string, recording: string | undefined, values: Values) {
@@ -476,7 +508,7 @@ async function show(store: Store, query: string, recording: string | undefined, 
     ...(selection ? { selection } : {}),
     clock:
       time === undefined ? clockAt(link, undefined, values.clock) : mapTime(link, time, values.clock),
-    space: mapSpace(link, time, values.space),
+    space: spaceView(place, link, time, values.space),
     ...(pose ? { pose: mapPose(link, pose, time, values.space) } : {}),
     ...(point ? { point: mapPoint(link, point, time, values.space) } : {}),
   }
@@ -560,7 +592,18 @@ export async function places(argv: string[]) {
     const fuller = sides.flatMap(({ link, changes }) =>
       changes ? { recordingId: link.recordingId, ...changes, saved: false } : [],
     )
-    return { place: named(place), ...relate(from, to, point), ...(fuller.length ? { fuller } : {}) }
+    const related = relate(from, to, point)
+    const stale = [from, to].flatMap(({ link }) =>
+      link.space
+        .filter((v) => related.mappings.includes(v.id))
+        .flatMap((v) => staleJoin(place.recordings, v) ?? []),
+    )
+    return {
+      place: named(place),
+      ...related,
+      ...(stale.length ? { stale } : {}),
+      ...(fuller.length ? { fuller } : {}),
+    }
   }
   const { link: chosen, file } = await linked(place, second)
   const { recordingId } = chosen
@@ -581,6 +624,8 @@ export async function places(argv: string[]) {
         recordingId,
         note: 'Its mappings are kept. Link it again to restore them.',
       }
+    if (proposed.kind === 'space' && proposed.against)
+      requireAgainst(target.recordings, recordingId, proposed.against)
     const { changed, version } = addMapping(
       link,
       proposed,
@@ -595,6 +640,7 @@ export async function places(argv: string[]) {
       recordingId,
       mapping: version,
       state: stateOf(link),
+      ...restingOn(target, link),
     }
   })
 }

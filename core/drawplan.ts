@@ -181,7 +181,7 @@ function readPlanReference(value: unknown): PlanReference {
   }
 }
 
-function hatch(grid: Grid, camera: PlanCamera, gap: number): Mark[] {
+export function hatch(grid: Grid, camera: PlanCamera, gap: number): Mark[] {
   const lines: Mark[] = []
   const wide = (grid.columns + grid.rows) * planCell
   const step = gap / camera.pixelsPerMetre
