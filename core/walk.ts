@@ -424,13 +424,14 @@ export function findRoutes(home: Home, stops: string[] | undefined) {
     if (stops.length < 2) throw request('invalid_argument', 'Give at least two places to walk between.')
     const spots = stops.map((text) => findSpot(home, text))
     const routes: Walked[] = spots.slice(1).map((to, n) => ({ route: routeBetween(home, spots[n], to), from: spots[n].text, to: to.text }))
-    return { storey: spots[0].storey, routes, skipped: [] as string[], stops: spots }
+    return { storey: spots[0].storey, routes, skipped: [] as string[], stops: spots, apart: [] as number[] }
   }
   const [storey] = [...home.groups[0].storeys].sort((a, b) => b.rooms.length - a.rooms.length)
   const rooms = [...storey.rooms].sort((a, b) => a.number - b.number)
   const spots = rooms.map((room) => findSpot(home, `Room ${room.number}`))
   const routes: Walked[] = []
   const skipped: string[] = []
+  const apart: number[] = []
   const reached = spots.slice(0, 1)
   for (const spot of spots.slice(1))
     try {
@@ -439,9 +440,11 @@ export function findRoutes(home: Home, stops: string[] | undefined) {
       reached.push(spot)
     } catch (e) {
       if (!(e instanceof Refusal)) throw e
-      skipped.push(`${spot.text} is not on this walk. ${e.issue.message}`)
+      const next = (e.details as { nextView?: string | null }).nextView
+      skipped.push(`No way to ${spot.text} was seen, so its stops are not on the path.${next ? ` ${next}` : ''}`)
+      apart.push(spot.room)
     }
-  return { storey, routes, skipped, stops: reached }
+  return { storey, routes, skipped, stops: reached, apart }
 }
 
 const cross = (a: Flat, b: Flat) => a[0] * b[1] - a[1] * b[0]
@@ -604,7 +607,7 @@ export function thingsMissed(storey: Storey, scene: Scene, stations: Station[]) 
   })
 }
 
-export function stationsAlong(storey: Storey, scene: Scene, { routes, stops }: ReturnType<typeof findRoutes>): Station[] {
+export function stationsAlong(storey: Storey, scene: Scene, { routes, stops, apart }: ReturnType<typeof findRoutes>): Station[] {
   const { grid, room, rooms, doorways } = storey
   const roomAt = (at: Flat) => {
     const k = cellAt(grid, at)
@@ -623,6 +626,7 @@ export function stationsAlong(storey: Storey, scene: Scene, { routes, stops }: R
     return Array.from({ length: count + 1 }, (_, i) => alongLine(line, from + ((to - from) * i) / count))
   }
   const settle = () => {
+    for (const n of apart) lookRound(n, [])
     for (const { n, line, before } of rounds) placeRound(n, line, before + stations.filter((s) => s.kind === 'around').length)
     return stations
   }
@@ -944,6 +948,7 @@ export function agreementAt(camera: PerspectiveCamera, landmarks: Landmark[], sc
         kind,
         detailed: [tidy(b.x, 1), tidy(b.y, 1)],
         architectural: [tidy(a.x, 1), tidy(a.y, 1)],
+        metres: { detailed: at, architectural: simple },
         pixels: tidy(Math.hypot(a.x - b.x, a.y - b.y), 1),
         centimetres: tidy(metres * 100, 1),
       },

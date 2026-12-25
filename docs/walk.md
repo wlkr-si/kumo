@@ -11,7 +11,7 @@ Give a [place](places.md) or the rooms to join, as in [`home`](home.md). The rec
 
 | Option | What it does |
 | --- | --- |
-| `--from SPOT --to SPOT` | The [route](home.md#route-and-distance) to walk. `--through SPOT`, repeated, gives several places in order. Without either, the walk visits every room it can reach and says which it could not |
+| `--from SPOT --to SPOT` | The [route](home.md#route-and-distance) to walk. `--through SPOT`, repeated, gives several places in order. Without either, the walk visits every room. A room nobody saw a way to gets its looks at the end, off the path, and `say` names it |
 | `--proposed PROPOSAL/LAYOUT` | Adds the home with that [layout](fit.md) or [proposal](proposals.md) in it. `@2` picks a revision and `ROOM/` in front says whose proposal it is. Repeat it for up to four, drawn together |
 | `--cameras JSON_OR_FILE` | Your own cameras instead of a path: `[{"eye": [x, y, z], "target": [x, y, z], "fov": 62, "name": "From the sofa"}]`, in metres as in the home plan. With `"recording": "home-2"` they are in the coordinates of that recording |
 | `--pictures NEW_FOLDER` | `strip.png` with every stop, and each stop alone |
@@ -58,7 +58,7 @@ When a later recording saw that a thing was gone, it is left out and `say` names
 `say` is ready to pass on. Each entry in `stations` has its camera, a sentence, the nearest photograph with its recording, frame and time, and:
 
 - `share`: for each state and look, the part of the picture that is `notSeen`, `otherSideOnly` or `leftOut`. `apart` is the part drawn in both looks whose distance differs by more than 10 cm and 3%.
-- `agreement`: door jambs, wall corners, wall ends and the top corners of tables and other things that show in the scan. Each is measured again from the depth points and compared with the simple model, in `pixels` of the 1200 × 900 picture and in `centimetres`. `agrees` is false when one is more than 5 cm off, and `say` names the stop. It is `null` when no landmark shows.
+- `agreement`: door jambs, wall corners, wall ends and the top corners of tables and other things that show in the scan. Each is measured again from the depth points and compared with the simple model, in `pixels` of the 1200 × 900 picture and in `centimetres`. `metres` has both places in the home. `agrees` is false when one is more than 5 cm off, and `say` names the stop. It is `null` when no landmark shows.
 
 Sentences name a room and a kind of thing, and the JSON has the IDs. They mention what was never recorded only when it is more than 5% of the view.
 
