@@ -148,12 +148,15 @@ export async function readForHome(opened: OpenedScan, scan: Scan): Promise<HomeS
   return { recordingId: opened.recordingId, plan, eyes, views, doorFaces: await findDoorFaces(scan, plan) }
 }
 
-async function findDoorFaces(scan: Scan, { walls, openings }: ObservedPlan) {
-  const doors = openings.flatMap(({ id, kind, wall: on, from, to }) => {
+async function findDoorFaces(scan: Scan, { walls, openings, furniture }: ObservedPlan) {
+  const faces = openings.flatMap(({ id, kind, wall: on, from, to }) => {
     const wall = walls.find((w) => w.id === on)
     return kind === 'door' && wall ? [{ id, from, to, facing: wall.facing, door: 0, all: 0 }] : []
   })
-  if (!doors.length || !scan.meshes.length) return []
+  const things = furniture
+    .filter(({ kind }) => kind === 'door')
+    .map(({ id, corners }) => ({ id, corners: grown(corners, 0.03), own: [] as { at: Flat; way: Flat; area: number; door: boolean }[] }))
+  if (!(faces.length + things.length) || !scan.meshes.length) return []
   const { positions, indices, categories } = await roomSurface(scan)
   const corner = (n: number) => [0, 1, 2].map((axis) => positions[3 * indices[n] + axis])
   for (let n = 0; n < indices.length; n += 3) {
@@ -161,18 +164,45 @@ async function findDoorFaces(scan: Scan, { walls, openings }: ObservedPlan) {
     const [u, v] = [b, c].map((p) => p.map((value, axis) => value - a[axis]))
     const [x, y, z] = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
     const area = Math.hypot(x, y, z) / 2
+    if (Math.hypot(x, z) < 1.4 * area) continue
     const at: Flat = [(a[0] + b[0] + c[0]) / 3, (a[2] + b[2] + c[2]) / 3]
-    for (const face of doors) {
-      if (dot([x, z], face.facing) < 1.4 * area) continue
+    const door = categories[n / 3] === settings.doorLabel
+    for (const face of faces) {
       const away = less(at, face.from)
       const long = gap(face.from, face.to)
       const along = dot(away, less(face.to, face.from)) / long
-      if (along < 0 || along > long || Math.abs(dot(away, face.facing)) > 0.03) continue
+      if (dot([x, z], face.facing) < 1.4 * area || along < 0 || along > long || Math.abs(dot(away, face.facing)) > 0.03) continue
       face.all += area
-      if (categories[n / 3] === settings.doorLabel) face.door += area
+      if (door) face.door += area
     }
+    for (const { corners, own } of things) if (inside(corners, at)) own.push({ at, way: [x / 2, z / 2], area, door })
   }
-  return doors.filter(({ door, all }) => door > 0.6 * all).map(({ id }) => id)
+  return [
+    ...faces.filter(({ door, all }) => door > 0.6 * all).map(({ id }) => id),
+    ...things.filter(({ own }) => isOnlyDoor(own)).map(({ id }) => id),
+  ]
+}
+
+function isOnlyDoor(own: { at: Flat; way: Flat; area: number; door: boolean }[]) {
+  const doors = own.filter(({ door }) => door)
+  let [c, s] = [0, 0]
+  for (const { way } of doors) {
+    const angle = 2 * Math.atan2(way[1], way[0])
+    c += Math.hypot(...way) * Math.cos(angle)
+    s += Math.hypot(...way) * Math.sin(angle)
+  }
+  const across: Flat = [Math.cos(Math.atan2(s, c) / 2), Math.sin(Math.atan2(s, c) / 2)]
+  const reachOn = (axis: Flat) => {
+    const offsets = doors.map(({ at }) => dot(at, axis)).sort((a, b) => a - b)
+    return { from: offsets[Math.floor(0.05 * offsets.length)], to: offsets[Math.floor(0.95 * offsets.length)] }
+  }
+  const [deep, long] = [reachOn(across), reachOn([-across[1], across[0]])]
+  if (!doors.length || deep.to - deep.from > 0.12) return false
+  const beside = own.filter(({ at }) => {
+    const [d, t] = [dot(at, across), at[1] * across[0] - at[0] * across[1]]
+    return (d < deep.from - 0.03 || d > deep.to + 0.03) && t > long.from + 0.1 && t < long.to - 0.1
+  })
+  return beside.reduce((sum, { area }) => sum + area, 0) < 0.05
 }
 
 const still: number[] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
@@ -890,7 +920,7 @@ function findLeaves(parts: Part[]): Leaf[] {
       const ends: [Flat, Flat] = wide > deep ? [between(a, d), between(b, c)] : [between(a, b), between(d, c)]
       const leaf = { part, of: 'thing' as const, id: thing.id, ends }
       if (Math.max(wide, deep) > most + 0.1 || !thing.standing) return []
-      if (thing.kind === 'door') return [{ ...leaf, by: 'label' }]
+      if (part.source.doorFaces.includes(thing.id)) return [{ ...leaf, by: 'label' }]
       const thin = Math.min(wide, deep) < 0.12
       if (Math.max(wide, deep) < least || thing.top - floorOf(part) < (thin ? 0.9 : 1.7)) return []
       if (!hinged(ends) && !thing.corners.some((corner) => hinged([corner, corner]))) return []
@@ -2488,6 +2518,8 @@ function findDoubles(things: HomeThing[]): Disagreement[] {
 
 const listed = (names: string[]) => names.join(', ').replace(/, ([^,]*)$/, ' and $1')
 
+const stood = ({ part, ends }: Leaf) => share(sightAlong(...ends), (spot) => stands(part, spot)) > 0.5
+
 export function doorSeen({ leaves, maybeDoors, parts }: Space, { openings }: Doorway) {
   const beside = (leaf: Leaf) =>
     openings.some(({ ends, from, to }) =>
@@ -2501,9 +2533,11 @@ export function doorSeen({ leaves, maybeDoors, parts }: Space, { openings }: Doo
     )
   const namesOf = (list: Part[]) => listed(parts.filter((part) => list.includes(part)).map((part) => part.name))
   const isShut = (part: Part) => openings.some(({ shut }) => shut.some((s) => s.part === part && s.whole))
-  const gone = leaves.filter((leaf) => leaf.by !== leaf.part && !isShut(leaf.part) && beside(leaf))
+  const gone = leaves.filter(
+    (leaf) => leaf.by !== leaf.part && !isShut(leaf.part) && beside(leaf) && (leaf.by === 'label' || stood(leaf)),
+  )
   const labelled = gone.filter(({ by }) => by === 'label').map(({ part }) => part)
-  const passed = gone.filter(({ by, part }) => by !== 'label' && by !== part)
+  const passed = gone.filter(({ by }) => by !== 'label')
   const kept = maybeDoors.filter(beside).map(({ part }) => part)
   const partly = openings.flatMap(({ shut, walked }) =>
     shut.filter(({ part, whole }) => (!whole || walked.includes(part)) && !gone.some((l) => l.part === part) && !kept.includes(part)).map(({ part }) => part),
@@ -2527,17 +2561,16 @@ function findTaken({ leaves, openings }: Space): Disagreement[] {
     const beside = openings.some(({ ends }) =>
       ends.some((side) => leaf.ends.some((end) => gap(end, side) < settings.hinge + 0.1)),
     )
-    if (leaf.by === 'label' || (beside && leaf.by !== leaf.part)) continue
+    if (leaf.by === 'label' || beside) continue
     if (told.some((other) => other.part === leaf.part && gap(between(...other.ends), middle) < 0.5)) continue
     told.push(leaf)
   }
-  return told.map(({ part, id, by, ends }) => ({
-    about: [nameOf(part, id)],
-    at: between(...ends),
-    message:
-      by === part
-        ? `${part.name} has a wall here, and looked or walked through the same place below it. It is left open.`
-        : `${part.name} saw a surface as wide as a door here, and ${(by as Part).name} looked or walked through the place where it stood. It is taken for an open door and left out.`,
+  return told.map((leaf) => ({
+    about: [nameOf(leaf.part, leaf.id)],
+    at: between(...leaf.ends),
+    message: stood(leaf)
+      ? `${leaf.part.name} saw a surface as wide as a door here, and ${(leaf.by as Part).name} looked or walked through the place where it stood. It is taken for an open door and left out.`
+      : `${leaf.part.name} has a wall here, and ${(leaf.by as Part).name} looked or walked through the same place below it. It is left open.`,
   }))
 }
 
@@ -3143,7 +3176,7 @@ function surfacesOn({ parts, leaves }: Storey, line: Flat[]) {
       .flatMap(([x, z]): Flat[] => [[x, z], [x + side[0], z + side[1]], [x - side[0], z - side[1]]])
       .filter((spot) => {
         if (gap(spot, first) < 0.15 || gap(spot, last) < 0.15) return false
-        if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.15)) return false
+        if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)) return false
         const seen = parts.map((part) => sight(part, spot, [0.3, 0.5, 0.7, 0.9]))
         return seen.some(({ met }) => met > 1) && !seen.some(({ met, through }) => !met && through > 1)
       })
