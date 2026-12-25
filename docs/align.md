@@ -31,8 +31,8 @@ Both recordings must be KUMO/1 scans with depth. A clip has no camera pose and g
 | `residual.heldOut` | The check. A third of the shared area never touches the fit. `shiftMetres` is how far its walls and floor want to move once the fit is done. `places` counts the separate places there that should be findable, `found` and `share` how many were within 6 cm, and the median and worst distance include those with no match. A distance that could not be measured is `null` |
 | `residual.fit` | The same for places the fit used. It proves less |
 | `places` | Separate places, 0.8 m apart or more, found where they should be |
-| `walls` | What pins the room: square metres of wall both recordings saw, how many `sides` of the room they are on, wall `ends` and doorway edges (`openings`) at the same place in both, and `marks`, things fixed flat to a wall, such as pictures |
-| `contents` | Square metres of furniture that agree, that do not, and that would still be allowed (`allowedSquareMetres`). `foundElsewhereSquareMetres` is one thing that Kumo recognised at another place by size, shape and colour |
+| `walls` | What pins the room: square metres of wall both recordings saw, how many `sides` of the room they are on, wall `ends` and doorway edges (`openings`) at the same place in both, and `marks`, things fixed flat to a wall, such as pictures. `floorMetres` and `ceilingMetres` are how much higher the floor and ceiling are in the first recording once it is in place. `null` means that the recordings did not both film enough of it, so Kumo could not compare it |
+| `contents` | Square metres of furniture that agree, that do not, and that would still be allowed (`allowedSquareMetres`) |
 | `moved` | Furniture that Kumo found again within half a metre, and how far it went |
 | `overlap` | Share of each recording's surface that the other one confirms |
 | `disagreeing` | Points in the frame of `--to` where one recording saw a surface and the other saw through it or saw something else. `seenIn` says which recording has it. A moved object often gives one of each |
@@ -49,6 +49,7 @@ A wrong join is worse than none, so Kumo refuses unless the evidence is strong. 
 | --- | --- | --- |
 | `no_overlap` | No placement satisfies both recordings | Film from the doorway so both rooms are in one shot |
 | `walls_disagree` | Most of it fits, but one wall does not: the recordings put it 3.5 cm or more apart, or one looked past a connected piece of wall, floor or ceiling that the other saw. The phone may have drifted, something as tall as a wall may have been moved, or these are two rooms. `walls` or `patches` says where | Scan the room again in one recording, slowly, ending where you began. If they are two rooms, film the way between them |
+| `heights_disagree` | The walls fit, but the floor or ceiling is higher in one recording than in the other. The message says which, by how many centimetres and over what area, and `heights` lists the parts. The phone may have drifted in height, or these are two rooms | Scan the room again in one recording, slowly, ending where you began. If they are two rooms, film the way between them |
 | `contents_disagree` | The walls fit, but more furniture disagrees than agrees, or the walls carry other things. `contents` has the areas and `patches` lists the largest | As above |
 | `ambiguous_alignment` | It fits two or more places about equally well, or the walls fit and the furniture does not settle whether this is the same room. `candidates` lists the placements. `look` gives a frame and a point that only one of them has, and `contents` the areas | Film the same part again until that point is in the recording too, or film the way from one room to the other |
 | `weak_overlap` | One placement looks right, but too little pins it, or the parts kept aside do not fit. `candidates` has it, unproven | Film another wall, a doorway or the far end of a shared wall in both |
@@ -72,7 +73,7 @@ A wrong join is worse than none, so Kumo refuses unless the evidence is strong. 
 2. Gravity already agrees, so what is left is a turn and a shift. The turn comes from the directions the walls face and the height from the floor and other level surfaces. Edges, corners and colour changes then vote for shifts, and a second pass tries every shift on a grid. Nothing starts from a guess.
 3. The best hundred or so placements are refined against surfaces and colour together, so a picture on a flat wall can stop it sliding. Changes of light are estimated and removed.
 4. Kumo finds the walls, floor and ceiling of each recording: large flat upright surfaces that reach above furniture, and the lowest and highest large level ones. **The building decides, not its contents.** The final fit uses only these fixed surfaces. When furniture wants another placement, the walls win and the furniture is listed as moved.
-5. Each placement is judged both ways. A patch counts against it when the other recording saw something else there, or saw clearly past it: at least 10 cm behind it, more at a distance, at a fair angle, within 3.5 m and away from depth edges. A floor or ceiling found a few centimetres off is the same surface, and its offset goes into the uncertainty. The patches are joined into connected pieces.
+5. Each placement is judged both ways. A patch counts against it when the other recording saw something else there, or saw clearly past it: at least 10 cm behind it, more at a distance, at a fair angle, within 3.5 m and away from depth edges. A floor or ceiling found a few centimetres off is the same surface, and its offset goes into the uncertainty. Floors and ceilings are also compared spot by spot, up to 42 cm apart, so a step or a lowered part of a ceiling shows too. The patches are joined into connected pieces.
 6. A third of the shared area is kept out of the fit, in columns 0.8 m wide. Afterwards its walls and floor are matched on their own, searching up to 1.2 m away, and so is each separate place in it. A placement 5 cm, 10 cm, 50 cm or 1 m wrong shows up as 5 cm, 10 cm, 50 cm or 1 m, and anything over 4 cm is refused. These places never move the transform. They do count when Kumo compares it with rival placements.
 
 ### Two rooms built alike, or one room rearranged
@@ -82,16 +83,17 @@ Walls and floor cannot tell two rooms built alike apart. Only what stands in the
 | What it finds | Result |
 | --- | --- |
 | One wall 3.5 cm or more off, or walls that make the room a different size | Refused |
+| A connected part of the floor or ceiling, 0.2 square metres or more, that is over 6 cm higher or lower in one recording | Refused |
+| A room over 4.5 cm taller from floor to ceiling in one recording | Refused |
 | A connected piece of wall, floor or ceiling over 0.2 square metres that the other recording saw clearly past | Refused |
 | Over 0.15 square metres of wall in one piece, or 0.25 in all, that carries something else | Refused |
 | Less than 0.15 square metres of agreeing furniture | Refused |
 | Disagreeing furniture up to 0.45 of what agrees, or 0.35 of it plus 0.25 square metres when over 2.5 agree | Allowed |
 | One disagreeing piece over 1 square metre, or a fifth of what agrees if that is more | Refused |
-| One thing gone from its place that is recognised at another place | Not counted against |
 | Pieces under 0.04 square metres | Ignored |
 | A position known only to within more than 9 cm | Refused |
 
-For example, a cluttered office may lose or gain many small things. Furniture that was only pushed counts as agreeing when the recordings share walls on all four sides. A dining table in one recording and a sofa in the other, with nothing else in common, is refused.
+For example, a cluttered office may lose or gain many small things. Furniture that was only pushed counts as agreeing when the recordings share walls on all four sides. A large thing carried to another part of the room counts as disagreeing in both places, so enough other furniture has to agree. A dining table in one recording and a sofa in the other, with nothing else in common, is refused.
 
 Two rooms can share a corner and differ in size. So shared walls on four sides are enough, three need one more fixed match, such as a doorway edge, a wall end or three marks, and two need a doorway edge, two wall ends or three marks. Everything else is refused as `weak_overlap`, which says that a room of another size could look the same.
 
@@ -116,7 +118,8 @@ The limits were tuned on made-up homes and then scored once on 628 new pairs. Th
 Kumo refuses many joins that are right, about four in ten here. The usual reasons are walls that drift put 3.5 cm or more apart, and too few shared walls. That is the price of not accepting wrong ones.
 
 - The table is from generated scans. Real depth is harder, so compare one distance with a tape before relying on a join.
-- **A room that differs only where one recording did not look can still be joined wrongly.** Tuning runs joined two such copies, 10 and 13 cm longer. Film all four sides when two rooms are built alike.
+- **Identically built rooms that share most of their furniture can still be joined.** Two hotel rooms or two offices fitted out alike look like one room in which a few things changed. Film through the doorway between them in one recording, so that both rooms are in it.
+- **A room that differs only where one recording did not look can still be joined wrongly.** Tuning runs joined two copies that were 10 and 13 cm longer, and copies with a higher or lower ceiling that nobody had filmed. When `ceilingMetres` is `null`, the ceiling was not compared. Film all four sides and the ceiling when two rooms are built alike.
 - If the recordings drift as the phone moves, no single rigid placement is exact. The uncertainty is for the shared part. It cannot see drift that both recordings have in common, or drift further along one of them.
 - Kumo takes a wall painted a slightly different colour for a change of light, so fresh paint is not reported.
 - If a home has two identical corners and one recording saw only the wrong one, nothing in the data can show the mistake. Kumo only knows about places it was shown.

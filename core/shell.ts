@@ -493,3 +493,129 @@ export function furnitureIn(s: Patches, { walls }: Shell, fixed: Uint8Array) {
   }
   return loose
 }
+
+export type HeightGap = { surface: 'floor' | 'ceiling'; metres: number; squareMetres: number; at: Vec }
+export type Heights = {
+  floor: number | null
+  ceiling: number | null
+  typical: number
+  parts: HeightGap[]
+  levels: {
+    surface: 'floor' | 'ceiling'
+    mine: number | null
+    theirs: number | null
+    atLeast: number | null
+  }[]
+}
+
+const plot = 0.4
+const plotLeast = 6
+const beyondLevel = 0.46
+const mostGap = 0.42
+const leastPart = 0.2
+const mostPart = 0.06
+
+type Place = (x: number, y: number, z: number) => Vec
+const asIs: Place = (x, y, z) => [x, y, z]
+
+function levelPlots(s: Patches, { floor, ceiling }: Shell, facing: 1 | -1, place: Place) {
+  const level = facing > 0 ? floor : ceiling
+  const plots = new Map<string, Vec[]>()
+  const found = new Map<string, { at: Vec; area: number }>()
+  if (level === null) return found
+  for (let i = 0; i < s.count; i++) {
+    if (s.normal[3 * i + 1] * facing < 0.5 || Math.abs(s.at[3 * i + 1] - level) > beyondLevel) continue
+    const p = place(s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2])
+    const key = [Math.floor(p[0] / plot), Math.floor(p[2] / plot)].join()
+    const own = plots.get(key)
+    if (own) own.push(p)
+    else plots.set(key, [p])
+  }
+  for (const [key, own] of plots) {
+    own.sort((p, q) => facing * (p[1] - q[1]))
+    const first = own.findIndex(
+      (p, i) => i + plotLeast <= own.length && Math.abs(own[i + plotLeast - 1][1] - p[1]) < 0.06,
+    )
+    if (first < 0) continue
+    const same = own.slice(first).filter((p) => Math.abs(p[1] - own[first][1]) < 0.1)
+    found.set(key, { at: same[same.length >> 1], area: same.length * s.size * s.size })
+  }
+  return found
+}
+
+function atShare(share: number, gaps: HeightGap[], size = (metres: number) => metres) {
+  const sorted = gaps.map((g) => ({ ...g, metres: size(g.metres) })).sort((p, q) => p.metres - q.metres)
+  const enough = share * sorted.reduce((n, g) => n + g.squareMetres, 0)
+  let met = 0
+  for (const g of sorted) {
+    met += g.squareMetres
+    if (met >= enough) return g.metres
+  }
+  return 0
+}
+
+type Room = { middle: Patches; shell: Shell }
+
+function wallTop({ middle: { at }, shell }: Room, place: Place) {
+  const tall = shell.walls.flatMap(({ members }) =>
+    [...members].map((i) => place(at[3 * i], at[3 * i + 1], at[3 * i + 2])[1]),
+  )
+  return tall.sort((p, q) => q - p)[plotLeast] ?? null
+}
+
+export function compareHeights(mine: Room, theirs: Room, place: Place): Heights {
+  const parts: HeightGap[] = []
+  const every: HeightGap[] = []
+  const levels: Heights['levels'] = []
+  const usual = (plots: ReturnType<typeof levelPlots>) =>
+    plots.size ? average([...plots.values()].map((p) => p.at))[1] : null
+  const [floor, ceiling] = ([1, -1] as const).map((facing) => {
+    const surface = facing > 0 ? 'floor' : 'ceiling'
+    const theirPlots = levelPlots(theirs.middle, theirs.shell, facing, asIs)
+    const minePlots = levelPlots(mine.middle, mine.shell, facing, place)
+    const [own, other] = [usual(minePlots), usual(theirPlots)]
+    const top =
+      facing > 0 ? null : own === null ? wallTop(mine, place) : other === null ? wallTop(theirs, asIs) : null
+    const beyond = top === null ? null : own === null ? top - (other ?? top) : own - top
+    levels.push({ surface, mine: own, theirs: other, atLeast: beyond })
+    const gaps = new Map<string, HeightGap>()
+    for (const [key, own] of minePlots) {
+      const other = theirPlots.get(key)
+      if (!other) continue
+      const metres = own.at[1] - other.at[1]
+      if (Math.abs(metres) > mostGap) continue
+      gaps.set(key, { surface, metres, squareMetres: Math.min(own.area, other.area), at: own.at })
+    }
+    const met = new Set<string>()
+    for (const [first, { metres }] of gaps) {
+      if (met.has(first) || Math.abs(metres) <= mostPart) continue
+      const own = [first]
+      met.add(first)
+      for (let k = 0; k < own.length; k++) {
+        const [x, z] = own[k].split(',').map(Number)
+        for (let a = -1; a <= 1; a++)
+          for (let b = -1; b <= 1; b++) {
+            const key = [x + a, z + b].join()
+            const next = gaps.get(key)
+            if (!next || met.has(key) || next.metres * Math.sign(metres) <= mostPart) continue
+            met.add(key)
+            own.push(key)
+          }
+      }
+      const part = own.map((key) => gaps.get(key) as HeightGap)
+      const squareMetres = part.reduce((n, g) => n + g.squareMetres, 0)
+      if (squareMetres < leastPart) continue
+      parts.push({ surface, metres: atShare(0.5, part), squareMetres, at: average(part.map((g) => g.at)) })
+    }
+    const all = [...gaps.values()]
+    every.push(...all)
+    return all.reduce((n, g) => n + g.squareMetres, 0) >= leastPart ? atShare(0.5, all) : null
+  })
+  return {
+    floor,
+    ceiling,
+    typical: atShare(0.9, every, Math.abs),
+    parts: parts.sort((p, q) => q.squareMetres - p.squareMetres),
+    levels,
+  }
+}
