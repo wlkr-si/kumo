@@ -13,7 +13,14 @@ const units = { mm: 0.001, cm: 0.01, m: 1, in: 0.0254, ft: 0.3048 } as const
 type Unit = keyof typeof units
 export type From = 'product' | 'stated' | 'assumed'
 export type Length = { metres: number; given: string; from: From; words?: string }
-export type Part = { name: string; at: XYZ; size: XYZ; from: From | 'worked out'; words?: string; colour?: string }
+export type Part = {
+  name: string
+  at: XYZ
+  size: XYZ
+  from: From | 'worked out'
+  words?: string
+  colour?: string
+}
 export type ProductSource = { url?: string; title?: string; read: string }
 export const sides = ['width', 'depth', 'height'] as const
 export type SideName = (typeof sides)[number]
@@ -57,8 +64,7 @@ const plain = (value: unknown): value is Record<string, unknown> =>
 function fields(value: unknown, where: string, keys: string[]) {
   if (!plain(value)) throw invalid(`${where} must be an object with ${keys.join(', ')}.`)
   const extra = Object.keys(value).find((key) => !keys.includes(key))
-  if (extra !== undefined)
-    throw invalid(`${where} has an unknown field "${extra}". Use ${keys.join(', ')}.`)
+  if (extra !== undefined) throw invalid(`${where} has an unknown field "${extra}". Use ${keys.join(', ')}.`)
   return value
 }
 
@@ -90,10 +96,10 @@ function unitOf(word: string | undefined): Unit | null {
 }
 
 function numberOf(written: string) {
-  const [whole, fraction] = written.includes('/') ? (/^(?:(.*)[ -])?(\d+\/\d+)$/.exec(written)?.slice(1) ?? []) : [written]
-  const base = whole
-    ? Number(whole.replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(',', '.'))
-    : 0
+  const [whole, fraction] = written.includes('/')
+    ? (/^(?:(.*)[ -])?(\d+\/\d+)$/.exec(written)?.slice(1) ?? [])
+    : [written]
+  const base = whole ? Number(whole.replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(',', '.')) : 0
   if (!fraction) return base
   const [over, under] = fraction.split('/').map(Number)
   return base + over / under
@@ -128,7 +134,10 @@ function lengthOf(value: unknown, usual: Unit | null, where: string, sourced: bo
     if (!only || (all.length > 1 && !(all.length === 3 && only.unit === 'in')))
       throw invalid(`${where}: "${given.value}" is not one length. Give one, such as 160 cm or 62 1/2 in.`)
     measured = { value: only.value, unit: only.unit ?? own }
-  } else throw invalid(`${where} needs a number with a unit, or text such as "160 cm". Leave it out if the source does not say.`)
+  } else
+    throw invalid(
+      `${where} needs a number with a unit, or text such as "160 cm". Leave it out if the source does not say.`,
+    )
   const { value: number, unit } = measured
   if (!unit)
     throw refuse(
@@ -165,7 +174,10 @@ function sourceOf(value: unknown): ProductSource {
   const s = fields(value, 'The product source', ['url', 'title', 'read'])
   if (s.url === undefined && s.title === undefined)
     throw invalid('The product source needs a url or a title, so the numbers can be checked again.')
-  if (s.url !== undefined && !(typeof s.url === 'string' && /^https?:\/\/\S+$/.test(s.url) && s.url.length <= 2000))
+  if (
+    s.url !== undefined &&
+    !(typeof s.url === 'string' && /^https?:\/\/\S+$/.test(s.url) && s.url.length <= 2000)
+  )
     throw invalid('Give the product source url as a full http or https link.')
   if (typeof s.read !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s.read) || Number.isNaN(Date.parse(s.read)))
     throw invalid('Give read as the date the source was read, such as 2026-12-24.')
@@ -209,14 +221,23 @@ export function readSpecification(value: unknown): Specification {
     if (found) size[side] = found
   }
   const under = p.clearUnder === undefined ? {} : fields(p.clearUnder, of('clearUnder'), ['height', 'width'])
-  const clearUnder = { height: length(under.height, 'clear height under it'), width: length(under.width, 'clear width under it') }
+  const clearUnder = {
+    height: length(under.height, 'clear height under it'),
+    width: length(under.width, 'clear width under it'),
+  }
   if (clearUnder.height && size.height && clearUnder.height.metres >= size.height.metres)
     throw refuse(
       'sizes_disagree',
       `${of('clear height under it')} is ${clearUnder.height.given}, which is not less than its whole height of ${size.height.given}. Read both again.`,
     )
-  const front = p.inUse === undefined ? undefined : length(fields(p.inUse, of('inUse'), ['front']).front, 'space in front when used')
-  if (p.parts !== undefined && !(Array.isArray(p.parts) && p.parts.length && p.parts.length <= productLimits.parts))
+  const front =
+    p.inUse === undefined
+      ? undefined
+      : length(fields(p.inUse, of('inUse'), ['front']).front, 'space in front when used')
+  if (
+    p.parts !== undefined &&
+    !(Array.isArray(p.parts) && p.parts.length && p.parts.length <= productLimits.parts)
+  )
     throw invalid(`${of('parts')} must be a list of 1 to ${productLimits.parts} boxes.`)
   const parts = ((p.parts as unknown[]) ?? []).map((entry, i): Part => {
     const where = `part ${i + 1}`
@@ -225,8 +246,12 @@ export function readSpecification(value: unknown): Specification {
       throw invalid(
         `${of(where)} needs at as [right, up, front] from the left bottom back corner of the product, and size as [width, height, depth], in the unit of the product.`,
       )
-    const lengths = e.size.map((v, k) => lengthOf(v, unit, of(`${where} ${['width', 'height', 'depth'][k]}`), !!source).metres)
-    const at = e.at.map((v, k) => (v === 0 ? 0 : lengthOf(v, unit, of(`${where} ${['right', 'up', 'front'][k]}`), !!source).metres))
+    const lengths = e.size.map(
+      (v, k) => lengthOf(v, unit, of(`${where} ${['width', 'height', 'depth'][k]}`), !!source).metres,
+    )
+    const at = e.at.map((v, k) =>
+      v === 0 ? 0 : lengthOf(v, unit, of(`${where} ${['right', 'up', 'front'][k]}`), !!source).metres,
+    )
     return {
       name: text(e.name, of(`${where} name`)),
       at: at as XYZ,
@@ -237,7 +262,8 @@ export function readSpecification(value: unknown): Specification {
     }
   })
   for (const flag of ['seated', 'invented'] as const)
-    if (p[flag] !== undefined && typeof p[flag] !== 'boolean') throw invalid(`${of(flag)} must be true or false.`)
+    if (p[flag] !== undefined && typeof p[flag] !== 'boolean')
+      throw invalid(`${of(flag)} must be true or false.`)
   const light = p.light === undefined ? undefined : fields(p.light, of('light'), ['colour'])
   return {
     name,
@@ -271,7 +297,10 @@ export function complete(spec: Specification): Product {
   const whole = [product.size.width, product.size.height, product.size.depth].map((l) => l.metres)
   for (const part of product.parts)
     for (let k = 0; k < 3; k++)
-      if (part.at[k] < -productLimits.insideMetres || part.at[k] + part.size[k] > whole[k] + productLimits.insideMetres)
+      if (
+        part.at[k] < -productLimits.insideMetres ||
+        part.at[k] + part.size[k] > whole[k] + productLimits.insideMetres
+      )
         throw refuse(
           'sizes_disagree',
           `Part "${part.name}" of "${product.name}" reaches ${tidy(part.at[k] + part.size[k])} m ${['across', 'up', 'forward'][k]}, past the whole ${['width', 'height', 'depth'][k]} of ${whole[k]} m. Read the sizes again.`,
@@ -292,12 +321,14 @@ export function partsOf({ size, parts, clearUnder, light }: Product): Part[] {
       [w - leg, 0],
       [0, d - leg],
       [w - leg, d - leg],
-    ].map(([x, z], i): Part => ({
-      name: `leg ${i + 1}`,
-      at: [tidy(x), 0, tidy(z)],
-      size: [leg, under, leg],
-      from: 'assumed',
-    })),
+    ].map(
+      ([x, z], i): Part => ({
+        name: `leg ${i + 1}`,
+        at: [tidy(x), 0, tidy(z)],
+        size: [leg, under, leg],
+        from: 'assumed',
+      }),
+    ),
   ]
 }
 
@@ -345,7 +376,20 @@ export function storedProduct(value: unknown, where: string): Product {
   return complete(value as Product)
 }
 
-const whereKeys = ['instead', 'wall', 'near', 'along', 'above', 'under', 'at', 'yawDegrees', 'flush', 'gap', 'height', 'shift']
+const whereKeys = [
+  'instead',
+  'wall',
+  'near',
+  'along',
+  'above',
+  'under',
+  'at',
+  'yawDegrees',
+  'flush',
+  'gap',
+  'height',
+  'shift',
+]
 
 export function readWhere(value: unknown, where: string): Where {
   const w = fields(value, where, whereKeys)
@@ -360,7 +404,11 @@ export function readWhere(value: unknown, where: string): Where {
       `${where} needs exactly one of instead (the ID of a thing it replaces), wall (a wall ID, with near or along), above or under (the ID of something placed before it), or at ([x, z] in the scan).`,
     )
   const place = (v: unknown, what: string) => {
-    if (!Array.isArray(v) || v.length !== 2 || !v.every((n) => Number.isFinite(n) && Math.abs(n as number) <= 1000))
+    if (
+      !Array.isArray(v) ||
+      v.length !== 2 ||
+      !v.every((n) => Number.isFinite(n) && Math.abs(n as number) <= 1000)
+    )
       throw invalid(`${where}: give ${what} as [x, z] in metres in the scan.`)
     return v.map(tidy) as [number, number]
   }
@@ -370,12 +418,17 @@ export function readWhere(value: unknown, where: string): Where {
     return { [key]: w[key] as string }
   }
   if (w.wall !== undefined && (w.near === undefined) === (w.along === undefined) && w.flush === undefined)
-    throw invalid(`${where}: with wall, give near as [x, z], or along as metres from the start of the wall to the middle of the item.`)
+    throw invalid(
+      `${where}: with wall, give near as [x, z], or along as metres from the start of the wall to the middle of the item.`,
+    )
   if (w.flush !== undefined && !(w.flush === 'left' || w.flush === 'right'))
-    throw invalid(`${where}: give flush as left or right, the end of the item that touches the corner of the wall.`)
+    throw invalid(
+      `${where}: give flush as left or right, the end of the item that touches the corner of the wall.`,
+    )
   if (w.yawDegrees !== undefined && !(typeof w.yawDegrees === 'number' && Number.isFinite(w.yawDegrees)))
     throw invalid(`${where}: give yawDegrees as a number.`)
-  const shift = w.shift === undefined ? undefined : fields(w.shift, `${where} shift`, ['right', 'front', 'up'])
+  const shift =
+    w.shift === undefined ? undefined : fields(w.shift, `${where} shift`, ['right', 'front', 'up'])
   return {
     ...id('instead'),
     ...id('wall'),

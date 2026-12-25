@@ -1,7 +1,16 @@
 import { lookAt, type PerspectiveCamera, project } from './camera.ts'
 import { photo, type XYZ } from './capture.ts'
 import { type Drawing, dimension, type Mark, type Point, textWidth } from './drawing.ts'
-import { finish, type Key, onPlan, type Proposed, proposedInk, scaleOf, sheet, subject } from './drawoverlay.ts'
+import {
+  finish,
+  type Key,
+  onPlan,
+  type Proposed,
+  proposedInk,
+  scaleOf,
+  sheet,
+  subject,
+} from './drawoverlay.ts'
 import { ink } from './drawplan.ts'
 import { type Fit, takenAway } from './fit.ts'
 import { axesOf, type Room } from './layout.ts'
@@ -60,7 +69,11 @@ function shapesOf(document: Document) {
     const whole: Item = { type: 'equipment', id: box.id, name: box.name, box }
     const pieces = (box.parts ?? [box]).map((part) => ({ ...box, ...part, name: box.name }) as Box)
     const colours = (box.parts ?? [null]).map(
-      (part) => part?.colour ?? box.light ?? box.colour ?? (document.equipment[n].moves ? settings.moved : settings.plain),
+      (part) =>
+        part?.colour ??
+        box.light ??
+        box.colour ??
+        (document.equipment[n].moves ? settings.moved : settings.plain),
     )
     return { whole, pieces, colours, light: box.light ?? null, box }
   })
@@ -82,7 +95,12 @@ function paint(picture: Render, camera: PerspectiveCamera, shapes: Shape[], cutY
     for (const [n, box] of pieces.entries()) {
       const axes = [0, 4, 8].map((k) => box.pose.slice(k, k + 3))
       const half = [box.width / 2, box.height / 2, box.depth / 2]
-      const from = axes.map((axis) => dot(axis, eye.map((v, k) => v - box.centre[k])))
+      const from = axes.map((axis) =>
+        dot(
+          axis,
+          eye.map((v, k) => v - box.centre[k]),
+        ),
+      )
       const seen = box.corners.map((p) => project(camera, p))
       const inside = seen.flatMap((p) => (p ? [p] : []))
       const [x0, x1, y0, y1] =
@@ -155,7 +173,8 @@ function without(geometry: Geometry, { test, ids }: Taken): Geometry {
     const { cloud } = geometry
     const keep: number[] = []
     for (let i = 0; i < cloud.radii.length; i++)
-      if (!test([cloud.positions[3 * i], cloud.positions[3 * i + 1], cloud.positions[3 * i + 2]])) keep.push(i)
+      if (!test([cloud.positions[3 * i], cloud.positions[3 * i + 1], cloud.positions[3 * i + 2]]))
+        keep.push(i)
     const three = <T extends Float32Array | Int8Array | Uint8Array>(from: T) => {
       const to = new (from.constructor as new (n: number) => T)(3 * keep.length)
       for (const [n, i] of keep.entries()) for (let k = 0; k < 3; k++) to[3 * n + k] = from[3 * i + k]
@@ -169,7 +188,9 @@ function without(geometry: Geometry, { test, ids }: Taken): Geometry {
         normals: three(cloud.normals),
         colors: three(cloud.colors),
         radii: Float32Array.from(keep, (i) => cloud.radii[i]),
-        confidence: cloud.confidence.length ? Uint8Array.from(keep, (i) => cloud.confidence[i]) : cloud.confidence,
+        confidence: cloud.confidence.length
+          ? Uint8Array.from(keep, (i) => cloud.confidence[i])
+          : cloud.confidence,
       },
     }
   }
@@ -205,6 +226,9 @@ function joined(shapes: Shape[], parts: Trace[], wholes: Trace[]) {
   })
 }
 
+const labelled = (shapes: Shape[], traces: Trace[], shown: Shape[]) =>
+  traces.filter((_, n) => shown.includes(shapes[n]))
+
 function outlines(items: Item[], traces: Trace[], wholes: Trace[], shapes: Shape[], s: number): Mark[] {
   const quiet: Mark[] = [],
     halo: Mark[] = [],
@@ -213,7 +237,14 @@ function outlines(items: Item[], traces: Trace[], wholes: Trace[], shapes: Shape
     const { id } = items[n]
     const whole = wholes[shapes.findIndex((shape) => shape.whole.id === id)]
     for (const { state, points } of runs) {
-      const mark = (stroke: string, width: number): Mark => ({ kind: 'line', id, points, stroke, width: width * s, round: true })
+      const mark = (stroke: string, width: number): Mark => ({
+        kind: 'line',
+        id,
+        points,
+        stroke,
+        width: width * s,
+        round: true,
+      })
       if (state === 'visible') {
         halo.push(mark(proposedInk.halo, 5.5))
         loud.push(mark(proposedInk.base, 3))
@@ -235,7 +266,9 @@ function boxCorners({ base, width, height, depth, yawDegrees }: OrientedBox): XY
     ]
   })
 }
-const edges = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [1, 2, 4].flatMap((bit) => (i & bit ? [] : [[i, i | bit]])))
+const edges = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) =>
+  [1, 2, 4].flatMap((bit) => (i & bit ? [] : [[i, i | bit]])),
+)
 
 function tagged(camera: PerspectiveCamera, { ids, boxes }: Taken, named: string[], s: number): Mark[] {
   return ids.flatMap((id, n): Mark[] => {
@@ -248,11 +281,26 @@ function tagged(camera: PerspectiveCamera, { ids, boxes }: Taken, named: string[
     const lines = edges.map(([a, b]) => [at[a], at[b]] as Point[])
     const top = [2, 3, 6, 7].map((i) => at[i] as Point)
     const middle: Point = [0, 1].map((k) => top.reduce((sum, p) => sum + p[k], 0) / 4) as Point
-    const line = (points: Point[], stroke: string, width: number): Mark => ({ kind: 'line', points, stroke, width: width * s, round: true })
+    const line = (points: Point[], stroke: string, width: number): Mark => ({
+      kind: 'line',
+      points,
+      stroke,
+      width: width * s,
+      round: true,
+    })
     return [
       ...lines.map((points) => line(points, ink.paper, 5)),
       ...lines.map((points) => line(points, ink.text, 2)),
-      { kind: 'text', at: middle, text: `${id}, to be taken out`, size: 21 * s, color: ink.text, bold: true, anchor: 'middle', halo: ink.paper },
+      {
+        kind: 'text',
+        at: middle,
+        text: `${id}, to be taken out`,
+        size: 21 * s,
+        color: ink.text,
+        bold: true,
+        anchor: 'middle',
+        halo: ink.paper,
+      },
     ]
   })
 }
@@ -291,7 +339,12 @@ async function matched(room: Room, layouts: Layout[], frame: number | null) {
     const { pose } = scan.frames[frame]
     const geometry = await geometryOfLook(scan, 'colour')
     return {
-      from: { ...shared, look: geometry ? 'colour' : 'surface', cutY: null, ...standingAt([pose[12], pose[13], pose[14]], wholes) },
+      from: {
+        ...shared,
+        look: geometry ? 'colour' : 'surface',
+        cutY: null,
+        ...standingAt([pose[12], pose[13], pose[14]], wholes),
+      },
       how: `It stands where the camera stood for photograph ${frame}, which shows the most of the layout.`,
     }
   }
@@ -331,6 +384,15 @@ async function bestFrame({ scan }: Room, layouts: { shapes: Shape[]; taken: Take
   }
 }
 
+function apart(document: Document, shapes: Shape[]) {
+  const holder = (id: string | undefined) => document.equipment.find((e) => e.id === id)
+  const under = document.equipment.filter((e) => holder(e.rests?.top))
+  return {
+    shown: shapes.filter(({ box }) => !under.some((e) => e.id === box.id)),
+    hung: under.map((e) => `${e.name} is under ${holder(e.rests?.top)?.name}`),
+  }
+}
+
 const listed = (ids: string[]) =>
   ids.length > 1 ? `${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]}` : (ids[0] ?? '')
 
@@ -342,7 +404,11 @@ function colourNote(shapes: Shape[], keys: Key[]) {
 export async function drawFit(
   room: Room,
   layouts: Layout[],
-  { pictures = fitPictures, view, frame }: { pictures?: readonly FitPicture[]; view?: unknown; frame?: number } = {},
+  {
+    pictures = fitPictures,
+    view,
+    frame,
+  }: { pictures?: readonly FitPicture[]; view?: unknown; frame?: number } = {},
 ) {
   const { scan, opened } = room
   const drawn: Drawn[] = []
@@ -372,24 +438,35 @@ export async function drawFit(
     const { camera: asked, cutY } = opening.view
     const camera = sizedTo(asked, asked.width >= asked.height ? sheet.width : sheet.tall)
     for (const { shapes } of prepared)
-      requireOutside(camera, shapes.map(({ whole }) => whole), 'The eye of this 3D view')
+      requireOutside(
+        camera,
+        shapes.map(({ whole }) => whole),
+        'The eye of this 3D view',
+      )
     reference = { ...opening.view, camera }
     const hatches = (picture: Render): Key[] => [
       ...(picture.emptyFraction > 0.005 ? ['unscanned' as const] : []),
       ...(picture.leftOutFraction > 0.005 ? ['leftOut' as const] : []),
     ]
-    const page = { kind: 'rendered' as const, what: 'Drawn from the scan', backdrop: { type: 'image/png' as const, turn: 0 as const } }
+    const page = {
+      kind: 'rendered' as const,
+      what: 'Drawn from the scan',
+      backdrop: { type: 'image/png' as const, turn: 0 as const },
+    }
     if (pictures.includes('before'))
       await attempt('before', null, async () => {
         const { picture } = opening.draw(camera.width, camera.height)
-        const outIds = new Set(prepared.flatMap(({ document }) => (document.takeOut ?? []).map((t) => t.object)))
+        const outIds = new Set(
+          prepared.flatMap(({ document }) => (document.takeOut ?? []).map((t) => t.object)),
+        )
         const { drawing } = finish(camera, prepared[0].proposed, {
           ...page,
           items: [],
           traces: [],
           keys: hatches(picture),
           title: 'Now, as it was scanned',
-          subject: prepared.length === 1 ? tagged(camera, prepared[0].taken, [...outIds], scaleOf(camera)) : [],
+          subject:
+            prepared.length === 1 ? tagged(camera, prepared[0].taken, [...outIds], scaleOf(camera)) : [],
         })
         return {
           shows: 'before',
@@ -424,23 +501,29 @@ export async function drawFit(
           const keys: Key[] = []
           colourNote(shapes, keys)
           const out = (document.takeOut ?? []).map((t) => t.object)
+          const { shown, hung } = apart(document, shapes)
           const { drawing, shared } = finish(camera, proposed, {
             ...page,
-            items: shapes.map(({ whole }) => whole),
-            traces: joined(shapes, traces, wholes),
+            items: shown.map(({ whole }) => whole),
+            traces: labelled(shapes, joined(shapes, traces, wholes), shown),
             keys: [...keys, ...hatches(picture)],
             glow: shapes.find(({ light }) => light)?.light ?? undefined,
             subject: outlines(items, traces, wholes, shapes, scaleOf(camera)),
             onlyVisible: wholes.every(({ shares }) => shares.visible >= settings.mostlyHidden),
-            told: taken.ids.length
-              ? [`${out.length ? 'Taken out' : 'Moved'}: ${listed(taken.ids)}. What stood behind was never scanned.`]
-              : [],
+            told: [
+              ...(taken.ids.length
+                ? [
+                    `${out.length ? 'Taken out' : 'Moved'}: ${listed(taken.ids)}. What stood behind was never scanned.`,
+                  ]
+                : []),
+              ...hung.map((text) => `${text}.`),
+            ],
           })
           return {
             shows: 'after',
             layout: name,
             kind: 'rendered',
-            say: `The same view with ${name}. Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.`,
+            say: `The same view with "${name}". Outlined in pink is proposed. Shapes are simple, and colours${shapes.some(({ light }) => light) ? ' and light' : ''} are illustrative.`,
             drawing,
             rendered,
             more: { shares: Object.fromEntries(shared.items.map(({ id, share }) => [id, share])) },
@@ -450,77 +533,111 @@ export async function drawFit(
   if (pictures.includes('plan'))
     for (const { proposed, shapes, taken, name, fit, document } of prepared)
       await attempt('plan', name, async () => {
-        const gone = (id: string | undefined) => !!id && taken.ids.some((t) => id === t || id.startsWith(`${t}.`))
+        const gone = (id: string | undefined) =>
+          !!id && taken.ids.some((t) => id === t || id.startsWith(`${t}.`))
         const named = new Set([
           ...(document.takeOut ?? []).map((t) => t.object),
           ...document.equipment.flatMap((e) => (e.moves ? [e.moves.object] : [])),
         ])
-        const under = document.equipment.filter((e) => e.rests?.top)
-        const shown = shapes.filter(({ box }) => !under.some((e) => e.id === box.id))
-        const made = await onPlan(opened, scan, proposed, shown.map(({ whole }) => whole), {
-          background: (marks, camera) => [
-            ...marks.filter((mark) => !gone(mark.id)),
-            ...taken.boxes.flatMap((box, n): Mark[] => {
-              if (!named.has(taken.ids[n])) return []
-              const c = boxCorners(box)
-              const outline: Mark = {
-                kind: 'area',
-                id: 'taken-out',
-                rings: [[c[0], c[1], c[5], c[4]].map(([x, , z]): Point => [
-                  (x - camera.origin[0]) * camera.pixelsPerMetre,
-                  (z - camera.origin[1]) * camera.pixelsPerMetre,
-                ])],
-                stroke: ink.quiet,
-                width: 1.5,
-              }
-              return [outline]
-            }),
-          ],
-          over: (camera, s) =>
-            fit.items.flatMap((item, n): Mark[] => {
-              if (document.equipment[n].rests?.bottom !== 'floor') return []
-              const { box } = shapes[n]
-              return item.sides.flatMap(({ side, metres }): Mark[] => {
-                const axis = side === 'left' || side === 'right' ? 0 : side === 'front' ? 8 : -1
-                if (axis < 0 || metres === null || metres < 0.03 || metres > 3) return []
-                const sign = side === 'left' ? -1 : 1
-                const half = (axis ? box.depth : box.width) / 2
-                const at = (d: number): Point => {
-                  const [x, z] = [0, 2].map((k) => box.centre[k] + sign * box.pose[axis + k] * d)
-                  return [(x - camera.origin[0]) * camera.pixelsPerMetre, (z - camera.origin[1]) * camera.pixelsPerMetre]
+        const { shown, hung } = apart(document, shapes)
+        const made = await onPlan(
+          opened,
+          scan,
+          proposed,
+          shown.map(({ whole }) => whole),
+          {
+            background: (marks, camera) => [
+              ...marks.filter((mark) => !gone(mark.id)),
+              ...taken.boxes.flatMap((box, n): Mark[] => {
+                if (!named.has(taken.ids[n])) return []
+                const c = boxCorners(box)
+                const outline: Mark = {
+                  kind: 'area',
+                  id: 'taken-out',
+                  rings: [
+                    [c[0], c[1], c[5], c[4]].map(
+                      ([x, , z]): Point => [
+                        (x - camera.origin[0]) * camera.pixelsPerMetre,
+                        (z - camera.origin[1]) * camera.pixelsPerMetre,
+                      ],
+                    ),
+                  ],
+                  stroke: ink.quiet,
+                  width: 1.5,
                 }
-                const text = `${metres.toFixed(2)} m`
-                const { marks } = dimension(`${item.id}.${side}`, [at(half), at(half + metres)], [0, 0], text, {
-                  color: ink.text,
-                  size: 20 * s,
-                  halo: ink.paper,
-                  tick: 6 * s,
+                return [outline]
+              }),
+            ],
+            over: (camera, s) =>
+              fit.items.flatMap((item, n): Mark[] => {
+                if (document.equipment[n].rests?.bottom !== 'floor') return []
+                const { box } = shapes[n]
+                return item.sides.flatMap(({ side, metres }): Mark[] => {
+                  const axis = side === 'left' || side === 'right' ? 0 : side === 'front' ? 8 : -1
+                  if (axis < 0 || metres === null || Math.abs(metres) < 0.03 || metres > 3) return []
+                  const sign = side === 'left' ? -1 : 1
+                  const half = (axis ? box.depth : box.width) / 2
+                  const at = (d: number): Point => {
+                    const [x, z] = [0, 2].map((k) => box.centre[k] + sign * box.pose[axis + k] * d)
+                    return [
+                      (x - camera.origin[0]) * camera.pixelsPerMetre,
+                      (z - camera.origin[1]) * camera.pixelsPerMetre,
+                    ]
+                  }
+                  if (metres < 0) {
+                    const [x, y] = at(half)
+                    return [
+                      {
+                        kind: 'text',
+                        id: `${item.id}.${side}`,
+                        at: [x + (at(half + 1)[0] >= x ? 8 : -8) * s, y],
+                        text: `${(-metres).toFixed(2)} m too far`,
+                        size: 20 * s,
+                        color: ink.text,
+                        bold: true,
+                        anchor: at(half + 1)[0] >= x ? 'start' : 'end',
+                        halo: ink.paper,
+                      },
+                    ]
+                  }
+                  const text = `${metres.toFixed(2)} m`
+                  const { marks } = dimension(
+                    `${item.id}.${side}`,
+                    [at(half), at(half + metres)],
+                    [0, 0],
+                    text,
+                    {
+                      color: ink.text,
+                      size: 20 * s,
+                      halo: ink.paper,
+                      tick: 6 * s,
+                    },
+                  )
+                  return metres * camera.pixelsPerMetre > textWidth(text, 20 * s, true) * 0.6
+                    ? marks
+                    : marks.filter((mark) => mark.kind !== 'text')
                 })
-                return metres * camera.pixelsPerMetre > textWidth(text, 20 * s, true) * 0.6
-                  ? marks
-                  : marks.filter((mark) => mark.kind !== 'text')
-              })
-            }),
-          keys: taken.ids.length ? ['taken'] : [],
-          told: [
-            ...(taken.ids.length ? [`Taken out: ${listed(taken.ids)}.`] : []),
-            ...under.map(
-              (e) => `${e.name} is under ${document.equipment.find((o) => o.id === e.rests?.top)?.name ?? e.rests?.top}, so it does not show from above.`,
-            ),
-          ],
-        })
+              }),
+            keys: taken.ids.length ? ['taken'] : [],
+            told: [
+              ...(taken.ids.length ? [`Taken out: ${listed(taken.ids)}.`] : []),
+              ...hung.map((text) => `${text}, so it does not show from above.`),
+            ],
+          },
+        )
         return {
           shows: 'plan',
           layout: name,
           kind: 'drawn',
-          say: `Plan from above, to scale, with ${name} in pink and the free space beside it.`,
+          say: `Plan from above, to scale, with "${name}" in pink and the free space beside it.`,
           drawing: made.drawing,
           more: { camera: made.result.camera },
         }
       })
   if (pictures.includes('photograph'))
-    for (const { proposed, shapes, taken, name } of prepared)
+    for (const { proposed, shapes, taken, name, document } of prepared)
       await attempt('photograph', name, async () => {
+        const { shown, hung } = apart(document, shapes)
         const solid = await geometryOfLook(scan, 'surface')
         const geometry = solid && without(solid, taken)
         const wholes = shapes.map(({ whole }) => whole)
@@ -535,23 +652,28 @@ export async function drawFit(
         const { drawing, shared } = finish(camera, proposed, {
           kind: 'photograph',
           what: `Photograph, frame ${chosen.frame}`,
-          items: wholes,
-          traces: joined(shapes, traces, traceAll(camera, wholes, sight())),
+          items: shown.map(({ whole }) => whole),
+          traces: labelled(shapes, joined(shapes, traces, traceAll(camera, wholes, sight())), shown),
           subject: subject(
             camera,
             items.map((item, i) => ({ item, trace: traces[i], number: i + 1 })),
             scaleOf(camera),
           ),
-          told: taken.ids.length
-            ? [`${listed(taken.ids)} ${taken.ids.length === 1 ? 'is' : 'are'} still in this photograph. The marks are drawn over ${taken.ids.length === 1 ? 'it' : 'them'}.`]
-            : [],
+          told: [
+            ...(taken.ids.length
+              ? [
+                  `${listed(taken.ids)} ${taken.ids.length === 1 ? 'is' : 'are'} still in this photograph. The marks are drawn over ${taken.ids.length === 1 ? 'it' : 'them'}.`,
+                ]
+              : []),
+            ...hung.map((text) => `${text}.`),
+          ],
           backdrop: { type: 'image/jpeg', turn, data: await photo(scan, f) },
         })
         return {
           shows: 'photograph',
           layout: name,
           kind: 'photograph',
-          say: `Original photograph, frame ${chosen.frame}, with ${name} marked in pink on a copy.${taken.ids.length ? ` ${listed(taken.ids)} can still be seen in it.` : ''}`,
+          say: `Original photograph, frame ${chosen.frame}, with "${name}" marked in pink on a copy.${taken.ids.length ? ` ${listed(taken.ids)} can still be seen in it.` : ''}`,
           drawing,
           frame: chosen.frame,
           more: {

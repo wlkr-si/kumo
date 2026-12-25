@@ -2,7 +2,14 @@ import { classes, type Scan, type XYZ } from './capture.ts'
 import { damagedNote } from './geometry.ts'
 import type { RoomObject } from './object.ts'
 import { type Arranged, axesOf, roomFor, type Room } from './layout.ts'
-import { bestSight, routeGeometry, type RouteGeometry, type Sight, type Span, surroundings } from './obstruct.ts'
+import {
+  bestSight,
+  routeGeometry,
+  type RouteGeometry,
+  type Sight,
+  type Span,
+  surroundings,
+} from './obstruct.ts'
 import { type Flat, planCell } from './plan.ts'
 import type { SideName } from './product.ts'
 import { type Document, type Equipment, geometryOf } from './proposal.ts'
@@ -13,7 +20,8 @@ export const fitRules = {
   chairMetres: {
     metres: 0.81,
     what: 'Free floor in front to pull a chair out',
-    source: 'NKBA kitchen planning guidelines, traffic clearance at seating: 32 in with nobody passing behind',
+    source:
+      'NKBA kitchen planning guidelines, traffic clearance at seating: 32 in with nobody passing behind',
   },
   walkMetres: {
     metres: 0.6,
@@ -54,7 +62,8 @@ const settings = {
   stoodOn: 0.1,
   belowFloor: 0.09,
   hung: 0.7,
-  sights: 12,
+  sights: 8,
+  every: 23,
   widest: 0.8,
   body: 0.35,
   partReach: 0.12,
@@ -88,7 +97,11 @@ type Solid = { name: string; assumed: boolean; centre: XYZ; half: XYZ; axes: [XY
 type Item = { e: Equipment; name: string; whole: Solid; solids: Solid[]; guessed: boolean }
 type Near = { at: XYZ; who: string; normal: XYZ; sure: boolean; mesh: boolean }
 
-function solidOf(b: Pick<Boxes[number], 'centre' | 'pose' | 'width' | 'height' | 'depth'>, name: string, assumed: boolean) {
+function solidOf(
+  b: Pick<Boxes[number], 'centre' | 'pose' | 'width' | 'height' | 'depth'>,
+  name: string,
+  assumed: boolean,
+) {
   const axes = [0, 4, 8].map((k) => b.pose.slice(k, k + 3)) as Solid['axes']
   return { name, assumed, centre: b.centre, half: [b.width / 2, b.height / 2, b.depth / 2] as XYZ, axes }
 }
@@ -126,7 +139,11 @@ class Hash {
     return ((i + 32768) * 65536 + j + 32768) * 65536 + k + 32768
   }
   add(p: ArrayLike<number>, id: number) {
-    const key = this.key(Math.floor(p[0] / this.cell), Math.floor(p[1] / this.cell), Math.floor(p[2] / this.cell))
+    const key = this.key(
+      Math.floor(p[0] / this.cell),
+      Math.floor(p[1] / this.cell),
+      Math.floor(p[2] / this.cell),
+    )
     const list = this.cells.get(key)
     if (list) list.push(id)
     else this.cells.set(key, [id])
@@ -135,8 +152,7 @@ class Hash {
     const [i, j, k] = [0, 1, 2].map((n) => Math.floor(p[n] / this.cell))
     for (let x = i - 1; x <= i + 1; x++)
       for (let y = j - 1; y <= j + 1; y++)
-        for (let z = k - 1; z <= k + 1; z++)
-          if (this.cells.get(this.key(x, y, z))?.some(holds)) return true
+        for (let z = k - 1; z <= k + 1; z++) if (this.cells.get(this.key(x, y, z))?.some(holds)) return true
     return false
   }
   nearest(p: ArrayLike<number>, at: (id: number) => XYZ) {
@@ -160,7 +176,12 @@ class Hash {
 
 type Bounds = { low: XYZ; high: XYZ }
 
-function eachSample({ set }: Room, { low, high }: Bounds, step: number, use: (p: XYZ, normal: XYZ, t: number) => void) {
+function eachSample(
+  { set }: Room,
+  { low, high }: Bounds,
+  step: number,
+  use: (p: XYZ, normal: XYZ, t: number) => void,
+) {
   const { corners: c } = set
   for (let t = 0; t < set.total; t++) {
     const at = 9 * t
@@ -182,7 +203,11 @@ function eachSample({ set }: Room, { low, high }: Bounds, step: number, use: (p:
     for (let i = 0; i <= count; i++)
       for (let j = 0; i + j <= count; j++) {
         const [s, r] = [i / count, j / count]
-        const p: XYZ = [c[at] + u[0] * s + v[0] * r, c[at + 1] + u[1] * s + v[1] * r, c[at + 2] + u[2] * s + v[2] * r]
+        const p: XYZ = [
+          c[at] + u[0] * s + v[0] * r,
+          c[at + 1] + u[1] * s + v[1] * r,
+          c[at + 2] + u[2] * s + v[2] * r,
+        ]
         if (p.every((x, k) => x >= low[k] && x <= high[k])) use(p, normal, t)
       }
   }
@@ -198,7 +223,8 @@ function namer({ set, plan }: Room) {
         const off = (p[0] - from.at[0]) * facing[0] + (p[2] - from.at[1]) * facing[1]
         const long = Math.hypot(to.at[0] - from.at[0], to.at[1] - from.at[1])
         const along =
-          ((p[0] - from.at[0]) * (to.at[0] - from.at[0]) + (p[2] - from.at[1]) * (to.at[1] - from.at[1])) / (long || 1)
+          ((p[0] - from.at[0]) * (to.at[0] - from.at[0]) + (p[2] - from.at[1]) * (to.at[1] - from.at[1])) /
+          (long || 1)
         return Math.abs(off) < 0.12 && along > -0.12 && along < long + 0.12
       })
       return label === 'wall' ? (near?.id ?? 'a wall') : `a ${label}${near ? ` in ${near.id}` : ''}`
@@ -225,12 +251,20 @@ function freedBy({ set }: Room, document: Document): Freed {
   }
   const loose = set.objects.filter(
     (o) =>
-      o.kind === 'seat' && o.standing && o.box.width <= settings.looseSeat && o.box.depth <= settings.looseSeat && !ids.has(o.id),
+      o.kind === 'seat' &&
+      o.standing &&
+      o.box.width <= settings.looseSeat &&
+      o.box.depth <= settings.looseSeat &&
+      !ids.has(o.id),
   )
   return { ids, with: [...ids].filter((id) => !named.has(id)), loose: new Set(loose.map((o) => o.id)) }
 }
 
-function insideBox(o: { base: XYZ; width: number; height: number; depth: number; yawDegrees: number }, p: XYZ, by = 0) {
+function insideBox(
+  o: { base: XYZ; width: number; height: number; depth: number; yawDegrees: number },
+  p: XYZ,
+  by = 0,
+) {
   const { right, front } = axesOf(o.yawDegrees)
   const [x, z] = [p[0] - o.base[0], p[2] - o.base[2]]
   return (
@@ -265,7 +299,8 @@ function enclosure(room: Room, ids: Set<string>) {
       if (!m) return
       const q = m.frame(p)
       const v = m.values(q)
-      for (const [n, key] of m.keys(q).entries()) m.reach[n].set(key, Math.max(m.reach[n].get(key) ?? -Infinity, v[n]))
+      for (const [n, key] of m.keys(q).entries())
+        m.reach[n].set(key, Math.max(m.reach[n].get(key) ?? -Infinity, v[n]))
     },
     inside(p: XYZ) {
       return maps.some((m) => {
@@ -291,7 +326,10 @@ function bulkUnder(room: Room, out: RoomObject[]) {
       const [x, z] = [p[0] - o.box.base[0], p[2] - o.box.base[2]]
       return [x * right[0] + z * right[1], x * front[0] + z * front[1]]
     }
-    const at = (p: XYZ) => flat(p).map((v) => Math.floor(v / cell)).join()
+    const at = (p: XYZ) =>
+      flat(p)
+        .map((v) => Math.floor(v / cell))
+        .join()
     const cells = new Map<string, Flat[]>()
     const [b, n] = [o.bounds, set.objects.indexOf(o)]
     eachSample(room, { low: [b[0], b[1], b[2]], high: [b[3], below, b[5]] }, 0.04, (p, _, t) => {
@@ -318,7 +356,9 @@ function bulkUnder(room: Room, out: RoomObject[]) {
           }
       }
       const points = group.flatMap((key) => cells.get(key) ?? [])
-      const spread = [0, 1].map((k) => Math.max(...points.map((p) => p[k])) - Math.min(...points.map((p) => p[k])))
+      const spread = [0, 1].map(
+        (k) => Math.max(...points.map((p) => p[k])) - Math.min(...points.map((p) => p[k])),
+      )
       const near = [o.box.width / 2, o.box.depth / 2].some((half, k) =>
         points.every((p) => half - Math.abs(p[k]) < settings.legReach),
       )
@@ -432,7 +472,12 @@ type Seen = {
   stoodOn: number
 }
 
-async function gather(room: Room, geometry: RouteGeometry, document: Document, front: number[]): Promise<Seen> {
+async function gather(
+  room: Room,
+  geometry: RouteGeometry,
+  document: Document,
+  front: number[],
+): Promise<Seen> {
   const { scan, set } = room
   const items = itemsOf(document)
   const freed = freedBy(room, document)
@@ -459,7 +504,11 @@ async function gather(room: Room, geometry: RouteGeometry, document: Document, f
     if (left === 'own' && set.owner[t] >= 0) enclosed.add(set.objects[set.owner[t]].id, p)
     if (left === 'on top') stoodOn++
     const n = at.push(p) - 1
-    who.push(left === 'maybe' ? `something under ${set.objects[set.owner[t]].id}, which may be part of it,` : name(t, p))
+    who.push(
+      left === 'maybe'
+        ? `something under ${set.objects[set.owner[t]].id}, which may be part of it,`
+        : name(t, p),
+    )
     maybe.push(left === 'maybe')
     gone.push(left === 'own' || left === 'on top')
     normals.push(normal)
@@ -478,7 +527,13 @@ async function gather(room: Room, geometry: RouteGeometry, document: Document, f
     doubtful: Near[] = []
   for (const [n, p] of at.entries())
     if (!gone[n])
-      (maybe[n] ? doubtful : near).push({ at: p, who: who[n], normal: normals[n], sure: !maybe[n], mesh: true })
+      (maybe[n] ? doubtful : near).push({
+        at: p,
+        who: who[n],
+        normal: normals[n],
+        sure: !maybe[n],
+        mesh: true,
+      })
   for (const cell of cells) {
     const n = hash.nearest(cell.centre, (id) => at[id])
     if (n >= 0 && gone[n]) continue
@@ -541,15 +596,22 @@ export type Hit = {
   seenIn: { frame: number; x: number; y: number; time: number; sampleId: string } | null
   say: string
 }
-export type Unseen = { part: string; size: XYZ; middle: XYZ; hiddenBy: string | null; frame: number | null; say: string }
+export type Unseen = {
+  part: string
+  size: XYZ
+  middle: XYZ
+  hiddenBy: string | null
+  frame: number | null
+  say: string
+}
 
 const isFloor = (who: string) => who === 'a floor'
 
 type Shape = { solid: Solid; offset: XYZ }
 
 function escapes(seen: Seen, shapes: Shape[], whole: Solid, what: string, sure: boolean) {
-  const all = (sure ? seen.near.filter((one) => one.sure) : [...seen.near, ...seen.doubtful]).flatMap((one) =>
-    one.who === what ? [local(whole, one.at)] : [],
+  const all = (sure ? seen.near.filter((one) => one.sure) : [...seen.near, ...seen.doubtful]).flatMap(
+    (one) => (one.who === what ? [local(whole, one.at)] : []),
   )
   return sideNames.map((_, k) => {
     const [axis, sign] = [k >> 1, k % 2 ? 1 : -1]
@@ -558,7 +620,9 @@ function escapes(seen: Seen, shapes: Shape[], whole: Solid, what: string, sure: 
       to: solid.half[axis] - sign * offset[axis],
       at: all
         .flatMap((q) =>
-          [0, 1, 2].every((v) => v === axis || Math.abs(q[v] - offset[v]) < solid.half[v] - 0.001) ? [-sign * q[axis]] : [],
+          [0, 1, 2].every((v) => v === axis || Math.abs(q[v] - offset[v]) < solid.half[v] - 0.001)
+            ? [-sign * q[axis]]
+            : [],
         )
         .sort((a, b) => a - b),
     }))
@@ -582,7 +646,10 @@ function hitsOf(seen: Seen, n: number) {
   const { e, whole, solids } = items[n]
   const rests = e.rests ?? {}
   const moved = !!e.moves
-  const groups = new Map<string, { sure: number; count: number; assumed: boolean; deep: Near; most: number }>()
+  const groups = new Map<
+    string,
+    { sure: number; count: number; assumed: boolean; deep: Near; most: number; some: Near[] }
+  >()
   const far = Math.hypot(...whole.half)
   const shapes = solids.map((solid) => ({ solid, offset: local(whole, solid.centre) }))
   for (const one of [...seen.near, ...seen.doubtful]) {
@@ -595,7 +662,9 @@ function hitsOf(seen: Seen, n: number) {
       (side, k) =>
         rests[side] &&
         whole.half[k >> 1] - (k % 2 ? 1 : -1) * q[k >> 1] < settings.contact &&
-        ((!one.sure && whole.half[k >> 1] > settings.thin) || isFloor(one.who) || Math.abs(dot(one.normal, whole.axes[k >> 1])) > settings.facing),
+        ((!one.sure && whole.half[k >> 1] > settings.thin) ||
+          isFloor(one.who) ||
+          Math.abs(dot(one.normal, whole.axes[k >> 1])) > settings.facing),
     )
     if (contact) continue
     for (const { solid, offset } of shapes) {
@@ -608,8 +677,9 @@ function hitsOf(seen: Seen, n: number) {
         assumed: true,
         deep: one,
         most: 0,
+        some: [],
       }
-      group.count++
+      if (group.count++ % settings.every === 0 && group.some.length < settings.sights) group.some.push(one)
       if (one.sure) group.sure++
       group.assumed &&= solid.assumed
       if (inner > group.most) {
@@ -619,7 +689,7 @@ function hitsOf(seen: Seen, n: number) {
       groups.set(one.who, group)
     }
   }
-  return [...groups].flatMap(([what, { sure, count, assumed, deep }]) => {
+  return [...groups].flatMap(([what, { sure, count, assumed, deep, some }]) => {
     if (count < 2) return []
     const need = escapes(seen, shapes, whole, what, sure > 0)
     let best = -1
@@ -633,10 +703,11 @@ function hitsOf(seen: Seen, n: number) {
     const errors = sideNames.map(
       (side, k) => errorOver(2 * whole.half[k >> 1], moved) + (rests[side] ? settings.contact : 0),
     )
-    const slight = need.findIndex((metres, k) => metres <= errors[k])
+    const close = [0, 1, 4, 5, 3, 2].filter((k) => need[k] <= errors[k]).sort((a, b) => need[a] - need[b])
+    const slight = close.find((k) => k !== 2) ?? close[0] ?? -1
     const side = slight < 0 ? best : slight
-    const certain = slight < 0 && sure >= settings.least && !assumed
-    return [{ what, side: sideNames[side], metres: need[side], error: errors[side], certain, deep }]
+    const certain = slight < 0 && sure >= settings.least && !assumed && !Object.values(rests).includes(what)
+    return [{ what, side: sideNames[side], metres: need[side], error: errors[side], certain, deep, some }]
   })
 }
 
@@ -645,7 +716,8 @@ function clearanceOf(seen: Seen, n: number, k: number, unseenLimit: number) {
   const { e, whole } = items[n]
   const side = sideNames[k]
   const touches = e.rests?.[side]
-  if (touches) return { side, metres: 0, low: 0, high: 0, to: touches, touches, unseen: null, error: 0, point: null }
+  if (touches)
+    return { side, metres: 0, low: 0, high: 0, to: touches, touches, unseen: null, error: 0, point: null }
   const axis = k >> 1
   const sign = k % 2 ? 1 : -1
   const others = [0, 1, 2].filter((v) => v !== axis)
@@ -657,13 +729,9 @@ function clearanceOf(seen: Seen, n: number, k: number, unseenLimit: number) {
     const q = local(whole, one.at)
     const d = sign * q[axis] - whole.half[axis]
     if (d < -0.001 || d > 3 || (least.length === settings.least && d >= least[settings.least - 1].d)) continue
-    if (others.some((v) => Math.abs(q[v]) > whole.half[v] - Math.min(settings.beside, whole.half[v] / 2))) continue
-    if (
-      axis !== 2 &&
-      e.rests?.back &&
-      q[2] < -whole.half[2] + settings.contact
-    )
+    if (others.some((v) => Math.abs(q[v]) > whole.half[v] - Math.min(settings.beside, whole.half[v] / 2)))
       continue
+    if (axis !== 2 && e.rests?.back && q[2] < -whole.half[2] + settings.contact) continue
     least.push({ d, one })
     least.sort((a, b) => a.d - b.d)
     if (least.length > settings.least) least.pop()
@@ -681,7 +749,8 @@ function clearanceOf(seen: Seen, n: number, k: number, unseenLimit: number) {
         const values = corners.map((q) => q[v])
         return Math.min(...values) < whole.half[v] - 0.001 && Math.max(...values) > -whole.half[v] + 0.001
       })
-      if (across && d > -0.001 && (!proposed || d < proposed.d)) proposed = { d: Math.max(0, d), name: other.name }
+      if (across && d > -0.001 && (!proposed || d < proposed.d))
+        proposed = { d: Math.max(0, d), name: other.name }
     }
   }
   let unseen: number | null = null
@@ -746,7 +815,8 @@ function unseenIn(seen: Seen, n: number): Unseen[] {
       by.set(who, known)
     }
     const [most] = [...by].sort((a, b) => b[1].count - a[1].count)
-    const part = solids.length > 1 ? `the ${solid.name} of ${e.product?.name ?? e.name}` : (e.product?.name ?? e.name)
+    const part =
+      solids.length > 1 ? `the ${solid.name} of ${e.product?.name ?? e.name}` : (e.product?.name ?? e.name)
     return [
       {
         part,
@@ -823,11 +893,22 @@ async function sightOf({ room: { scan, opened } }: Seen, one: Near) {
     thin: false,
     loose: false,
   }
-  const sight: Sight | null = await bestSight(scan, { kind: 'passes_through', element, point: one.at, gap: 0 })
+  const sight: Sight | null = await bestSight(scan, {
+    kind: 'passes_through',
+    element,
+    point: one.at,
+    gap: 0,
+  })
   if (!sight) return null
   const f = scan.frames[sight.frame]
   const [x, y] = toUpright(f, uprightTurn(scan, sight.frame), [Math.round(sight.x), Math.round(sight.y)])
-  return { frame: sight.frame, x, y, time: round(f.time), sampleId: sampleReference(opened, 'image', sight.frame).sampleId }
+  return {
+    frame: sight.frame,
+    x,
+    y,
+    time: round(f.time),
+    sampleId: sampleReference(opened, 'image', sight.frame).sampleId,
+  }
 }
 
 const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
@@ -842,9 +923,10 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
   const sides = sideNames.map((_, k) => clearanceOf(seen, n, k, limits[k]))
   const runsInto: Hit[] = []
   const about = (side: Side) => (side === 'top' || side === 'bottom' ? `the ${side}` : `its ${side} side`)
-  for (const { what, side, metres, error, certain, deep } of hits.slice(0, 6)) {
+  for (const { what, side, metres, error, certain, deep, some } of hits.slice(0, 6)) {
     if (!certain && isFloor(what)) continue
-    const at = seen.freed.ids.has(what) ? null : await sightOf(seen, deep)
+    let at: Hit['seenIn'] = null
+    for (const one of [deep, ...some]) at ??= await sightOf(seen, one)
     runsInto.push({
       what,
       side,
@@ -854,9 +936,18 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
       certain,
       at: spot(deep.at),
       seenIn: at,
-      say: certain
-        ? `It runs into ${what} by ${say(metres)} m at ${about(side)}, likely ${say(Math.max(0, metres - error))} to ${say(metres + error)} m.`
-        : upper(`${what} may be in the way at ${about(side)}, by up to ${say(metres + error)} m. That is too close for this scan to tell.`),
+      say:
+        certain && metres > 2 * whole.half[sideNames.indexOf(side) >> 1]
+          ? `It stands where ${what} is.`
+          : certain
+            ? `It runs into ${what} by ${say(metres)} m at ${about(side)}, likely ${say(Math.max(0, metres - error))} to ${say(metres + error)} m.`
+            : side === 'bottom' && e.rests?.bottom
+              ? upper(
+                  `${what} may stick up under it, by up to ${say(metres + error)} m. That is too close for this scan to tell.`,
+                )
+              : upper(
+                  `${what} may be in the way at ${about(side)}, by up to ${say(metres + error)} m. That is too close for this scan to tell.`,
+                ),
     })
   }
   for (const [m, other] of items.entries()) {
@@ -888,7 +979,12 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
   }
   if (unsure.length) {
     why.push({ code: 'too_close', say: unsure[0].say })
-    for (const { side, what } of unsure) settle.push(tape(sideNames.indexOf(side), what))
+    for (const { side, what } of unsure)
+      settle.push(
+        side === 'bottom' && e.rests?.bottom
+          ? `Check that nothing sticks up from the floor where ${name} goes, near ${named(what)}.`
+          : tape(sideNames.indexOf(side), what),
+      )
   }
   for (const [k, cleared] of sides.entries()) {
     const { side, metres, error, to, touches } = cleared
@@ -913,20 +1009,30 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
   }
   const { product } = e
   if (product) {
-    const assumed = (['width', 'depth', 'height'] as const).filter((side) => product.size[side].from === 'assumed')
+    const assumed = (['width', 'depth', 'height'] as const).filter(
+      (side) => product.size[side].from === 'assumed',
+    )
     if (assumed.length) {
       const list = assumed.map((side) => `${side} of ${say(product.size[side].metres)} m`).join(' and ')
       why.push({ code: 'assumed_size', say: `Its ${list} is assumed, not read from a source.` })
       settle.push(`Find the ${assumed.join(' and ')} of ${name} in its specification.`)
     }
   }
-  const drops = probes.flatMap((probe, i) => (probe.item === n && probe.under && spans[i].open[0] === 2 ? [probe] : []))
+  const drops = probes.flatMap((probe, i) =>
+    probe.item === n && probe.under && spans[i].open[0] === 2 ? [probe] : [],
+  )
   if (drops.length) {
-    why.push({ code: 'no_floor', say: 'The camera saw below the floor level under part of it, so it may not stand level there.' })
+    why.push({
+      code: 'no_floor',
+      say: 'The camera saw below the floor level under part of it, so it may not stand level there.',
+    })
     settle.push(`Check that the floor under ${name} is one level.`)
   }
   if (e.rests && !Object.keys(e.rests).length) {
-    why.push({ code: 'no_support', say: 'Nothing holds it up there: it stands on nothing and touches no wall.' })
+    why.push({
+      code: 'no_support',
+      say: 'Nothing holds it up there: it stands on nothing and touches no wall.',
+    })
     settle.push(`Say what ${name} stands on or hangs from.`)
   }
   if (e.rests?.back && !e.rests.bottom && product && !product.light) {
@@ -939,7 +1045,8 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
     for (const one of seen.near) {
       if (!/wall/.test(one.who) || /window|door/.test(one.who)) continue
       const q = local(whole, one.at)
-      if (Math.abs(q[2] + half[2]) > 0.06 || Math.abs(q[0]) >= half[0] || Math.abs(q[1]) >= half[1] + 0.05) continue
+      if (Math.abs(q[2] + half[2]) > 0.06 || Math.abs(q[0]) >= half[0] || Math.abs(q[1]) >= half[1] + 0.05)
+        continue
       const i = Math.min(columns - 1, Math.floor(((q[0] + half[0]) / (2 * half[0])) * columns))
       const j = Math.min(rows - 1, Math.max(0, Math.floor(((q[1] + half[1]) / (2 * half[1])) * rows)))
       wall[j * columns + i] = 1
@@ -960,7 +1067,10 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
   const answer: Answer = certain.length ? 'does not fit' : why.length ? 'cannot tell' : 'fits'
   let tryMoving: FitItem['tryMoving']
   const [first] = [...certain, ...unsure].filter((hit) => hit.side === 'left' || hit.side === 'right')
-  const tight = why.some((w) => w.code === 'too_close') && !first ? sides.slice(0, 2).find((s) => s.metres !== null && !s.touches && s.metres <= s.error) : undefined
+  const tight =
+    why.some((w) => w.code === 'too_close') && !first
+      ? sides.slice(0, 2).find((s) => s.metres !== null && !s.touches && s.metres <= s.error)
+      : undefined
   const from = first?.side ?? tight?.side
   if (from) {
     const room = sides[from === 'left' ? 1 : 0]
@@ -977,7 +1087,13 @@ async function fitOf(seen: Seen, n: number, limits: number[]): Promise<{ item: F
     const hit = certain.find((h) => h.side === one.side && h.what === one.to)
     const cleared = described(one)
     return hit
-      ? { ...cleared, metres: -hit.metres, low: -hit.high, high: -hit.low, say: `${say(hit.metres)} m into ${hit.what} ${words[one.side]}` }
+      ? {
+          ...cleared,
+          metres: -hit.metres,
+          low: -hit.high,
+          high: -hit.low,
+          say: `${say(hit.metres)} m into ${hit.what} ${words[one.side]}`,
+        }
       : cleared
   })
   const lead =
@@ -1086,7 +1202,13 @@ function frontRoom(seen: Seen, n: number, reach: number) {
   }
   const error = errorOver(2 * hz + best.near, !!e.moves)
   const low = Math.max(0, best.who ? best.near - error : best.near)
-  return { low, high: best.who ? best.near + error : null, who: best.who, at: best.at, unseen: !best.who && best.seen < reach }
+  return {
+    low,
+    high: best.who ? best.near + error : null,
+    who: best.who,
+    at: best.at,
+    unseen: !best.who && best.seen < reach,
+  }
 }
 
 function judged(low: number, high: number | null, wanted: number): Usable {
@@ -1104,9 +1226,12 @@ function walkTo(seen: Seen, goal: XYZ) {
   const { grid } = plan
   const track = scan.frames.map(({ pose }): Flat => [pose[12], pose[14]])
   const [x0, z0] = [grid.x, grid.z].map(
-    (from, k) => from - cell * Math.max(0, Math.ceil((from - Math.min(...track.map((p) => p[k])) + 0.5) / cell)),
+    (from, k) =>
+      from - cell * Math.max(0, Math.ceil((from - Math.min(...track.map((p) => p[k])) + 0.5) / cell)),
   )
-  const columns = Math.ceil((Math.max(grid.x + grid.columns * cell, ...track.map((p) => p[0] + 0.5)) - x0) / cell)
+  const columns = Math.ceil(
+    (Math.max(grid.x + grid.columns * cell, ...track.map((p) => p[0] + 0.5)) - x0) / cell,
+  )
   const rows = Math.ceil((Math.max(grid.z + grid.rows * cell, ...track.map((p) => p[1] + 0.5)) - z0) / cell)
   const [left, before] = [Math.round((grid.x - x0) / cell), Math.round((grid.z - z0) / cell)]
   const stateAt = (k: number) => {
@@ -1119,7 +1244,9 @@ function walkTo(seen: Seen, goal: XYZ) {
       const run: Flat = [b[0] - a[0], b[1] - a[1]]
       const long = Math.hypot(...run)
       if (long > 1) return Math.hypot(p[0] - a[0], p[2] - a[1]) < settings.body
-      const t = long ? Math.min(1, Math.max(0, ((p[0] - a[0]) * run[0] + (p[2] - a[1]) * run[1]) / long ** 2)) : 0
+      const t = long
+        ? Math.min(1, Math.max(0, ((p[0] - a[0]) * run[0] + (p[2] - a[1]) * run[1]) / long ** 2))
+        : 0
       return Math.hypot(p[0] - a[0] - run[0] * t, p[2] - a[1] - run[1] * t) < settings.body
     })
   const total = columns * rows
@@ -1193,8 +1320,18 @@ function walkTo(seen: Seen, goal: XYZ) {
   }
   const most = settings.widest
   return {
-    low: Math.max(0, Math.min(most, widest((k) => !!(solid[k] || unsure[k]))) - settings.walkError),
-    high: Math.min(most, widest((k) => !!solid[k])) + settings.walkError,
+    low: Math.max(
+      0,
+      Math.min(
+        most,
+        widest((k) => !!(solid[k] || unsure[k])),
+      ) - settings.walkError,
+    ),
+    high:
+      Math.min(
+        most,
+        widest((k) => !!solid[k]),
+      ) + settings.walkError,
   }
 }
 
@@ -1217,7 +1354,17 @@ function standsBefore(seen: Seen, item: Item) {
     const [y0, y1] = [Math.min(...corners.map((p) => p[1])), Math.max(...corners.map((p) => p[1]))]
     const across = Math.min(long, Math.max(...along)) - Math.max(0, Math.min(...along))
     const up = Math.min(top, y1) - Math.max(bottom, y0)
-    return [{ opening, long, high: top - bottom, across, up, gap: Math.max(-0.05, Math.min(...off)), behind: Math.max(...off) < 0 }]
+    return [
+      {
+        opening,
+        long,
+        high: top - bottom,
+        across,
+        up,
+        gap: Math.max(-0.05, Math.min(...off)),
+        behind: Math.max(...off) < 0,
+      },
+    ]
   })
 }
 
@@ -1262,7 +1409,8 @@ function openingChecks(seen: Seen, item: Item, rules: Rules): Check[] {
 function frontChecks(seen: Seen, n: number, rules: Rules): Check[] {
   const { items, room, freed } = seen
   const { whole, e, name } = items[n]
-  if (e.rests?.bottom !== 'floor' && whole.centre[1] - whole.half[1] > (room.plan.heights.floor ?? 0) + 1) return []
+  if (e.rests?.bottom !== 'floor' && whole.centre[1] - whole.half[1] > (room.plan.heights.floor ?? 0) + 1)
+    return []
   return room.set.objects.flatMap((o): Check[] => {
     if (!o.standing || o.kind !== 'object' || freed.ids.has(o.id) || o.box.height < 0.4) return []
     const { base, width, depth, yawDegrees } = o.box
@@ -1277,7 +1425,9 @@ function frontChecks(seen: Seen, n: number, rules: Rules): Check[] {
     const against = (f: Flat) =>
       room.plan.walls.some((w) => {
         const off = (base[0] - w.from.at[0]) * w.facing[0] + (base[2] - w.from.at[1]) * w.facing[1]
-        return f[0] * w.facing[0] + f[1] * w.facing[1] < -0.9 && off > 0 && off < Math.max(width, depth) / 2 + 0.3
+        return (
+          f[0] * w.facing[0] + f[1] * w.facing[1] < -0.9 && off > 0 && off < Math.max(width, depth) / 2 + 0.3
+        )
       })
     for (const { f, r, half, wide } of facings) {
       if (wide < longest - 0.1 || against(f)) continue
@@ -1323,7 +1473,9 @@ function coveredShare(seen: Seen, { whole, e }: Item, most: number) {
 function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Rules): Check[] {
   const { items } = seen
   const spans = items.map((item, n) =>
-    hits[n].runsInto.some((hit) => hit.what === sides[n][3].to) ? 0 : coveredShare(seen, item, rules.shelfMetres + 0.1),
+    hits[n].runsInto.some((hit) => hit.what === sides[n][3].to)
+      ? 0
+      : coveredShare(seen, item, rules.shelfMetres + 0.1),
   )
   const checks: Check[] = []
   for (const [n, item] of items.entries()) {
@@ -1333,8 +1485,14 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
       const wanted = product.inUse?.front.metres ?? rules.chairMetres
       const front = frontRoom(seen, n, wanted + 0.3)
       const answer = judged(front.low, front.high, wanted)
-      const end = front.who ? ` before ${front.who}` : front.unseen ? ', and what is past that was not seen' : ''
-      const from = product.inUse ? `${say(wanted)} m its specification asks for` : `${say(wanted)} m Kumo assumes a chair needs`
+      const end = front.who
+        ? ` before ${front.who}`
+        : front.unseen
+          ? ', and what is past that was not seen'
+          : ''
+      const from = product.inUse
+        ? `${say(wanted)} m its specification asks for`
+        : `${say(wanted)} m Kumo assumes a chair needs`
       checks.push({
         check: product.inUse ? 'in_use' : 'chair',
         of: name,
@@ -1347,7 +1505,11 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
           ? { settle: `Measure the free floor in front of ${name} with a tape. It needs ${say(wanted)} m.` }
           : {}),
       })
-      const goal = placed(whole, [front.at, -whole.half[1], whole.half[2] + Math.min(0.45, Math.max(0.15, (front.high ?? 0.9) / 2))])
+      const goal = placed(whole, [
+        front.at,
+        -whole.half[1],
+        whole.half[2] + Math.min(0.45, Math.max(0.15, (front.high ?? 0.9) / 2)),
+      ])
       const walk = walkTo(seen, goal)
       const passes = judged(walk.low, walk.high, rules.walkMetres)
       checks.push({
@@ -1363,7 +1525,9 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
             : passes === 'no'
               ? `The way from where the room was recorded to the front of ${name} is ${say(walk.high)} m wide at most, less than the ${say(rules.walkMetres)} m Kumo assumes a person needs.`
               : `Kumo cannot tell whether a person can reach the front of ${name}: the widest way it saw is ${ranged(walk.low, walk.high)}.`,
-        ...(passes === 'cannot tell' ? { settle: `Walk the way to ${name} and measure its narrowest place.` } : {}),
+        ...(passes === 'cannot tell'
+          ? { settle: `Walk the way to ${name} and measure its narrowest place.` }
+          : {}),
       })
     }
     if (product?.seated) {
@@ -1393,14 +1557,16 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
               low: round(knee),
               high: round(knee),
               wanted: rules.kneeMetres,
-              say: `There is ${say(knee)} m of clear height under ${name}, ${knee >= rules.kneeMetres ? 'enough for' : 'less than'} the ${say(rules.kneeMetres)} m Kumo assumes knees need.`,
+              say: `There is ${round(knee)} m of clear height under ${name}, ${knee >= rules.kneeMetres ? 'enough for' : 'less than'} the ${rules.kneeMetres} m Kumo assumes knees need.`,
             },
       )
       const above = sides[n][3]
       const covers = 'proposed' in above || spans[n] >= 0.25
       if (above.metres !== null && above.to && covers) {
         const answer = judged(above.low, above.high, rules.shelfMetres)
-        const taken = seen.room.set.objects.filter((o) => seen.freed.with.includes(o.id) && o.box.height > above.low)
+        const taken = seen.room.set.objects.filter(
+          (o) => seen.freed.with.includes(o.id) && o.box.height > above.low,
+        )
         checks.push({
           check: 'above',
           of: name,
@@ -1417,10 +1583,13 @@ function usableChecks(seen: Seen, sides: Cleared[][], hits: FitItem[], rules: Ru
   return checks
 }
 
-const worst = <T extends string>(all: T[], order: T[]) => order.find((one) => all.includes(one)) ?? order[order.length - 1]
+const worst = <T extends string>(all: T[], order: T[]) =>
+  order.find((one) => all.includes(one)) ?? order[order.length - 1]
 
 export function rulesFrom(given: Record<string, unknown> = {}): Rules {
-  const rules = Object.fromEntries(Object.entries(fitRules).map(([name, rule]) => [name, rule.metres])) as Rules
+  const rules = Object.fromEntries(
+    Object.entries(fitRules).map(([name, rule]) => [name, rule.metres]),
+  ) as Rules
   for (const [name, value] of Object.entries(given)) {
     if (!Object.hasOwn(fitRules, name))
       throw new Refusal(
@@ -1437,13 +1606,24 @@ export function rulesFrom(given: Record<string, unknown> = {}): Rules {
 
 export type Checker = { room: Room; geometry: RouteGeometry; rules: Rules; changed: string[] }
 
-export async function openChecker(opened: OpenedScan, scan: Scan, given: Record<string, unknown> = {}): Promise<Checker> {
+export async function openChecker(
+  opened: OpenedScan,
+  scan: Scan,
+  given: Record<string, unknown> = {},
+): Promise<Checker> {
   const rules = rulesFrom(given)
   const room = await roomFor(opened, scan)
   return { room, geometry: await routeGeometry(scan), rules, changed: Object.keys(given) }
 }
 
-const limitsOf = (front: number) => [settings.sideReach, settings.sideReach, settings.upReach, settings.upReach, settings.sideReach, front]
+const limitsOf = (front: number) => [
+  settings.sideReach,
+  settings.sideReach,
+  settings.upReach,
+  settings.upReach,
+  settings.sideReach,
+  front,
+]
 
 function standing({ items, room, freed }: Seen, n: number) {
   const { whole, e } = items[n]
@@ -1466,7 +1646,9 @@ function resting(room: Room, document: Document): Document {
       const low = Math.min(...boxes[n].corners.map((p) => p[1]))
       const [x, , z] = boxes[n].centre
       const under = set.objects.find(
-        (o) => Math.abs(o.box.base[1] + o.box.height - low) < settings.contact && insideBox(o.box, [x, o.box.base[1] + 0.01, z]),
+        (o) =>
+          Math.abs(o.box.base[1] + o.box.height - low) < settings.contact &&
+          insideBox(o.box, [x, o.box.base[1] + 0.01, z]),
       )
       const floor = plan.floors.some((level) => Math.abs(level.height - low) < settings.contact)
       return { ...e, rests: under ? { bottom: under.id } : floor ? { bottom: 'floor' } : {} }
@@ -1508,14 +1690,18 @@ export async function checkFit({ room, geometry, rules }: Checker, given: Docume
   const { freed, stoodOn } = seen
   const notes = [
     ...(freed.with.length
-      ? [`${freed.with.join(', ')} stood on what was taken out, so ${freed.with.length === 1 ? 'it is' : 'they are'} taken out too.`]
+      ? [
+          `${freed.with.join(', ')} stood on what was taken out, so ${freed.with.length === 1 ? 'it is' : 'they are'} taken out too.`,
+        ]
       : []),
     ...(stoodOn ? ['Small things without a name on top of what was taken out are left out as well.'] : []),
     ...[...new Set(all.flatMap((_, n) => standing(seen, n)))].map(
       (id) => `${id} stands where something goes. Kumo treats a small seat as a chair that can move.`,
     ),
     ...(seen.doubtful.length > 20
-      ? ['Some depth readings where the old thing stood belong to nothing Kumo could name. They may be parts of it or something behind it.']
+      ? [
+          'Some depth readings where the old thing stood belong to nothing Kumo could name. They may be parts of it or something behind it.',
+        ]
       : []),
     ...(geometry.damaged ? [`${damagedNote(geometry.damaged)} Something there may be missed.`] : []),
     ...(document.equipment.some((e) => e.rests?.back && !e.rests.bottom && !e.product?.light)
@@ -1551,9 +1737,18 @@ export function usedRules({ rules, changed }: Checker, fits: Fit[]) {
   }))
 }
 
-export type Need = { of: string; dimension: SideName; matters: boolean; roomMetres: number | null; say: string }
+export type Need = {
+  of: string
+  dimension: SideName
+  matters: boolean
+  roomMetres: number | null
+  say: string
+}
 
-export async function needsOf(checker: Checker, { document, gaps }: Arranged): Promise<{ answer: Answer; needs: Need[]; say: string[] }> {
+export async function needsOf(
+  checker: Checker,
+  { document, gaps }: Arranged,
+): Promise<{ answer: Answer; needs: Need[]; say: string[] }> {
   const [gap] = gaps
   const deep = 2.2
   const fit = await checkFit(checker, document, deep)
@@ -1576,10 +1771,16 @@ export async function needsOf(checker: Checker, { document, gaps }: Arranged): P
   const side = (name: Side) => item.sides.find((s) => s.side === name) as Clearance
   const small = 0.02
   const needs = missing.map((dimension): Need => {
-    const pair: Side[] = dimension === 'width' ? ['left', 'right'] : dimension === 'depth' ? ['back', 'front'] : ['bottom', 'top']
+    const pair: Side[] =
+      dimension === 'width'
+        ? ['left', 'right']
+        : dimension === 'depth'
+          ? ['back', 'front']
+          : ['bottom', 'top']
     const open = pair.filter((name) => !side(name).touches)
     const ends = open.map((name) => past[sideNames.indexOf(name)])
-    const limit = dimension === 'depth' ? deep : dimension === 'height' ? settings.upReach : settings.sideReach
+    const limit =
+      dimension === 'depth' ? deep : dimension === 'height' ? settings.upReach : settings.sideReach
     const free = small + ends.reduce((n, end) => n + (end ? Math.min(end.metres, limit) : limit), 0)
     const ended = ends.every((end) => end)
     const matters = dimension !== 'height' || !!spec.seated || ends.some((end) => end)
@@ -1615,12 +1816,17 @@ export function briefFit(fit: Fit) {
     const e = item
     return [
       e.say,
-      ...(shown.some((s) => s.metres !== null || s.unseenFrom !== undefined) && (answer === 'fits' || shown.some((s) => s.metres !== null))
+      ...(shown.some((s) => s.metres !== null || s.unseenFrom !== undefined) &&
+      (answer === 'fits' || shown.some((s) => s.metres !== null))
         ? [`Around ${e.name}: ${shown.map((s) => s.say).join('; ')}.`]
         : []),
-      ...(answer === 'does not fit' ? runsInto.filter((hit) => hit.certain).slice(1, 3).map((hit) => hit.say) : why.slice(1, 3).map((one) => one.say)).map(
-        (text) => `${e.name}: ${text}`,
-      ),
+      ...(answer === 'does not fit'
+        ? runsInto
+            .filter((hit) => hit.certain)
+            .slice(1, 3)
+            .map((hit) => hit.say)
+        : why.slice(1, 3).map((one) => one.say)
+      ).map((text) => `${e.name}: ${text}`),
       ...(tryMoving ? [`${e.name}: ${tryMoving.say}`] : []),
     ]
   })
@@ -1632,14 +1838,18 @@ export function briefFit(fit: Fit) {
     say: [
       ...new Set([
         ...lines,
-        ...checks.filter((check) => fit.answer !== 'does not fit' || check.answer === 'no').map((check) => check.say),
+        ...checks
+          .filter((check) => fit.answer !== 'does not fit' || check.answer === 'no')
+          .map((check) => check.say),
       ]),
     ],
     settle: [
       ...new Set([
         ...fit.items.flatMap((item) => item.settle),
         ...checks.flatMap((check) =>
-          check.settle && check.answer === 'cannot tell' && fit.answer !== 'does not fit' ? [check.settle] : [],
+          check.settle && check.answer === 'cannot tell' && fit.answer !== 'does not fit'
+            ? [check.settle]
+            : [],
         ),
       ]),
     ].slice(0, 8),
@@ -1653,7 +1863,11 @@ export function briefFit(fit: Fit) {
     ].slice(0, 6),
     notes: fit.notes,
     ...(fit.items.some((item) => item.tryMoving)
-      ? { tryMoving: fit.items.flatMap((item) => (item.tryMoving ? [{ id: item.id, where: { shift: item.tryMoving.shift } }] : [])) }
+      ? {
+          tryMoving: fit.items.flatMap((item) =>
+            item.tryMoving ? [{ id: item.id, where: { shift: item.tryMoving.shift } }] : [],
+          ),
+        }
       : {}),
   }
 }
@@ -1681,7 +1895,8 @@ export function takenAway(room: Room, document: Document) {
     ids: [...freed.ids],
     boxes: out.map((o) => o.box),
     test(p: XYZ) {
-      if (!out.some((o) => insideBox({ ...o.box, height: o.box.height + settings.stoodOn }, p, 0.08))) return false
+      if (!out.some((o) => insideBox({ ...o.box, height: o.box.height + settings.stoodOn }, p, 0.08)))
+        return false
       const n = hash.nearest(p, (id) => at[id])
       return n < 0 ? out.some((o) => insideBox(o.box, p, 0.02)) : gone[n]
     },

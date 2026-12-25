@@ -33,7 +33,11 @@ export type LayoutAsk = {
   change?: Change[]
   revision?: number
 }
-export type PlaceAsk = { products?: Record<string, unknown>; layouts: LayoutAsk[]; rules?: Record<string, unknown> }
+export type PlaceAsk = {
+  products?: Record<string, unknown>
+  layouts: LayoutAsk[]
+  rules?: Record<string, unknown>
+}
 
 const split = (text: string) => {
   const [, name, number] = /^(.*?)(?:@(\d+))?$/s.exec(text) as RegExpExecArray
@@ -60,29 +64,49 @@ export async function placeLayouts(input: string, proposal: string, ask: PlaceAs
   const bases = new Map<number, Awaited<ReturnType<typeof stored>>>()
   for (const [n, layout] of layouts.entries()) {
     const extra = Object.keys(layout ?? {}).find((key) => !layoutKeys.includes(key))
-    if (extra !== undefined) throw invalid(`A layout has an unknown field "${extra}". Use ${layoutKeys.join(', ')}.`)
+    if (extra !== undefined)
+      throw invalid(`A layout has an unknown field "${extra}". Use ${layoutKeys.join(', ')}.`)
     if (typeof layout?.name !== 'string') throw invalid('Give every layout a name.')
     if ((layout.place === undefined) === (layout.change === undefined))
-      throw invalid(`Layout "${layout.name}" needs either place, to start it, or change, to alter a saved one.`)
+      throw invalid(
+        `Layout "${layout.name}" needs either place, to start it, or change, to alter a saved one.`,
+      )
     if (layout.change) bases.set(n, await stored(input, proposal, layout.from ?? layout.name))
   }
   const worked = await withScan(input, async ({ opened, scan }) => {
     const checker = await openChecker(opened, scan, rules)
-    const made: { layout: LayoutAsk; document: Document; fit: Fit | null; needs: Awaited<ReturnType<typeof needsOf>> | null }[] = []
+    const made: {
+      layout: LayoutAsk
+      document: Document
+      fit: Fit | null
+      needs: Awaited<ReturnType<typeof needsOf>> | null
+    }[] = []
     for (const [n, layout] of layouts.entries()) {
       const base = bases.get(n)
       const wanted = base
         ? changed(documentOf(base), layout.change as Change[], layout.takeOut)
         : { place: layout.place, takeOut: layout.takeOut }
       const arranged = arrange(checker.room, wanted, products)
-      const document = { ...(base ? documentOf(base) : empty), takeOut: [], ...arranged.document, ...(base ? { points: base.points, paths: base.paths } : {}) }
+      const document = {
+        ...(base ? documentOf(base) : empty),
+        takeOut: [],
+        ...arranged.document,
+        ...(base ? { points: base.points, paths: base.paths } : {}),
+      }
       made.push(
         arranged.gaps.length
           ? { layout, document, fit: null, needs: await needsOf(checker, arranged) }
           : { layout, document, fit: await checkFit(checker, document), needs: null },
       )
     }
-    return { recordingId: opened.recordingId, made, rules: usedRules(checker, made.flatMap(({ fit }) => (fit ? [fit] : []))) }
+    return {
+      recordingId: opened.recordingId,
+      made,
+      rules: usedRules(
+        checker,
+        made.flatMap(({ fit }) => (fit ? [fit] : [])),
+      ),
+    }
   })
   const fresh = worked.made.filter(({ layout, needs }) => !needs && !(layout.change && !layout.from))
   const saved = new Map<string, { id: string | null; revision: number }>()
@@ -119,7 +143,9 @@ export async function placeLayouts(input: string, proposal: string, ask: PlaceAs
       layout: layout.name,
       saved: !dryRun && !needs,
       ...(saved.get(layout.name) ? { revision: saved.get(layout.name)?.revision } : {}),
-      ...(needs ? { answer: needs.answer, say: needs.say, needs: needs.needs } : { ...briefFit(fit as Fit), detail: detailOf(fit as Fit) }),
+      ...(needs
+        ? { answer: needs.answer, say: needs.say, needs: needs.needs }
+        : { ...briefFit(fit as Fit), detail: detailOf(fit as Fit) }),
     })),
     rules: worked.rules,
     checked: checkedAgainst,
@@ -161,7 +187,8 @@ async function pictured(
     const name = one.layout === null || documents.length === 1 ? one.shows : `${one.shows}-${nth + 1}`
     const { out, most } = await save(name, drawn.length)
     const { backdrop } = drawing
-    const whole = rendered && backdrop ? { ...drawing, backdrop: { ...backdrop, data: png(rendered) } } : drawing
+    const whole =
+      rendered && backdrop ? { ...drawing, backdrop: { ...backdrop, data: png(rendered) } } : drawing
     const { jpeg, width } = await drawMarks(whole, out, most)
     pictures.push({ ...one, ...more, ...(out ? { path: out } : {}), width, jpeg })
   }
@@ -222,12 +249,18 @@ export async function fit(argv: string[]) {
   try {
     parsed = parse()
   } catch (e) {
-    throw invalid(`${String((e as Error).message).split('\n')[0].replace(/\.?$/, '.')} ${help}`)
+    throw invalid(
+      `${String((e as Error).message)
+        .split('\n')[0]
+        .replace(/\.?$/, '.')} ${help}`,
+    )
   }
   const { values, positionals } = parsed
   const [action, room, proposal, ...layouts] = positionals
   const rules =
-    values.rules === undefined ? undefined : ((await readReference(values.rules, 'the rules')) as Record<string, unknown>)
+    values.rules === undefined
+      ? undefined
+      : ((await readReference(values.rules, 'the rules')) as Record<string, unknown>)
   if (action === 'rules' && !room)
     return { rules: Object.entries(fitRules).map(([name, rule]) => ({ name, ...rule })) }
   if (action === 'place' && room && proposal && !layouts.length && values.file !== undefined) {
@@ -241,10 +274,13 @@ export async function fit(argv: string[]) {
       return checkLayouts(room, proposal, layouts, rules)
     }
     const only = (values.only ?? fitPictures) as FitPicture[]
-    if (only.some((name) => !fitPictures.includes(name))) throw invalid(`Choose --only ${fitPictures.join(', ')}.`)
-    if (values.frame !== undefined && !/^\d+$/.test(values.frame)) throw invalid('Give --frame as a whole number from 0.')
+    if (only.some((name) => !fitPictures.includes(name)))
+      throw invalid(`Choose --only ${fitPictures.join(', ')}.`)
+    if (values.frame !== undefined && !/^\d+$/.test(values.frame))
+      throw invalid('Give --frame as a whole number from 0.')
     const folder = resolve(values.pictures)
-    if (await exists(folder)) throw new Refusal('output_exists', 'The folder already exists. Choose a new one.', 'request')
+    if (await exists(folder))
+      throw new Refusal('output_exists', 'The folder already exists. Choose a new one.', 'request')
     await requireOutputFolder(folder)
     const found = await checkLayouts(room, proposal, layouts, rules, {
       pictures: only,

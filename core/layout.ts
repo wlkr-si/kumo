@@ -105,7 +105,9 @@ const yawFacing = ([x, z]: Flat) => tidy(Math.atan2(x, z) / radians)
 
 function towardCameras({ scan }: Room, from: Flat): Flat {
   const n = Math.max(1, scan.frames.length)
-  const mean = scan.frames.reduce((m, { pose }): Flat => [m[0] + pose[12] / n, m[1] + pose[14] / n], [0, 0] as Flat)
+  const mean = scan.frames.reduce((m, { pose }): Flat => [m[0] + pose[12] / n, m[1] + pose[14] / n], [
+    0, 0,
+  ] as Flat)
   return [mean[0] - from[0], mean[1] - from[1]]
 }
 
@@ -190,7 +192,11 @@ function spotFor(room: Room, item: Size, where: Where, placed: Map<string, Equip
     const wall = wallBehind(room, findObject(room, id))
     const yaw = wall ? yawFacing(wall.facing as Flat) : box.yawDegrees
     const turned = Math.abs(flatDot(axesOf(yaw).right, axesOf(box.yawDegrees).right)) < 0.7
-    const size = { width: turned ? box.depth : box.width, depth: turned ? box.width : box.depth, height: box.height }
+    const size = {
+      width: turned ? box.depth : box.width,
+      depth: turned ? box.width : box.depth,
+      height: box.height,
+    }
     return { base: box.base, yaw, size, wall: wall?.id ?? null }
   }
   if (where.instead) {
@@ -204,7 +210,9 @@ function spotFor(room: Room, item: Size, where: Where, placed: Map<string, Equip
     const yawDegrees = [0, 90, 180, 270]
       .map((t, i) => ({
         yaw: turns[i],
-        fit: flatDot(axesOf(turns[i]).front, away) / (Math.hypot(...away) || 1) + (sideways(t) >= sideways(t + 90) ? 1 : 0),
+        fit:
+          flatDot(axesOf(turns[i]).front, away) / (Math.hypot(...away) || 1) +
+          (sideways(t) >= sideways(t + 90) ? 1 : 0),
       }))
       .sort((a, b) => b.fit - a.fit)[0].yaw
     const floor = floorAt(room, middle, Math.max(item.width, item.depth) / 2 + 0.3)
@@ -281,7 +289,9 @@ export function arrange(
   products: Record<string, unknown>,
 ): Arranged {
   if (!Array.isArray(place) || !place.length || place.length > 50)
-    throw invalid('Give place as a list of 1 to 50 items, each with an id, a product or an object, and where.')
+    throw invalid(
+      'Give place as a list of 1 to 50 items, each with an id, a product or an object, and where.',
+    )
   if (!Array.isArray(takeOut) || !takeOut.every((id) => typeof id === 'string'))
     throw invalid('Give takeOut as a list of object IDs.')
   const placed = new Map<string, Equipment>()
@@ -290,12 +300,17 @@ export function arrange(
   const moved = new Set(place.flatMap((item) => (item?.object ? [item.object] : [])))
   for (const [n, entry] of place.entries()) {
     const extra = Object.keys(entry ?? {}).find((key) => !['id', 'product', 'object', 'where'].includes(key))
-    if (extra !== undefined) throw invalid(`Placed item ${n + 1} has an unknown field "${extra}". Use id, product or object, and where.`)
+    if (extra !== undefined)
+      throw invalid(
+        `Placed item ${n + 1} has an unknown field "${extra}". Use id, product or object, and where.`,
+      )
     const id = identifier(entry?.id)
     if (placed.has(id)) throw invalid(`"${id}" is placed twice. Give each item its own id.`)
     const where = readWhere(entry.where, `The place of "${id}"`)
     if ((entry.product === undefined) === (entry.object === undefined))
-      throw invalid(`"${id}" needs either a product or an object: an object is a thing already in the room that moves.`)
+      throw invalid(
+        `"${id}" needs either a product or an object: an object is a thing already in the room that moves.`,
+      )
     let spec: Specification | null = null
     let size: Size
     let own: Partial<Equipment>
@@ -304,7 +319,8 @@ export function arrange(
       const { box } = object
       const wall = wallBehind(room, object)
       const turned =
-        wall && Math.abs(flatDot(axesOf(yawFacing(wall.facing as Flat)).right, axesOf(box.yawDegrees).right)) < 0.7
+        wall &&
+        Math.abs(flatDot(axesOf(yawFacing(wall.facing as Flat)).right, axesOf(box.yawDegrees).right)) < 0.7
       size = {
         width: Math.max(0.001, turned ? box.depth : box.width),
         height: Math.max(0.001, box.height),
@@ -323,7 +339,8 @@ export function arrange(
           'unknown_product',
           `"${id}" uses the product "${entry.product}", which is not in products. It has ${Object.keys(products).join(', ') || 'none'}.`,
         )
-      spec = 'complete' in (given as object) ? (given as { complete: Product }).complete : readSpecification(given)
+      spec =
+        'complete' in (given as object) ? (given as { complete: Product }).complete : readSpecification(given)
       const missing = missingSides(spec)
       if (missing.length) gaps.push({ id, name: spec.name, missing, spec, where })
       const metres = (side: SideName) => spec?.size[side]?.metres ?? settings.sliver
@@ -344,7 +361,7 @@ export function arrange(
       ...size,
       anchor: 'bottom',
       position: { at: position.map(tidy) as XYZ, status: 'assumed' },
-      yawDegrees: tidy((((yawDegrees + 180) % 360) + 360) % 360 - 180),
+      yawDegrees: tidy(((((yawDegrees + 180) % 360) + 360) % 360) - 180),
       ...own,
       where,
       rests,
@@ -371,7 +388,18 @@ export type Change = {
   product?: unknown
   object?: string
 } & Record<string, unknown>
-const productKeys = ['name', 'source', 'colour', 'material', 'light', 'seated', 'clearUnder', 'inUse', 'parts', 'unit']
+const productKeys = [
+  'name',
+  'source',
+  'colour',
+  'material',
+  'light',
+  'seated',
+  'clearUnder',
+  'inUse',
+  'parts',
+  'unit',
+]
 const starts = ['instead', 'wall', 'above', 'under', 'at']
 
 function lengthAgain({ given, from, words }: { given: string; from: string; words?: string }) {
@@ -404,16 +432,24 @@ function unread(product: Product): Record<string, unknown> {
 export function changed(document: Document, changes: Change[], takeOut?: string[]): LayoutInput {
   if (!Array.isArray(changes) || !changes.length || changes.length > 50)
     throw invalid('Give change as a list of 1 to 50 entries, each with the id of an item and what to change.')
-  const place = document.equipment.map((e): Wanted => ({
-    id: e.id,
-    ...(e.moves ? { object: e.moves.object } : { product: e.product ? { complete: e.product } : undefined }),
-    where: e.where,
-  }))
+  const place = document.equipment.map(
+    (e): Wanted => ({
+      id: e.id,
+      ...(e.moves
+        ? { object: e.moves.object }
+        : { product: e.product ? { complete: e.product } : undefined }),
+      where: e.where,
+    }),
+  )
   for (const change of changes) {
     const { id, remove, size, where, product, object, ...looks } = change ?? {}
     const at = place.findIndex((item) => item.id === id)
     if (product !== undefined || object !== undefined) {
-      const item = { id, ...(object === undefined ? { product } : { object }), where: where ?? place[at]?.where }
+      const item = {
+        id,
+        ...(object === undefined ? { product } : { object }),
+        where: where ?? place[at]?.where,
+      }
       if (at < 0) place.push(item)
       else place[at] = item
       continue
@@ -441,12 +477,14 @@ export function changed(document: Document, changes: Change[], takeOut?: string[
     if (where) place[at].where = starts.some((key) => key in where) ? where : { ...e.where, ...where }
     if (!size && !Object.keys(looks).length) continue
     if (!e.product)
-      throw invalid(`"${id}" is a thing already in the room, so its size and looks cannot change. Move it with where.`)
+      throw invalid(
+        `"${id}" is a thing already in the room, so its size and looks cannot change. Move it with where.`,
+      )
     const before = unread(e.product)
     const { source: _, invented: __, ...plain } = before
     place[at].product = {
-      ...(size ? { ...plain, name: `${e.product.name.replace(/, resized$/, '')}, resized` } : before),
-      ...(size ? stretched(e.product, size) : {}),
+      ...(size ? { ...plain, name: `${e.product.name.replace(/ \(resized\)$/, '')} (resized)` } : before),
+      ...(size ? stretched(e.product, size, looks.unit) : {}),
       ...looks,
       size: { ...(before.size as object), ...size },
     }
@@ -454,10 +492,18 @@ export function changed(document: Document, changes: Change[], takeOut?: string[
   return { place, takeOut: takeOut ?? (document.takeOut ?? []).map((t) => t.object) }
 }
 
-function stretched({ size, parts }: Product, sizes: Record<string, unknown>) {
+function stretched({ name, size, parts }: Product, sizes: Record<string, unknown>, unit: unknown) {
   if (!parts.length) return {}
-  const probe = readSpecification({ name: 'size', kind: 'size', size: sizes })
-  const [w, h, d] = (['width', 'height', 'depth'] as const).map((s) => [size[s].metres, probe.size[s]?.metres ?? size[s].metres])
+  const probe = readSpecification({
+    name,
+    kind: 'size',
+    size: sizes,
+    ...(unit === undefined ? {} : { unit }),
+  })
+  const [w, h, d] = (['width', 'height', 'depth'] as const).map((s) => [
+    size[s].metres,
+    probe.size[s]?.metres ?? size[s].metres,
+  ])
   return {
     parts: parts.map((part) => {
       const at = [...part.at],
