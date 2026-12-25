@@ -68,7 +68,7 @@ Sentences name a room and a kind of thing, and the JSON has the IDs. They mentio
 
 ## How far to trust it
 
-This was checked on generated homes against their exact shapes, with noise, half open doors and clutter, not on a measured real home. No walk drew a doorway shut or a wall where there was none, apart from edges: the side of a doorway can be a few centimetres off, and about 1 in 16 was more than 5 cm off, 32 cm at worst. The answer says so whenever the scan shows that side. A sparse part of a wall can be hatched although a frame saw it from a flat angle.
+This was checked on generated homes against their exact shapes, with noise, half open doors and clutter, not on a measured real home. No walk drew a doorway shut or a wall where there was none, apart from edges: the side of a doorway can be a few centimetres off, and about 1 in 14 was more than 5 cm off, 32 cm at worst. The answer says so whenever the scan shows that side. A sparse part of a wall can be hatched although a frame saw it from a flat angle.
 
 - Glass and mirrors are drawn as the phone saw them, so a mirror can look like an opening.
 - A sloped ceiling is violet, because the simple model only has flat ones.

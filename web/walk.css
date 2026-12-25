@@ -152,15 +152,15 @@ aside h2 {
 #shown {
   margin-top: 12px;
 }
-#shown:empty,
-#facts:empty {
-  display: none;
-}
 #facts {
   margin: 12px 0 0;
 }
 #walk-says p {
   color: var(--faint);
+}
+#shown:empty,
+#facts:empty {
+  display: none;
 }
 #keys {
   list-style: none;
