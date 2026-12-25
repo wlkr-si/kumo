@@ -1953,7 +1953,7 @@ const leastFound = 0.3
 const enoughHeld = 5
 const speck = 0.04
 const mostPatch = { seenThrough: 0.2, changedWall: 0.15, changedWalls: 0.25 }
-const allowed = { share: 0.35, first: 0.1, always: 0.25, piece: 1, pieceShare: 0.2 }
+const allowed = { share: 0.35, extra: 0.1, beyond: 1, most: 0.25, piece: 1, pieceShare: 0.2 }
 const leastAgreeing = 0.15
 const mostDoubt = 0.09
 const mostHeldMetres = 0.04
@@ -2086,7 +2086,8 @@ function weighContents({ patches, nudged, sides }: Survey): Contents {
     disagreeingSquareMetres: round(total(all, loose) + total(all, onWall), 2),
     largestPieceSquareMetres: round(Math.max(0, ...all.map(loose)), 2),
     allowedSquareMetres: round(
-      allowed.share * agreeing + Math.min(allowed.always, allowed.first * agreeing),
+      allowed.share * agreeing +
+        Math.min(allowed.most, allowed.extra * Math.max(0, agreeing - allowed.beyond)),
       2,
     ),
   }

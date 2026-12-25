@@ -509,23 +509,26 @@ export type Heights = {
 }
 
 const plot = 0.4
-const plotLeast = 6
-const beyondLevel = 0.46
+const plotLeast = 3
 const mostGap = 0.42
-const leastPart = 0.2
+const leastPart = 0.15
 const mostPart = 0.06
+const headroom = 1.9
 
 type Place = (x: number, y: number, z: number) => Vec
+type Room = { coarse: Patches; middle: Patches; shell: Shell }
 const asIs: Place = (x, y, z) => [x, y, z]
 
-function levelPlots(s: Patches, { floor, ceiling }: Shell, facing: 1 | -1, place: Place) {
-  const level = facing > 0 ? floor : ceiling
+function levelPlots({ coarse: s, shell: { floor, ceiling } }: Room, facing: 1 | -1, place: Place) {
+  const [near, far] = facing > 0 ? [floor, ceiling] : [ceiling, floor]
   const plots = new Map<string, Vec[]>()
   const found = new Map<string, { at: Vec; area: number }>()
-  if (level === null) return found
   for (let i = 0; i < s.count; i++) {
-    if (s.normal[3 * i + 1] * facing < 0.5 || Math.abs(s.at[3 * i + 1] - level) > beyondLevel) continue
-    const p = place(s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2])
+    if (s.normal[3 * i + 1] * facing < 0.9) continue
+    const y = s.at[3 * i + 1]
+    const across = far !== null && facing * (far - y) > headroom
+    if (!across && (near === null || Math.abs(y - near) > mostGap + flush)) continue
+    const p = place(s.at[3 * i], y, s.at[3 * i + 2])
     const key = [Math.floor(p[0] / plot), Math.floor(p[2] / plot)].join()
     const own = plots.get(key)
     if (own) own.push(p)
@@ -534,7 +537,7 @@ function levelPlots(s: Patches, { floor, ceiling }: Shell, facing: 1 | -1, place
   for (const [key, own] of plots) {
     own.sort((p, q) => facing * (p[1] - q[1]))
     const first = own.findIndex(
-      (p, i) => i + plotLeast <= own.length && Math.abs(own[i + plotLeast - 1][1] - p[1]) < 0.06,
+      (p, i) => i + plotLeast <= own.length && Math.abs(own[i + plotLeast - 1][1] - p[1]) < flush,
     )
     if (first < 0) continue
     const same = own.slice(first).filter((p) => Math.abs(p[1] - own[first][1]) < 0.1)
@@ -554,8 +557,6 @@ function atShare(share: number, gaps: HeightGap[], size = (metres: number) => me
   return 0
 }
 
-type Room = { middle: Patches; shell: Shell }
-
 function wallTop({ middle: { at }, shell }: Room, place: Place) {
   const tall = shell.walls.flatMap(({ members }) =>
     [...members].map((i) => place(at[3 * i], at[3 * i + 1], at[3 * i + 2])[1]),
@@ -571,8 +572,8 @@ export function compareHeights(mine: Room, theirs: Room, place: Place): Heights 
     plots.size ? average([...plots.values()].map((p) => p.at))[1] : null
   const [floor, ceiling] = ([1, -1] as const).map((facing) => {
     const surface = facing > 0 ? 'floor' : 'ceiling'
-    const theirPlots = levelPlots(theirs.middle, theirs.shell, facing, asIs)
-    const minePlots = levelPlots(mine.middle, mine.shell, facing, place)
+    const theirPlots = levelPlots(theirs, facing, asIs)
+    const minePlots = levelPlots(mine, facing, place)
     const [own, other] = [usual(minePlots), usual(theirPlots)]
     const top =
       facing > 0 ? null : own === null ? wallTop(mine, place) : other === null ? wallTop(theirs, asIs) : null
