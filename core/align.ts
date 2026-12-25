@@ -20,6 +20,7 @@ const farthest = 5
 const fine = 0.025
 const middle = 0.05
 const coarse = 0.1
+const fairAngle = 0.25
 const mostSurfels = 800000
 const blockSize = 0.4
 const columnSize = 0.8
@@ -327,7 +328,9 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
       if (!facing[3 * i] && !facing[3 * i + 1] && !facing[3 * i + 2]) continue
       const sure = 1 / (1 + (depth[i] / 2.5) ** 4)
       cloud.put(points, facing, tones, 3 * i, sure)
-      if (Math.abs(facing[3 * i + 1]) > 0.8) flat.put(points, facing, tones, 3 * i, sure)
+      const away = [0, 1, 2].map((k) => points[3 * i + k] - pose[12 + k])
+      if (Math.abs(facing[3 * i + 1]) > 0.8 && Math.abs(away[1]) > fairAngle * Math.hypot(...away))
+        flat.put(points, facing, tones, 3 * i, sure)
       samples++
     }
     views.push({ index, pose, width, height, lens, depth })
@@ -1353,7 +1356,7 @@ function objectsIn(reading: Reading) {
   return { group, groups }
 }
 
-const mostRise = 0.06
+const mostRise = 0.1
 
 function movedIn(source: Reading, target: Reading, move: Move, gain: Vec) {
   const { group, groups } = objectsIn(source)
@@ -1407,7 +1410,7 @@ type Patch = {
   through: number
   wide: number
 }
-type Contradictions = { patches: Patch[]; agreed: number }
+type Contradictions = { patches: Patch[]; agreed: number; places: number }
 
 function patchesIn(
   source: Reading,
@@ -1423,10 +1426,15 @@ function patchesIn(
   const states = judge(s, list, move, target, false, gain)
   const wrong = new Map<number, number>()
   let agreed = 0
+  const stands = new Map<string, number>()
   list.forEach((i, k) => {
-    if (states[k] > 0 && source.furniture[i]) agreed++
-    if (states[k] >= 0) return
     const at = apply(move, s.at[3 * i], s.at[3 * i + 1], s.at[3 * i + 2])
+    if (states[k] > 0 && source.furniture[i]) {
+      agreed++
+      const key = [Math.floor(at[0] / columnSize), Math.floor(at[2] / columnSize)].join()
+      stands.set(key, (stands.get(key) ?? 0) + s.size * s.size)
+    }
+    if (states[k] >= 0) return
     const facing = rotate(move, s.normal[3 * i], s.normal[3 * i + 1], s.normal[3 * i + 2])
     if (states[k] === -2 || seenClear(target.views, at, facing, rule)) wrong.set(i, states[k])
   })
@@ -1461,7 +1469,11 @@ function patchesIn(
       wide: Math.max(...span),
     })
   }
-  return { patches: patches.sort((p, q) => q.area - p.area), agreed: agreed * s.size * s.size }
+  return {
+    patches: patches.sort((p, q) => q.area - p.area),
+    agreed: agreed * s.size * s.size,
+    places: [...stands.values()].filter((area) => area >= leastAgreeing).length,
+  }
 }
 
 function contested(
@@ -1958,7 +1970,7 @@ const leastFound = 0.3
 const enoughHeld = 5
 const speck = 0.04
 const mostPatch = { seenThrough: 0.2, changedWall: 0.15, changedWalls: 0.25 }
-const allowed = { share: 0.35, extra: 0.1, beyond: 1, most: 0.25, piece: 1, pieceShare: 0.2 }
+const allowed = { share: 0.35, first: 0.1, always: 0.25, sparse: 0.5, piece: 1, pieceShare: 0.2 }
 const leastAgreeing = 0.15
 const mostDoubt = 0.09
 const mostHeldMetres = 0.04
@@ -1968,6 +1980,8 @@ const leastWall = 1
 const leastSides = 3
 const nearEnd = 0.6
 const enoughTurns = 2
+const enoughMarks = 3
+const enoughThings = { places: 3, squareMetres: 1, against: 0.2 }
 
 type Sampled = { recordingId: string; frames: number; ofFrames: number; samples: number; limited: boolean }
 export type Candidate = { transform: number[]; yawDegrees: number; evidence: number; conflictShare: number }
@@ -2035,16 +2049,17 @@ function residual(spots: Spot[]): Residual {
   }
 }
 
-const mostTaller = 0.045
+const mostDrift = 0.08
 
-function heightFault({ heights: { floor, ceiling, parts, levels }, patches }: Survey) {
+function heightFault({ heights: { floor, ceiling, levels }, patches }: Survey) {
   const by = (gap: number) => `${round(Math.abs(gap) * 100, 0)} cm ${gap > 0 ? 'higher' : 'lower'}`
   const said = 'in the first recording than in the second'
-  const [part] = parts
-  if (part)
-    return `the ${part.surface} is ${by(part.metres)} ${said}, over at least ${round(part.squareMetres, 1)} square metres`
-  if (floor !== null && ceiling !== null && Math.abs(ceiling - floor) > mostTaller)
-    return `from floor to ceiling it is ${by(ceiling - floor)} ${said}`
+  const over = (area: number) => `over most of the ${round(area, 1)} square metres that both saw well`
+  if (floor && Math.abs(floor.metres) > mostDrift)
+    return `the floor is ${by(floor.metres)} ${said}, ${over(floor.squareMetres)}`
+  const taller = ceiling && ceiling.metres - (floor?.metres ?? 0)
+  if (ceiling && taller && Math.abs(taller) > mostDrift)
+    return `the ceiling is ${by(taller)} ${said}, ${over(ceiling.squareMetres)}`
   const [hole] = largest(seenPatches(patches), opened)
   if (!hole || opened(hole) <= mostPatch.seenThrough) return null
   for (const { surface, mine, theirs, atLeast } of levels) {
@@ -2052,7 +2067,7 @@ function heightFault({ heights: { floor, ceiling, parts, levels }, patches }: Su
     if (own === null || Math.abs(hole.at[1] - own) > 0.1) continue
     const past = `one recording saw ${round(opened(hole), 1)} square metres of ${surface} and the other saw clearly past it`
     const gap = mine === null || theirs === null ? atLeast : mine - theirs
-    if (gap === null || Math.abs(gap) <= mostTaller) return past
+    if (gap === null || Math.abs(gap) <= mostDrift) return past
     return `the ${surface} is ${atLeast === null ? '' : 'at least '}${by(gap)} ${said}: ${past}`
   }
   return null
@@ -2091,7 +2106,11 @@ function weighContents({ patches, nudged, sides }: Survey): Contents {
     largestPieceSquareMetres: round(Math.max(0, ...all.map(loose)), 2),
     allowedSquareMetres: round(
       allowed.share * agreeing +
-        Math.min(allowed.most, allowed.extra * Math.max(0, agreeing - allowed.beyond)),
+        Math.min(
+          allowed.always,
+          allowed.first * agreeing,
+          2 * allowed.first * Math.max(0, agreeing - allowed.sparse),
+        ),
       2,
     ),
   }
@@ -2137,15 +2156,11 @@ function doubt(found: Survey, spread: Spread, spots: Spot[]) {
   const arm = Math.sqrt(
     spots.reduce((sum, s) => sum + (s.at[0] - pivot[0]) ** 2 + (s.at[2] - pivot[2]) ** 2, 0) / n,
   )
-  const each = Math.hypot(
-    rms * Math.sqrt(1 / n + 0.1),
-    (found.shift?.metres ?? 0) / 3,
-    found.wallSpread / 3,
-    found.heights.typical / 3,
-  )
+  const each = Math.hypot(rms * Math.sqrt(1 / n + 0.1), (found.shift?.metres ?? 0) / 3, found.wallSpread / 3)
   const turn = ((each / Math.max(0.3, arm)) * 180) / Math.PI
   return {
-    metresAtPivot: round(3.5 * Math.hypot(each, spread.metres) + 0.004),
+    level: round(3.5 * Math.hypot(each, spread.metres) + 0.004),
+    metresAtPivot: round(3.5 * Math.hypot(each, spread.metres, found.heights.typical / 3) + 0.004),
     degrees: round(
       2 * Math.hypot(turn, spread.degrees, turn, tilt?.spread ?? 1) +
         0.1 +
@@ -2239,15 +2254,11 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       seenThrough: p.through > 0.5,
       seenIn: p.seenIn,
     }))
-  const heights = found && {
-    floorMetres: found.heights.floor === null ? null : round(found.heights.floor),
-    ceilingMetres: found.heights.ceiling === null ? null : round(found.heights.ceiling),
-    parts: found.heights.parts.slice(0, 8).map((p) => ({
-      surface: p.surface,
-      at: p.at.map((v) => round(v, 2)),
-      squareMetres: round(p.squareMetres, 1),
-      metresHigher: round(p.metres),
-    })),
+  const { floor = null, ceiling = null } = found?.heights ?? {}
+  const heights = {
+    floorMetres: floor && round(floor.metres),
+    ceilingMetres: ceiling && round(ceiling.metres),
+    notCompared: [...(floor ? [] : ['floor']), ...(ceiling ? [] : ['ceiling'])],
   }
   const apartInHeight = (what: string) =>
     refuse(
@@ -2323,8 +2334,7 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     ends: found.ends.same,
     openings: found.ends.openings,
     marks: found.marks,
-    floorMetres: heights?.floorMetres ?? null,
-    ceilingMetres: heights?.ceilingMetres ?? null,
+    ...heights,
   }
   const weak = (reason: string, nextView: string) =>
     refuse(
@@ -2357,15 +2367,19 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
     )
   const { same, openings, apart: misplaced } = found.ends
   const turns = same + openings
+  const furnished =
+    Math.min(found.patches.from.places, found.patches.to.places) >= enoughThings.places &&
+    contents.agreeingSquareMetres >= enoughThings.squareMetres &&
+    contents.disagreeingSquareMetres <= enoughThings.against * contents.agreeingSquareMetres
   const pinned =
     found.sides > leastSides ||
-    (found.sides === leastSides && turns > 0) ||
+    (found.sides === leastSides && (turns > 0 || found.marks >= enoughMarks || furnished)) ||
     (found.sides === leastSides - 1 &&
-      (openings > 0 || same >= enoughTurns) &&
+      (openings > 0 || same >= enoughTurns || found.marks >= enoughMarks || furnished) &&
       !misplaced.some((gap) => Math.abs(gap) < nearEnd))
   if (!pinned)
     throw weak(
-      `they share walls on only ${found.sides} ${found.sides === 1 ? 'side' : 'sides'}, and too few wall ends, corners or doorways beyond that are at the same place in both. A room of another size could look the same.`,
+      `they share walls on only ${found.sides} ${found.sides === 1 ? 'side' : 'sides'}, too few wall ends, corners or doorways beyond that are at the same place in both, and too little furniture agrees to settle it. A room of another size could look the same.`,
       'Film the shared room until another wall, a doorway or the far end of a shared wall is in view in both.',
     )
   const separate =
@@ -2394,15 +2408,10 @@ export function alignRecordings(from: Reading, to: Reading): Alignment {
       },
     )
   }
-  const uncertainty = doubt(found, found.spread, good)
-  const { typical } = found.heights
-  if (uncertainty.metresAtPivot > mostDoubt && typical > Math.max(found.wallSpread, shiftMetres))
-    throw apartInHeight(
-      `parts of the floor or ceiling are ${round(typical * 100, 0)} cm higher in one than in the other`,
-    )
-  if (uncertainty.metresAtPivot > mostDoubt)
+  const { level, ...uncertainty } = doubt(found, found.spread, good)
+  if (level > mostDoubt)
     throw weak(
-      `the position is known only to within ${round(uncertainty.metresAtPivot * 100, 0)} cm, and a room that much longer would fit as well.`,
+      `the position is known only to within ${round(level * 100, 0)} cm, and a room that much longer would fit as well.`,
       'Scan the shared part again slowly, ending where you began, so the phone drifts less.',
     )
   const runnerUp = found.modes[1]

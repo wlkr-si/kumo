@@ -494,12 +494,11 @@ export function furnitureIn(s: Patches, { walls }: Shell, fixed: Uint8Array) {
   return loose
 }
 
-export type HeightGap = { surface: 'floor' | 'ceiling'; metres: number; squareMetres: number; at: Vec }
+export type Level = { metres: number; squareMetres: number }
 export type Heights = {
-  floor: number | null
-  ceiling: number | null
+  floor: Level | null
+  ceiling: Level | null
   typical: number
-  parts: HeightGap[]
   levels: {
     surface: 'floor' | 'ceiling'
     mine: number | null
@@ -511,8 +510,7 @@ export type Heights = {
 const plot = 0.4
 const plotLeast = 3
 const mostGap = 0.42
-const leastPart = 0.2
-const mostPart = 0.06
+const leastLevel = 1.5
 const headroom = 1.9
 
 type Place = (x: number, y: number, z: number) => Vec
@@ -546,7 +544,7 @@ function levelPlots({ level: s, shell: { floor, ceiling } }: Room, facing: 1 | -
   return found
 }
 
-function atShare(share: number, gaps: HeightGap[], size = (metres: number) => metres) {
+function atShare(share: number, gaps: Level[], size = (metres: number) => metres) {
   const sorted = gaps.map((g) => ({ ...g, metres: size(g.metres) })).sort((p, q) => p.metres - q.metres)
   const enough = share * sorted.reduce((n, g) => n + g.squareMetres, 0)
   let met = 0
@@ -565,58 +563,28 @@ function wallTop({ middle: { at }, shell }: Room, place: Place) {
 }
 
 export function compareHeights(mine: Room, theirs: Room, place: Place): Heights {
-  const parts: HeightGap[] = []
-  const every: HeightGap[] = []
+  const every: Level[] = []
   const levels: Heights['levels'] = []
   const usual = (plots: ReturnType<typeof levelPlots>) =>
     plots.size ? average([...plots.values()].map((p) => p.at))[1] : null
   const [floor, ceiling] = ([1, -1] as const).map((facing) => {
-    const surface = facing > 0 ? 'floor' : 'ceiling'
     const theirPlots = levelPlots(theirs, facing, asIs)
     const minePlots = levelPlots(mine, facing, place)
     const [own, other] = [usual(minePlots), usual(theirPlots)]
     const top =
       facing > 0 ? null : own === null ? wallTop(mine, place) : other === null ? wallTop(theirs, asIs) : null
     const beyond = top === null ? null : own === null ? top - (other ?? top) : own - top
-    levels.push({ surface, mine: own, theirs: other, atLeast: beyond })
-    const gaps = new Map<string, HeightGap>()
-    for (const [key, own] of minePlots) {
-      const other = theirPlots.get(key)
-      if (!other) continue
-      const metres = own.at[1] - other.at[1]
-      if (Math.abs(metres) > mostGap) continue
-      gaps.set(key, { surface, metres, squareMetres: Math.min(own.area, other.area), at: own.at })
+    levels.push({ surface: facing > 0 ? 'floor' : 'ceiling', mine: own, theirs: other, atLeast: beyond })
+    const gaps: Level[] = []
+    for (const [key, { at, area }] of minePlots) {
+      const beside = theirPlots.get(key)
+      if (!beside || Math.abs(at[1] - beside.at[1]) > mostGap) continue
+      gaps.push({ metres: at[1] - beside.at[1], squareMetres: Math.min(area, beside.area) })
     }
-    const met = new Set<string>()
-    for (const [first, { metres }] of gaps) {
-      if (met.has(first) || Math.abs(metres) <= mostPart) continue
-      const own = [first]
-      met.add(first)
-      for (let k = 0; k < own.length; k++) {
-        const [x, z] = own[k].split(',').map(Number)
-        for (let a = -1; a <= 1; a++)
-          for (let b = -1; b <= 1; b++) {
-            const key = [x + a, z + b].join()
-            const next = gaps.get(key)
-            if (!next || met.has(key) || next.metres * Math.sign(metres) <= mostPart) continue
-            met.add(key)
-            own.push(key)
-          }
-      }
-      const part = own.map((key) => gaps.get(key) as HeightGap)
-      const squareMetres = part.reduce((n, g) => n + g.squareMetres, 0)
-      if (squareMetres < leastPart) continue
-      parts.push({ surface, metres: atShare(0.5, part), squareMetres, at: average(part.map((g) => g.at)) })
-    }
-    const all = [...gaps.values()]
-    every.push(...all)
-    return all.reduce((n, g) => n + g.squareMetres, 0) >= leastPart ? atShare(0.5, all) : null
+    const squareMetres = gaps.reduce((n, g) => n + g.squareMetres, 0)
+    if (squareMetres < leastLevel) return null
+    every.push(...gaps)
+    return { metres: atShare(0.5, gaps), squareMetres }
   })
-  return {
-    floor,
-    ceiling,
-    typical: atShare(0.9, every, Math.abs),
-    parts: parts.sort((p, q) => q.squareMetres - p.squareMetres),
-    levels,
-  }
+  return { floor, ceiling, typical: atShare(0.9, every, Math.abs), levels }
 }
