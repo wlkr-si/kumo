@@ -480,7 +480,8 @@ function drawStorey(
     const done: HomeWall[] = []
     for (const wall of own) {
       if (done.some((w) => Math.abs(w.along[0] * wall.along[0] + w.along[1] * wall.along[1]) > 0.9)) continue
-      const size = wallLength(wall)
+      const size = wallLength(wall, storey)
+      if (size.doubt) continue
       const ends = [wall.low, wall.high].map((e) => (e.is === 'open' || e.is === 'crossing' ? 'arrow' : 'tick')) as [
         'arrow' | 'tick',
         'arrow' | 'tick',
