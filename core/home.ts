@@ -47,7 +47,6 @@ const settings = {
   noted: 0.2,
   hinge: 0.25,
   seenPast: 0.12,
-  leafDeep: 0.055,
   overhead: 1.8,
   doorLabel: 7,
   graze: 0.3,
@@ -935,14 +934,6 @@ function findLeaves(parts: Part[]): Leaf[] {
       return [{ ...leaf, by: by ?? null }]
     }),
   )
-  for (const leaf of flat) {
-    if (leaf.by) continue
-    const face = flat.find(
-      ({ part, by, ends }) =>
-        by && part === leaf.part && leaf.ends.every((end) => gap(end, nearestOn(ends, end)) < settings.leafDeep),
-    )
-    if (face) leaf.by = face.by
-  }
   return [...flat, ...stood]
 }
 
