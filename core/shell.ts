@@ -511,8 +511,9 @@ export type Heights = {
 
 const plot = 0.4
 const plotLeast = 3
-const mostGap = 0.42
+const mostGap = { floor: 0.42, ceiling: 0.7 }
 const leastLevel = 1.5
+const leastPart = { floor: 4.5, ceiling: leastLevel }
 export const mostDrift = 0.08
 const leastEdge = 0.04
 const headroom = 1.9
@@ -523,13 +524,14 @@ const asIs: Place = (x, y, z) => [x, y, z]
 
 function levelPlots({ level: s, shell: { floor, ceiling } }: Room, facing: 1 | -1, place: Place) {
   const [near, far] = facing > 0 ? [floor, ceiling] : [ceiling, floor]
+  const most = mostGap[facing > 0 ? 'floor' : 'ceiling']
   const plots = new Map<string, Vec[]>()
   const found = new Map<string, { at: Vec; area: number }>()
   for (let i = 0; i < s.count; i++) {
     if (s.normal[3 * i + 1] * facing < 0.9) continue
     const y = s.at[3 * i + 1]
     const across = far !== null && facing * (far - y) > headroom
-    if (!across && (near === null || Math.abs(y - near) > mostGap + flush)) continue
+    if (!across && (near === null || Math.abs(y - near) > most + flush)) continue
     const p = place(s.at[3 * i], y, s.at[3 * i + 2])
     const key = [Math.floor(p[0] / plot), Math.floor(p[2] / plot)].join()
     const own = plots.get(key)
@@ -573,7 +575,7 @@ function around(key: string) {
   return [-1, 0, 1].flatMap((a) => [-1, 0, 1].map((b) => [x + a, z + b].join()))
 }
 
-function raisedPart(gaps: Map<string, Rise>) {
+function raisedPart(gaps: Map<string, Rise>, least: number) {
   const met = new Set<string>()
   let widest: Rise | null = null
   for (const [first, { metres }] of gaps) {
@@ -596,7 +598,7 @@ function raisedPart(gaps: Map<string, Rise>) {
     const part = own.map((key) => gaps.get(key) as Rise)
     const squareMetres = part.reduce((n, g) => n + g.squareMetres, 0)
     edges.sort((p, q) => p - q)
-    if (squareMetres < Math.max(leastLevel, widest?.squareMetres ?? 0)) continue
+    if (squareMetres < Math.max(least, widest?.squareMetres ?? 0)) continue
     if (!edges.length || edges[edges.length >> 2] <= leastEdge) continue
     widest = { metres: atShare(0.5, part), squareMetres, at: average(part.map((g) => g.at)) }
   }
@@ -621,14 +623,14 @@ export function compareHeights(mine: Room, theirs: Room, place: Place): Heights 
     const compared = new Map<string, Rise>()
     for (const [key, { at, area }] of minePlots) {
       const beside = theirPlots.get(key)
-      if (!beside || Math.abs(at[1] - beside.at[1]) > mostGap) continue
+      if (!beside || Math.abs(at[1] - beside.at[1]) > mostGap[surface]) continue
       compared.set(key, { metres: at[1] - beside.at[1], squareMetres: Math.min(area, beside.area), at })
     }
     const gaps = [...compared.values()]
     const squareMetres = gaps.reduce((n, g) => n + g.squareMetres, 0)
     if (squareMetres < leastLevel) return null
     every.push(...gaps)
-    const part = raisedPart(compared)
+    const part = raisedPart(compared, leastPart[surface])
     if (part) parts.push({ surface, ...part })
     return { metres: atShare(0.5, gaps), squareMetres }
   })

@@ -2062,6 +2062,10 @@ function heightFault({ heights: { floor, ceiling, part, levels }, patches }: Sur
   const taller = ceiling && ceiling.metres - (floor?.metres ?? 0)
   if (ceiling && taller && Math.abs(taller) > mostDrift)
     return `the ceiling is ${by(taller)} ${said}, ${over(ceiling.squareMetres)}`
+  if (part?.surface === 'floor') {
+    const [high, low] = part.metres > 0 ? ['first', 'second'] : ['second', 'first']
+    return `the ${high} recording has a flat surface ${round(Math.abs(part.metres) * 100, 0)} cm above the floor, over ${round(part.squareMetres, 1)} connected square metres around ${part.at.map((v) => round(v, 1)).join(', ')} in the frame of the second, where the ${low} saw floor: large furniture, a step or another room`
+  }
   if (part)
     return `part of the ${part.surface} is ${by(part.metres)} ${said}, over ${round(part.squareMetres, 1)} connected square metres around ${part.at.map((v) => round(v, 1)).join(', ')} in the frame of the second`
   const [hole] = largest(seenPatches(patches), opened)

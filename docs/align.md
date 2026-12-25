@@ -84,14 +84,15 @@ Walls and floor cannot tell two rooms built alike apart. Only what stands in the
 | --- | --- |
 | One wall 3.5 cm or more off, or walls that make the room a different size | Refused |
 | A floor or ceiling over 8 cm higher in one recording, over most of what both saw at a fair angle, and that is at least 1.5 square metres | Refused |
-| One connected part of a floor or ceiling, 1.5 square metres or more, over 8 cm higher or lower with a sharp edge, such as a step or a lowered part | Refused |
+| One connected part of a ceiling, 1.5 square metres or more, over 8 cm higher or lower with a sharp edge, compared up to 0.7 m | Refused |
+| One connected part of a floor, 4.5 square metres or more, over 8 cm higher with a sharp edge, compared up to 0.42 m, such as half a room raised by a step. A smaller part is judged as furniture | Refused |
 | A connected piece of wall, floor or ceiling over 0.2 square metres that the other recording saw clearly past | Refused |
 | Over 0.15 square metres of wall in one piece, or 0.25 in all, that carries something else | Refused |
 | Less than 0.15 square metres of agreeing furniture | Refused |
 | Disagreeing furniture up to 0.45 of what agrees, or 0.35 of it plus 0.25 square metres when over 2.5 agree. Under 1 square metre the share falls to 0.35 | Allowed |
 | One disagreeing piece over 1 square metre, or a fifth of what agrees if that is more | Refused |
 | Pieces under 0.04 square metres | Ignored |
-| A position known only to within more than 9 cm | Refused |
+| A position known only to within more than 9 cm, not counting height. A gap in height widens the stated error, which can then be 40 cm | Refused |
 
 For example, a cluttered office may lose or gain many small things. Furniture that was only pushed counts as agreeing when the recordings share walls on all four sides. A large thing carried to another part of the room counts as disagreeing in both places, so enough other furniture has to agree. A dining table in one recording and a sofa in the other, with nothing else in common, is refused.
 
@@ -122,7 +123,7 @@ Kumo refuses many joins that are right, about four in ten here. The usual reason
 - The table is from generated scans. Real depth is harder, so compare one distance with a tape before relying on a join.
 - **Identically built rooms that share most of their furniture can still be joined.** Two hotel rooms or two offices fitted out alike look like one room in which a few things changed. The same goes for two rooms with the same furniture in the same places where only the far end, which one recording did not show, is further away. Film through the doorway between them in one recording, so that both rooms are in it.
 - **A room that differs only where one recording did not look can still be joined wrongly.** Tuning runs joined two copies that were 10 and 13 cm longer, and copies with a higher or lower ceiling that nobody had filmed. Look for `ceiling` in `notCompared`. Film all four sides and the ceiling when two rooms are built alike.
-- A ceiling that slopes in one room and not in the other does not refuse a join when less than half of it is over 8 cm off. A gap that grows evenly looks the same as drift. The same goes for a step or a lowered part that is 8 cm or less, or of which both saw under 1.5 square metres. These gaps widen the stated error when both saw enough of the surface.
+- A ceiling that slopes in one room and not in the other does not refuse a join when less than half of it is over 8 cm off. A gap that grows evenly looks the same as drift. The same goes for a step or a lowered part that is 8 cm or less, or of which both saw under 1.5 square metres of ceiling or 4.5 of floor. These gaps widen the stated error when both saw enough of the surface.
 - If the recordings drift as the phone moves, no single rigid placement is exact. The uncertainty is for the shared part. It cannot see drift that both recordings have in common, or drift further along one of them.
 - Kumo takes a wall painted a slightly different colour for a change of light, so fresh paint is not reported.
 - If a home has two identical corners and one recording saw only the wrong one, nothing in the data can show the mistake. Kumo only knows about places it was shown.
