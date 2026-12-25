@@ -48,6 +48,7 @@ const settings = {
   hinge: 0.25,
   seenPast: 0.12,
   overhead: 1.8,
+  within: 0.08,
   doorLabel: 7,
   graze: 0.3,
   clearance: 0.3,
@@ -469,6 +470,7 @@ export type Storey = Space & {
   levels: Level[]
   levelOf: Int8Array
   disagreements: Disagreement[]
+  seenThrough: SeenThrough[]
   doubted: Part[]
 }
 
@@ -794,11 +796,11 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-function sawPast(part: Part, [x, z]: Flat, spare: number, normal?: Flat) {
+function lookAcross(part: Part, [x, z]: Flat, spare: number, heights: number[], normal?: Flat) {
   const ground = floorOf(part)
   const m = part.into
   const turned = normal && [m[0] * normal[0] + m[8] * normal[1], m[2] * normal[0] + m[10] * normal[1]]
-  const looks = [0.2, 0.35, 0.5, 0.65, 0.8].map((y) => {
+  return heights.map((y) => {
     const [a, b, c] = apply(m, x, ground + y, z)
     let past = 0
     let met = 0
@@ -816,10 +818,14 @@ function sawPast(part: Part, [x, z]: Flat, spare: number, normal?: Flat) {
       if (beyond > spare) past++
       else if (beyond > -spare) met++
     }
-    return met >= past && met ? 'met' : past ? 'past' : 'unknown'
+    return { past, met }
   })
-  if (looks.filter((look) => look === 'met').length > 1) return 'met'
-  return looks.filter((look) => look === 'past').length > 1 ? 'past' : 'unknown'
+}
+
+function sawPast(part: Part, spot: Flat, spare: number, normal?: Flat) {
+  const looks = lookAcross(part, spot, spare, [0.2, 0.35, 0.5, 0.65, 0.8], normal)
+  if (looks.filter(({ past, met }) => met >= past && met).length > 1) return 'met'
+  return looks.filter(({ past, met }) => past > met).length > 1 ? 'past' : 'unknown'
 }
 
 const share = (spots: Flat[], test: (spot: Flat) => boolean) => spots.filter(test).length / spots.length
@@ -867,18 +873,17 @@ function findLeaves(parts: Part[]): Leaf[] {
     )
   const goneFrom = (part: Part, wall: WallReading, whole: Span): { span: Span; by: Part }[] =>
     parts.flatMap((other) => {
-      if (whole.to - whole.from < least) return []
+      if (other === part || whole.to - whole.from < least) return []
       const step = (whole.to - whole.from) / Math.max(3, Math.round((whole.to - whole.from) / 0.1))
       const looks = looksOf(other, part, sightAlong(point(wall, whole.from), point(wall, whole.to)), wall.normal)
       const runs: number[][] = [[]]
       for (const [n, look] of looks.entries()) look === 'met' ? runs.push([]) : runs[runs.length - 1].push(n)
       return runs.flatMap((run) => {
         const past = run.filter((n) => looks[n] === 'past')
-        const longest = other === part ? Infinity : most + 0.1
-        const own = run.length * step <= longest ? run : run.filter((n) => n >= past[0] && n <= past[past.length - 1])
+        const own = run.length * step <= most + 0.1 ? run : run.filter((n) => n >= past[0] && n <= past[past.length - 1])
         const span = { from: whole.from + own[0] * step, to: whole.from + (own[own.length - 1] + 1) * step }
-        if (!past.length || span.to - span.from > longest) return []
-        const isPast = past.length >= Math.max(3, (other === part ? 0.8 : 0.55) * own.length)
+        if (!past.length || span.to - span.from > most + 0.1) return []
+        const isPast = past.length >= Math.max(3, 0.55 * own.length)
         return isPast || wentThrough(other, [point(wall, span.from), point(wall, span.to)]) ? [{ span, by: other }] : []
       })
     })
@@ -891,12 +896,15 @@ function findLeaves(parts: Part[]): Leaf[] {
       const labelled = wall.openings.filter(
         (o) => part.source.doorFaces.includes(o.id) && !isDoorway(wall, o, 0.94) && isLeaf(o),
       )
+      const past = united(seen).flatMap((span) => goneFrom(part, wall, span))
+      const wide = united(past.map(({ span: { from, to } }) => ({ from: from - 0.15, to: to + 0.15 }))).filter(
+        ({ from, to }) => to - from > most + 0.4,
+      )
       const gone = [
         ...labelled.map(({ from, to }) => ({ span: { from, to }, by: 'label' as const })),
-        ...united(seen)
-          .flatMap((span) => goneFrom(part, wall, span))
-          .filter(({ span, by }) => {
-            if (by === part) return true
+        ...past
+          .filter(({ span }) => !wide.some((all) => shared(all, span) > 0))
+          .filter(({ span }) => {
             const inWall = span.from > wall.low.at + 0.2 || span.to < wall.high.at - 0.2
             return isLeaf(span) || (inWall && span.to - span.from >= settings.passage[0])
           }),
@@ -909,7 +917,7 @@ function findLeaves(parts: Part[]): Leaf[] {
       return gone.map(({ span: { from, to }, by }) => {
         const span = { from: from < whole.from + 0.2 ? whole.from : from, to: to > whole.to - 0.2 ? whole.to : to }
         const all = span.from === whole.from && span.to === whole.to
-        const loose = by !== 'label' && by !== part && !isLeaf({ from, to })
+        const loose = by !== 'label' && !isLeaf({ from, to })
         return { ...leaf, ends: endsOf(span), by, loose, ...(all ? {} : { cut: span }) }
       })
     }),
@@ -2518,25 +2526,30 @@ const listed = (names: string[]) => names.join(', ').replace(/, ([^,]*)$/, ' and
 
 const stood = ({ part, ends }: Leaf) => share(sightAlong(...ends), (spot) => stands(part, spot)) > 0.5
 
-export function doorSeen({ leaves, maybeDoors, parts }: Space, { openings }: Doorway) {
-  const beside = (leaf: Leaf) =>
-    openings.some(({ ends, from, to }) =>
-      [leaf.ends, [...leaf.ends].reverse()].some(([hinge, far]) =>
-        [ends, [...ends].reverse()].some(
-          ([side, other]) =>
-            gap(hinge, side) < settings.hinge + 0.1 &&
-            dot(less(far, hinge), less(other, side)) > 0.5 * gap(far, hinge) * (to - from),
-        ),
-      ),
-    )
-  const namesOf = (list: Part[]) => listed(parts.filter((part) => list.includes(part)).map((part) => part.name))
-  const isShut = (part: Part) => openings.some(({ shut }) => shut.some((s) => s.part === part && s.whole))
-  const gone = leaves.filter(
-    (leaf) => leaf.by !== leaf.part && !isShut(leaf.part) && beside(leaf) && (leaf.by === 'label' || stood(leaf)),
+const isBeside = (leaf: Leaf, { ends, from, to }: HomeOpening) =>
+  [leaf.ends, [...leaf.ends].reverse()].some(([hinge, far]) =>
+    [ends, [...ends].reverse()].some(
+      ([side, other]) =>
+        gap(hinge, side) < settings.hinge + 0.1 &&
+        dot(less(far, hinge), less(other, side)) > 0.5 * gap(far, hinge) * (to - from),
+    ),
   )
+
+function doorsBeside({ leaves }: Space, { openings }: Doorway) {
+  const isShut = (part: Part) => openings.some(({ shut }) => shut.some((s) => s.part === part && s.whole))
+  return leaves.filter(
+    (leaf) => !isShut(leaf.part) && openings.some((o) => isBeside(leaf, o)) && (leaf.by === 'label' || stood(leaf)),
+  )
+}
+
+export function doorSeen(space: Space, door: Doorway) {
+  const { maybeDoors, parts } = space
+  const { openings } = door
+  const namesOf = (list: Part[]) => listed(parts.filter((part) => list.includes(part)).map((part) => part.name))
+  const gone = doorsBeside(space, door)
   const labelled = gone.filter(({ by }) => by === 'label').map(({ part }) => part)
   const passed = gone.filter(({ by }) => by !== 'label')
-  const kept = maybeDoors.filter(beside).map(({ part }) => part)
+  const kept = maybeDoors.filter((leaf) => openings.some((o) => isBeside(leaf, o))).map(({ part }) => part)
   const partly = openings.flatMap(({ shut, walked }) =>
     shut.filter(({ part, whole }) => (!whole || walked.includes(part)) && !gone.some((l) => l.part === part) && !kept.includes(part)).map(({ part }) => part),
   )
@@ -2552,7 +2565,62 @@ export function doorSeen({ leaves, maybeDoors, parts }: Space, { openings }: Doo
   return said.length ? said.join(' ') : null
 }
 
-function findTaken({ leaves, openings }: Space): Disagreement[] {
+type SeenThrough = { wall: HomeWall; part: Part; ends: [Flat, Flat] }
+
+function findSeenThrough(walls: HomeWall[]): SeenThrough[] {
+  const isSeenPast = (wall: HomeWall, { part, normal }: WallReading, spot: Flat) => {
+    const at = dot(spot, wall.along)
+    if (wall.openings.some((o) => isOpen(o) && at > o.from - 0.1 && at < o.to + 0.1)) return false
+    const looks = lookAcross(part, spot, settings.seenPast, [0.2, 0.35, 0.5, 0.65, 0.8, 1.1, 1.4, 1.7], normal)
+    while (looks.length && !looks[looks.length - 1].met) looks.pop()
+    looks.pop()
+    const [past, met] = (['past', 'met'] as const).map((what) => looks.reduce((sum, look) => sum + look[what], 0))
+    return past > 1 && past > 0.25 * met
+  }
+  const found = walls.flatMap((wall) => {
+    const runs = wall.readings.flatMap((reading) =>
+      reading.pieces.flatMap(({ status, from, to }): SeenThrough[] => {
+        if (status !== 'observed' || to - from < settings.passage[0]) return []
+        const spots = sightAlong(point(reading, from), point(reading, to))
+        const step = (to - from) / spots.length
+        const past = spots.flatMap((spot, n) => (isSeenPast(wall, reading, spot) ? [{ from: from + n * step, to: from + (n + 1) * step }] : []))
+        return united(past)
+          .filter((run) => run.to - run.from > 0.9 * settings.passage[0])
+          .map((run) => ({ wall, part: reading.part, ends: [point(reading, run.from), point(reading, run.to)] }))
+      }),
+    )
+    return runs.length ? [runs.reduce((a, b) => (gap(...b.ends) > gap(...a.ends) ? b : a))] : []
+  })
+  return found.filter(
+    ({ ends }, n) =>
+      !found.slice(0, n).some((other) => gap(between(...ends), nearestOn(other.ends, between(...ends))) < settings.wallThickness / 2),
+  )
+}
+
+const throughSaid = ({ wall, part }: SeenThrough) =>
+  `${part.name} saw ${wall.id} and also saw something through it, so it may be glass, or open lower down`
+
+function goingRound({ seenThrough }: Storey, a: Flat, b: Flat) {
+  const met = seenThrough.find(({ wall }) => crosses(a, b, point(wall, wall.low.at), point(wall, wall.high.at)))
+  return met ? `${throughSaid(met)}. The route does not go through it` : null
+}
+
+function findTaken(space: Space, doorways: Doorway[], said: Disagreement[]): Disagreement[] {
+  const { leaves, openings } = space
+  const named = doorways.flatMap((door) => doorsBeside(space, door))
+  const shut = said.flatMap(({ about }) => openings.filter(({ id }) => about.includes(id)))
+  const labelled = leaves.filter(
+    (leaf) =>
+      leaf.by === 'label' &&
+      !named.includes(leaf) &&
+      !shut.some((o) => o.shut.some((s) => s.part === leaf.part) && isBeside(leaf, o)),
+  )
+  const places: Leaf[][] = []
+  for (const leaf of labelled) {
+    const place = places.find(([other]) => gap(between(...other.ends), between(...leaf.ends)) < 0.5)
+    if (place) place.push(leaf)
+    else places.push([leaf])
+  }
   const told: Leaf[] = []
   for (const leaf of leaves) {
     const middle = between(...leaf.ends)
@@ -2563,13 +2631,19 @@ function findTaken({ leaves, openings }: Space): Disagreement[] {
     if (told.some((other) => other.part === leaf.part && gap(between(...other.ends), middle) < 0.5)) continue
     told.push(leaf)
   }
-  return told.map((leaf) => ({
+  const byLabel = places.map((place) => ({
+    about: place.map(({ part, id }) => nameOf(part, id)),
+    at: between(...place[0].ends),
+    message: `${listed([...new Set(place.map(({ part }) => part.name))])} saw a surface here that the phone labelled a door. It is left out, so a route may go through it.`,
+  }))
+  const looked = told.map((leaf) => ({
     about: [nameOf(leaf.part, leaf.id)],
     at: between(...leaf.ends),
     message: stood(leaf)
       ? `${leaf.part.name} saw a surface as wide as a door here, and ${(leaf.by as Part).name} looked or walked through the place where it stood. It is taken for an open door and left out.`
       : `${leaf.part.name} has a wall here, and ${(leaf.by as Part).name} looked or walked through the same place below it. It is left open.`,
   }))
+  return [...byLabel, ...looked]
 }
 
 function findDisagreements({ walls, openings, parts }: Space, things: HomeThing[]): Disagreement[] {
@@ -2702,14 +2776,26 @@ export function buildStorey(parts: Part[]): Storey {
   for (const thing of things)
     thing.room = nearestRoom(space, [...spreadOver(thing.corners, 3), ...thing.corners])
   const { rooms, levels, levelOf } = nameRooms(space)
+  const doorways = findDoorways(space)
+  const said = findDisagreements(space, things)
+  const seenThrough = findSeenThrough(space.walls)
   return {
     ...space,
     things,
     rooms,
     levels,
     levelOf,
-    doorways: findDoorways(space),
-    disagreements: [...findDisagreements(space, things), ...findTaken(space)],
+    doorways,
+    seenThrough,
+    disagreements: [
+      ...said,
+      ...findTaken(space, doorways, said),
+      ...seenThrough.map((one) => ({
+        about: [one.wall.id],
+        at: between(...one.ends),
+        message: `${throughSaid(one)}. It is drawn, and no route goes through it.`,
+      })),
+    ],
     doubted: findDoubted(space.walls, parts),
   }
 }
@@ -3207,11 +3293,14 @@ function findLine(walk: Walk, starts: number[], goals: number[]) {
   return { line: null, squeezed: true, cost: findPath(walk, starts, goals).cost }
 }
 
-function straighten({ space, open, far }: Walk, path: Flat[]) {
-  const { grid, walls, jambs } = space
-  const solid = walls
+const fencesIn = ({ walls, jambs }: Space) =>
+  walls
     .flatMap((wall) => wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]))
     .concat(jambs)
+
+function straighten({ space, open, far }: Walk, path: Flat[]) {
+  const { grid } = space
+  const solid = fencesIn(space)
   const need = (a: Flat, b: Flat) => {
     let nearest = Infinity
     let unknown = 0
@@ -3268,21 +3357,37 @@ function onFloor({ space, open, far }: Walk, spot: Spot) {
   const near: { k: number; away: number }[] = []
   for (let k = 0; k < open.length; k++) {
     if (open[k] !== 2) continue
-    if (thing && spot.room >= 0 && space.room[k] >= 0 && space.room[k] !== spot.room) continue
     const at = centreOf(grid, k)
     const away = edge.reduce((least, p) => Math.min(least, gap(at, p)), Infinity)
     if (away < most) near.push({ k, away })
   }
   near.sort((p, q) => p.away - q.away || p.k - q.k)
-  if (!near.length)
+  const fences = fencesIn(space)
+  const ends = opening ? [opening, ...(opening.other ? [opening.other] : [])].map((o) => between(...o.ends)) : []
+  const reaches = ({ k }: { k: number }) => {
+    const at = centreOf(grid, k)
+    const targets = thing ? [nearestIn(thing.corners, at)] : opening ? ends.map((end) => short(at, end)) : [spot.at]
+    return targets.some((to) => !fences.some(([a, b]) => crosses(at, to, a, b)))
+  }
+  const first = near.find(reaches)
+  if (!first)
     throw refuse(
       'no_floor_seen',
-      `No floor was seen beside ${spot.text}, so a route cannot start or end there. Film the floor beside it, or give another place.`,
+      `${near.length ? `The only floor seen near ${spot.text} is on the other side of a wall` : `No floor was seen beside ${spot.text}`}, so a route cannot start or end there. Film the floor beside it, or give another place.`,
     )
-  if (!thing) return [near[0].k]
-  const beside = near.filter(({ away }) => away < near[0].away + 0.3)
+  if (!thing) return [first.k]
+  const beside = near.filter((cell) => cell.away < first.away + 0.3 && reaches(cell))
   const roomy = Math.min(4, beside.reduce((widest, { k }) => Math.max(widest, far[k]), 0))
   return beside.filter(({ k }) => far[k] >= roomy).map(({ k }) => k)
+}
+
+const short = (from: Flat, to: Flat) => between(from, to, Math.max(0, 1 - 0.02 / (gap(from, to) || 1)))
+
+function nearestIn(corners: Flat[], at: Flat): Flat {
+  const [wide, deep] = [gap(corners[0], corners[1]), gap(corners[1], corners[2])]
+  const inner = grown(corners, -Math.min(settings.within, 0.3 * Math.min(wide, deep)))
+  const sides = inner.map((corner, n) => nearestOn([corner, inner[(n + 1) % 4]], at))
+  return inside(inner, at) ? at : sides.reduce((a, b) => (gap(a, at) <= gap(b, at) ? a : b))
 }
 
 const trustedStoreys = new WeakMap<Storey, Storey[]>()
@@ -3368,7 +3473,7 @@ function routeOver(a: Spot, b: Spot) {
   })
   const missing = doubts.flat().some((d) => d === null)
   const used = [...new Set(switches.map((s) => s.part))]
-  const caution = cautionFor(space, used)
+  const caution = [cautionFor(space, used), goingRound(space, line[0], line[line.length - 1])].filter(Boolean).join('. ')
   const joinError = doubts.flat().reduce<number>((sum, d) => sum + (d ?? 0), 0)
   const spare = 0.02 * metres + planCell + joinError
   const through = space.doorways
@@ -3535,10 +3640,11 @@ function noRoute({ space, open }: Walk, a: Spot, b: Spot, cost: Float64Array, go
       if (metres < nearest.metres) nearest = { metres, at: between(here, there) }
     }
   }
+  const glass = goingRound(space, a.at, b.at)
   const nextView = `Walk from ${a.text} to ${b.text} in one recording with the phone tipped down, so the floor and every doorway on the way are filmed.`
   return refuse(
     'no_route',
-    `No floor that was seen joins ${a.text} to ${b.text}, so Kumo will not draw a route. The floor seen from each side comes closest near ${flat(nearest.at).join(', ')}, ${nearest.metres.toFixed(1)} m apart. ${nextView}`,
+    `No floor that was seen joins ${a.text} to ${b.text}, so Kumo will not draw a route. The floor seen from each side comes closest near ${flat(nearest.at).join(', ')}, ${nearest.metres.toFixed(1)} m apart. ${glass ? `${glass}. ` : ''}${nextView}`,
     { nextView, nearest: { at: flat(nearest.at), metres: round(nearest.metres, 2) } },
   )
 }

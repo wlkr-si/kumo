@@ -57,14 +57,16 @@ Each opening says which rooms it joins, its width, and whether a camera went thr
 **What was seen is drawn, and nothing goes through it.** An open door can look like a short wall, a half wall or a narrow shelf beside the doorway. Kumo does not guess which it is. It takes a surface for an open door, and leaves it out, only in two cases:
 
 - The phone labelled that surface a door.
-- Another recording that covers the place looked or walked through it.
+- Another recording that covers the place looked or walked through it, over no more than the width of a door.
 
 `door` on the opening says so and names the recording, for example "A door stood partly open in home-2. It is left out, because home-1 looked or walked through the place where it stood." Away from an opening, `disagreements` says it. Any other surface that may be a door stays where it was seen, and `door` says that something that may be a door stood there.
+
+**A recording never takes away its own wall.** When the camera saw a wall and also saw something through it, `disagreements` says that it may be glass, or open lower down. The wall stays, a route goes round it, and the route repeats the note when that wall lies between its two ends. Glass that gives the phone no depth at all is on no drawing, so a route may go through it.
 
 - An opening is open when a camera was carried through it, or when any recording saw clear floor through it. It stays open when another recording saw a closed door there, and `disagreements` says so. A surface that covers part of an opening closes only that part.
 - Carried through means that the camera went at least 0.35 m past the wall on both sides, over floor that was seen, with no wall standing where it crossed. Reaching over a counter or a half wall does not count.
 - An opening is drawn closed (`drawnClosed`) only when one recording saw a surface across all of it and none saw clear floor through it.
-- A piece of wall that a recording looked through lower down, such as the wall above a doorway, does not close the way below it.
+- A piece of wall that another recording looked through lower down, such as the wall above a doorway, does not close the way below it.
 - Where the scan stops partway along a wall and nobody saw past that place, a route does not cross the line of the wall.
 - A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it, one beside a half wall or a cupboard, or a gap from one side of a hall to the other.
 
@@ -85,6 +87,7 @@ Recordings whose floors are more than 1.6 m apart in height are drawn as separat
 `--from` and `--to` each take a room such as `Room 1` or its ID, a thing or opening ID such as `home-1/table-1`, or a point as `X,Z` in the first group.
 
 - `route` runs over floor a camera saw and through openings it saw, kept about 0.2 m or more from walls and furniture where there is room. A person is taken to need 0.4 m of width, except where a camera was carried through. A route that has to use a narrower gap says how wide it is and where, in `narrowest`. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long, and only where a camera looked through the air above it. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
+- A route to a thing ends on seen floor within 1 m of it, on the same side of every wall and half wall. When the only floor seen near it is behind a wall, Kumo says so with `no_floor_seen`. A route to an opening or a point follows the same rule.
 - `distance` is straight and level, between the middles of two things, each read in the recording its ID names. When the two are from different recordings, `joinErrorMetres` is what the join adds at those two places, [through its pivot](places.md#how-far-off-a-point-can-be). Take both IDs from one recording to leave the join out. When part of a thing was never seen and no wall limits it, `seenOnlyInPart` names it and there is no range.
 - When a join has no stated error, every length across it says "with an unknown error" and has neither `low` nor `high`.
 
