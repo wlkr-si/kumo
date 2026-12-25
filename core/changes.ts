@@ -28,6 +28,7 @@ const settings = {
   light: 1.6,
   alike: 0.65,
   uncovered: 0.25,
+  under: 0.02,
   tall: 0.08,
   skirt: 0.03,
   movedAtLeast: 0.12,
@@ -1250,6 +1251,22 @@ async function revisit({ before, after, relation }: Compared, groups: XYZ[][]) {
   }
   return groups.map((points, g) => points.map((at, k) => ({ at, was: any(was[g], k), is: any(is[g], k) })))
 }
+async function lostUnder({ before, after, relation }: Compared, groups: XYZ[][]) {
+  const still: XYZ[] = [[0, 0, 0]]
+  const was = await probe(
+    before,
+    groups.map((points) => ({ points, shifts: still })),
+  )
+  const is = await probe(
+    after,
+    groups.map((points) => ({ points: points.map(relation.toLater), shifts: still })),
+  )
+  return groups.map((points, g) => {
+    const solid = points.flatMap((_, k) => (['filled', 'hidden'].includes(stateIn(was[g], k, 0)) ? [k] : []))
+    return { solid: solid.length, lost: solid.filter((k) => stateIn(is[g], k, 0) === 'empty').length }
+  })
+}
+
 type Visit = Awaited<ReturnType<typeof revisit>>[number]
 const reached = (s: State) => s === 'empty' || s === 'filled'
 
@@ -1357,6 +1374,14 @@ const boxSamples = ({ pose, width, height, depth }: Layout['boxes'][number]): XY
     ),
   )
 
+const footOf = ({ pose, width, height, depth }: Layout['boxes'][number]): XYZ[] =>
+  [-0.35, 0, 0.35].flatMap((x) =>
+    [-0.35, 0, 0.35].map((z): XYZ => {
+      const [a, b, c] = move(pose, [x * width, -height / 2, z * depth])
+      return [a, b - settings.under, c]
+    }),
+  )
+
 function along(line: XYZ[], step: number) {
   const out: XYZ[] = []
   for (let i = 1; i < line.length; i++) {
@@ -1425,6 +1450,18 @@ export async function standings(
     compared,
     pieces.map(({ points }) => points),
   )
+  const footings = await lostUnder(
+    compared,
+    pieces.map((piece) => {
+      if ('box' in piece && piece.box) return footOf(piece.box)
+      if (!('path' in piece)) return []
+      return piece.points.flatMap((p, n): XYZ[] => {
+        const next = piece.points[n + 1] ?? piece.points[n - 1]
+        if (!next || Math.abs(next[1] - p[1]) > 0.02 || wallAt(compared, p)) return []
+        return [[p[0], p[1] - settings.under, p[2]]]
+      })
+    }),
+  )
   for (const [i, piece] of pieces.entries()) {
     const { p, points } = piece
     const title = `${p.proposal.name}, ${p.alternative.name} revision ${p.revision}`
@@ -1448,6 +1485,7 @@ export async function standings(
       for (const w of walls)
         if (w.status === 'new' && line.slice(1).some((q, n) => crosses(line[n], q, w.from, w.to)))
           reasons.push(broken(`It crosses ${w.opening ?? w.wall}, which is closed now.`))
+      if (footings[i].lost >= 4) reasons.push(again('Part of what was under it is not there any more.'))
       out.push({
         kind: 'route',
         what: `${path.name} in ${title}`,
@@ -1491,6 +1529,11 @@ export async function standings(
     const { reasons, seenAgain } = visitReasons(compared, visits[i])
     const all = [...held.reasons, ...closedAt(compared, box.centre), ...reasons, ...unsure]
     const levels = before.inventory.plan.floors.map((f) => f.height)
+    const { solid, lost } = footings[i]
+    if (lost >= 3 && lost >= 0.4 * solid && !held.reasons.some((r) => r.verdict === 'no longer holds')) {
+      const why = 'What was under it is not there any more. The later recording looked straight through.'
+      all.push(level.restsOn.length ? broken(why) : again(why))
+    }
     if (!held.restsOn.length && !levels.some((y) => Math.abs(under[1] - y) < 0.08))
       all.push(
         again('Kumo does not know what it stands on or hangs from, so it cannot tell whether that changed.'),
