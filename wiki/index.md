@@ -12,5 +12,7 @@ Orchestrator memory for plow runs. History, dated. Cite issues, PRs and commits.
 - [milestone-07](milestone-07.md) — decisions and outcome for 07 · Understand my home (closed 2026-12-25)
 - [milestone-08](milestone-08.md) — decisions and outcome for 08 · Plan my network (closed 2026-12-25)
 - [milestone-10](milestone-10.md) — decisions and outcome for 10 · Visualize possibilities (closed 2026-12-25)
+- [milestone-11](milestone-11.md) — decisions and outcome for 11 · Explore my world (closed 2026-12-25)
+- [milestone-12](milestone-12.md) — decisions and outcome for 12 · Keep it current (closed 2026-12-25)
 - [video-pipeline](video-pipeline.md) — how a time request becomes an image in each client, and the conventions to keep
 - [retros](retros.md) — what slowed or broke each issue and the fix made

@@ -23,12 +23,7 @@ Repeat the request privately on an existing, authorized office scan. Keep real i
 
 ## Delivery order
 
-Choose work by the numbered titles below. GitHub assigns milestone URLs independently of delivery order. The [tracker](https://github.com/wlkr-si/kumo/issues/1) holds current status, dependencies and proof.
-
-| Milestone | What the agent can deliver |
-| --- | --- |
-| [11 · Explore my world](https://github.com/wlkr-si/kumo/milestone/12) | A walkthrough with matching photographic and architectural views of the current and proposed home. |
-| [12 · Keep it current](https://github.com/wlkr-si/kumo/milestone/5) | A comparison across observations that identifies changes, stale plans and areas that were simply out of view. |
+Milestones 01 to 12 are done, and the owner chooses the next one. The [tracker](https://github.com/wlkr-si/kumo/issues/1) lists each with its proof.
 
 ## How the pieces fit
 
@@ -40,6 +35,6 @@ Choose work by the numbered titles below. GitHub assigns milestone URLs independ
 
 ## Completed work and backlog
 
-Milestone [10](https://github.com/wlkr-si/kumo/milestone/6) shows whether a [desk, shelf and lighting](fit.md) fit in a scanned room. Milestones [07](https://github.com/wlkr-si/kumo/milestone/4), [08](https://github.com/wlkr-si/kumo/milestone/10) and [09](https://github.com/wlkr-si/kumo/milestone/11) join recordings into [a home](home.md), [compare router layouts](network.md) across it and [list what is in it](inventory.md) with the connections that can be seen. Milestone [06](https://github.com/wlkr-si/kumo/milestone/9) answers the first demonstration above: a router [placement](proposals.md), a [checked cable route](routes.md) and the length to buy, shown on [three pictures](overlays.md). Milestone [05](https://github.com/wlkr-si/kumo/milestone/8) lets one sentence get a [plan to scale](plan.md) and two [matching views](view.md). Milestones [01](https://github.com/wlkr-si/kumo/milestone/1) through [04](https://github.com/wlkr-si/kumo/milestone/7) established [scan and video access](video.md), [continuous iPhone capture](continuous.md), [measurement and sighting answers](ask.md) and [named rooms](rooms.md) accessible to agents and the [3D viewer](view.md). Use a KUMO/1 keyframe scan for the first planning work.
+Milestone [12](https://github.com/wlkr-si/kumo/milestone/5) says [what changed](changes.md) between two scans and which plans still hold. Milestone [11](https://github.com/wlkr-si/kumo/milestone/12) [walks through a home](walk.md) as it is and with proposed changes. Milestone [10](https://github.com/wlkr-si/kumo/milestone/6) shows whether a [desk, shelf and lighting](fit.md) fit in a scanned room. Milestones [07](https://github.com/wlkr-si/kumo/milestone/4), [08](https://github.com/wlkr-si/kumo/milestone/10) and [09](https://github.com/wlkr-si/kumo/milestone/11) join recordings into [a home](home.md), [compare router layouts](network.md) across it and [list what is in it](inventory.md) with the connections that can be seen. Milestone [06](https://github.com/wlkr-si/kumo/milestone/9) answers the first demonstration above: a router [placement](proposals.md), a [checked cable route](routes.md) and the length to buy, shown on [three pictures](overlays.md). Milestone [05](https://github.com/wlkr-si/kumo/milestone/8) lets one sentence get a [plan to scale](plan.md) and two [matching views](view.md). Milestones [01](https://github.com/wlkr-si/kumo/milestone/1) through [04](https://github.com/wlkr-si/kumo/milestone/7) established [scan and video access](video.md), [continuous iPhone capture](continuous.md), [measurement and sighting answers](ask.md) and [named rooms](rooms.md) accessible to agents and the [3D viewer](view.md). Use a KUMO/1 keyframe scan for the first planning work.
 
 [Deferred issues](https://github.com/wlkr-si/kumo/issues?q=is%3Aissue%20is%3Aopen%20label%3Adeferred) preserve the fixed-camera, key-finding and archive work, wider continuous-format support and remaining inspection improvements. Revisit them when a specific user request needs them.
