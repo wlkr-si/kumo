@@ -24,6 +24,7 @@ export type SpaceVersion = Version & {
   uncertaintyMetres: number | null
   uncertaintyDegrees: number | null
   pivot: number[] | null
+  against?: string | null
 }
 export type Source = {
   id: string
@@ -69,6 +70,7 @@ export type Proposed = Range & { by: Author; evidence: string } & (
         uncertaintyMetres: number | null
         uncertaintyDegrees: number | null
         pivot?: number[] | null
+        against?: string | null
       }
   )
 
@@ -297,7 +299,7 @@ export function turned(yawDegrees: number, [x, y, z]: number[]) {
   return rigid([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, x, y, z, 1])
 }
 
-const move = (m: number[], [x, y, z]: number[]) =>
+export const move = (m: number[], [x, y, z]: number[]) =>
   [0, 1, 2].map((row) => tidy(m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12]))
 
 const multiply = (a: number[], b: number[]) =>
@@ -306,7 +308,7 @@ const multiply = (a: number[], b: number[]) =>
     return tidy([0, 1, 2, 3].reduce((sum, k) => sum + a[k * 4 + row] * b[column + k], 0))
   })
 
-function invert(m: number[]) {
+export function invert(m: number[]) {
   const axes = [0, 4, 8].map((at) => m.slice(at, at + 3))
   const back = axes.map((axis) => -dot(axis, m.slice(12, 15)))
   return [0, 1, 2].flatMap((row) => [...axes.map((axis) => axis[row]), 0]).concat(back, 1).map(tidy)
@@ -322,13 +324,14 @@ function valueIn(p: Proposed | ClockVersion | SpaceVersion) {
         uncertaintyMetres: (p as SpaceVersion).uncertaintyMetres,
         uncertaintyDegrees: (p as SpaceVersion).uncertaintyDegrees,
         pivot: (p as SpaceVersion).pivot ?? null,
+        ...((p as SpaceVersion).against ? { against: (p as SpaceVersion).against } : {}),
       }
 }
 
 function centred(proposed: Proposed): Proposed {
   if (proposed.kind !== 'space') return proposed
   const { transform, pivot } = proposed
-  if (!transform) return { ...proposed, pivot: null }
+  if (!transform) return { ...proposed, pivot: null, against: null }
   return { ...proposed, pivot: (pivot ?? transform.slice(12, 15)).map(tidy) }
 }
 
@@ -409,6 +412,65 @@ export function addMapping(link: Link, proposed: Proposed, target: string | null
   return { changed: true, version }
 }
 
+type Trail = Pick<Link, 'recordingId' | 'space'>
+export type Stale = { against: string; recordingId: string | null; correctedBy: string | null }
+
+const holderOf = (recordings: Trail[], id: string) =>
+  recordings.find((r) => r.space.some((v) => v.id === id))
+
+export function restsOn(recordings: Trail[], recordingId: string) {
+  const met = new Set<string>()
+  const waiting = [recordingId]
+  for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+    if (met.has(id)) continue
+    met.add(id)
+    for (const { against } of current(recordings.find((r) => r.recordingId === id)?.space ?? [])) {
+      const holder = against && holderOf(recordings, against)
+      if (holder) waiting.push(holder.recordingId)
+    }
+  }
+  return met
+}
+
+export function requireAgainst(recordings: Trail[], recordingId: string, against: string) {
+  const holder = holderOf(recordings, against)
+  if (!holder || !current(holder.space).some((v) => v.id === against))
+    throw refuse(
+      'mapping_not_found',
+      `There is no current space mapping ${against} in this place to stand on. See ./kumo places history.`,
+    )
+  if (restsOn(recordings, holder.recordingId).has(recordingId))
+    throw refuse(
+      'circular_alignment',
+      'That mapping rests on this recording, so this would rest each on the other. Nothing was changed. Correct the other recording instead.',
+    )
+}
+
+const after = (holder: Trail, version: SpaceVersion) => holder.space.find((v) => v.replaces === version.id)
+const placing = (v: SpaceVersion) =>
+  JSON.stringify([v.transform, v.uncertaintyMetres, v.uncertaintyDegrees, v.pivot, v.from, v.to])
+
+export function staleJoin(recordings: Trail[], version: Pick<SpaceVersion, 'against'>): Stale | null {
+  const met = new Set<string>()
+  for (let against = version.against; against && !met.has(against); ) {
+    met.add(against)
+    const holder = holderOf(recordings, against)
+    let base = holder?.space.find((v) => v.id === against)
+    if (!holder || !base) return { against, recordingId: null, correctedBy: null }
+    for (let next = after(holder, base); next; next = after(holder, base)) {
+      if (placing(next) !== placing(base))
+        return { against, recordingId: holder.recordingId, correctedBy: next.id }
+      base = next
+    }
+    against = base.against
+  }
+  return null
+}
+
+export function staleIn(recordings: Trail[], link: Trail) {
+  return current(link.space).reduce<Stale | null>((stale, v) => stale ?? staleJoin(recordings, v), null)
+}
+
 const reasons: Record<string, (kind: Kind) => string> = {
   unlinked: () => 'This recording is unlinked from the place.',
   no_recording_frame: () => 'This recording has no camera pose, so it has no frame to align.',
@@ -475,13 +537,13 @@ const up = (n: number) => Math.ceil(n * 1e9 - 1e-3) / 1e9 || 0
 
 type Doubt = Pick<SpaceVersion, 'uncertaintyMetres' | 'uncertaintyDegrees' | 'pivot'>
 
-function reach({ uncertaintyMetres, uncertaintyDegrees, pivot }: Doubt, placed: number[]) {
+export function reach({ uncertaintyMetres, uncertaintyDegrees, pivot }: Doubt, placed: number[]) {
   if (uncertaintyMetres === null || uncertaintyDegrees === null || pivot === null) return null
   const lever = Math.hypot(...placed.map((v, i) => v - pivot[i]))
   return up(uncertaintyMetres + 2 * lever * Math.sin((Math.min(uncertaintyDegrees, 180) * Math.PI) / 360))
 }
 
-const added = (a: number | null, b: number | null) => (a === null || b === null ? null : up(a + b))
+export const added = (a: number | null, b: number | null) => (a === null || b === null ? null : up(a + b))
 
 export function mapSpace(link: Link, time?: number, version?: string) {
   const found = spaceAt(link, time, version)
@@ -606,7 +668,8 @@ function isVersion(v: ClockVersion & SpaceVersion, kind: Kind) {
   return (
     (v.transform === null ? v.pivot === null : isRigid(v.transform) && centre) &&
     numberOrNull(v.uncertaintyMetres) &&
-    numberOrNull(v.uncertaintyDegrees)
+    numberOrNull(v.uncertaintyDegrees) &&
+    (v.against === undefined || textOrNull(v.against))
   )
 }
 

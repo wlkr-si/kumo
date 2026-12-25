@@ -39,6 +39,8 @@ import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, sav
 import { open as openRoom } from './open.ts'
 import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
+import { align } from './align.ts'
+import { home } from './home.ts'
 import { plan } from './plan.ts'
 import { places } from './places.ts'
 import { proposal } from './proposal.ts'
@@ -62,6 +64,9 @@ const usage = [
   '          | map-clock|map-space PLACE RECORDING | history PLACE | combine PLACE A B]',
   '          Recordings of one place, with versioned time and space mappings. map-space takes',
   '          --pivot X,Y,Z and combine takes --point X,Y,Z for a bound at that point. See docs/places.md.',
+  '  ./kumo places align PLACE RECORDING --to RECORDING [--save [--dry-run] [--mapping ID]]',
+  '          Work out how two overlapping scans fit together, checked at places kept out of the fit. Writes',
+  '          nothing without --save. Exit 1 no_overlap, ambiguous_alignment or weak_overlap. See docs/align.md.',
   '  ./kumo describe FILE [--frame N | --time S]  Streams, issues and available operations',
   '  ./kumo frame FILE NEW_IMAGE --time S  Save the image shown at S seconds (.jpg for KUMO, .png for video)',
   '  ./kumo companion RECORDING STREAM NEW_FILE --time S  Save the pose, calibration, tracking, depth or',
@@ -79,6 +84,9 @@ const usage = [
   '          Box and zoom corners are inclusive pixels from the top left of the upright image.',
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
+  '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--json]  Several recordings on one',
+  '          plan with rooms, openings, gaps and a route along the floor. SPOT is a room, a thing ID or X,Z.',
+  '          Exit 1 no_route or rooms_not_joined. See docs/home.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
@@ -793,10 +801,11 @@ async function mcp(argv: string[]) {
 }
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
+  home,
   overlay,
   picture,
   plan,
-  places,
+  places: (argv) => (argv[0] === 'align' ? align(argv.slice(1)) : places(argv)),
   proposal,
   inventory,
   object,
