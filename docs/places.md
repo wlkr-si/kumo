@@ -54,6 +54,8 @@ Run the same command again. It adds a version that names the one it replaces, an
 
 `--from` and `--to` limit a mapping to part of the recording, in its own seconds, ending before `--to`. A correction keeps the limits it replaces unless you give new ones, and `--whole` removes them. A camera that was bumped at 40 seconds gets `--to 40` on its old mapping, then a second mapping with `--from 40`. Current mappings of one kind cannot overlap. Name one with `--mapping ID` when Kumo cannot tell which you mean.
 
+A space mapping can stand on another recording's mapping, because it was worked out [by fitting the two together](align.md). `against` holds the exact version, such as `space-1a2b3c4d@1`. `align --save` fills it in, and `--against VERSION` gives it by hand. When that other mapping is moved, this one becomes stale: `show`, `list` and `combine` add `stale` with the version that corrected it, the command that made the correction lists `nowStale`, and [a home plan](home.md) no longer uses it. Align it again to refresh it. A mapping may not stand on one that rests on itself (`circular_alignment`). Mappings without `against` stand on their own, and files from an earlier Kumo read as before.
+
 `--dry-run` on `create`, `link`, `unlink`, `map-clock` and `map-space` shows the result and writes nothing. `unlink` keeps the mappings, and linking again restores them.
 
 ## Read it back
@@ -89,6 +91,7 @@ The saved file is a snapshot and includes the paths of your recordings, so treat
 | `place_not_found`, `recording_not_linked` | Check `./kumo places`, then create the place or link the recording |
 | `no_recording_frame` | The recording has no camera pose. Leave its space unknown |
 | `unknown_alignment` | Add a space mapping to each recording you want to combine |
+| `stale_alignment` | The recording to align to is stale. Align that one again first |
 | `not_rigid`, `invalid_time`, `out_of_range` | Fix the value. A time needs its zone |
 | `overlapping_validity`, `ambiguous_mapping`, `mapping_not_found`, `version_not_found` | See `./kumo places history` and name the mapping |
 | `recording_conflict` | The file is not the recording linked under that ID. Give the right file, or link this one to another place |

@@ -2,9 +2,11 @@ import { fileURLToPath } from 'node:url'
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
+import { briefNetwork, renderNetwork } from '../cli/network.ts'
 import { correctThings, listThings, matchThings, showThings, thingAt, traceCable } from '../cli/inventory.ts'
 import { briefObjects } from '../cli/object.ts'
 import { checkLayouts, placeLayouts } from '../cli/fit.ts'
@@ -31,6 +33,7 @@ import { RecordingError, Refusal } from '../core/recording.ts'
 import { wordedDetail } from '../core/fit.ts'
 import { looks, presets } from '../core/render.ts'
 import { briefRoute } from '../core/route.ts'
+import { floorMaterials, wallMaterials } from '../core/network.ts'
 import { axes } from '../core/size.ts'
 import type { XYZ } from '../core/capture.ts'
 
@@ -41,10 +44,12 @@ const instructions = [
   '- Where everything is, and what is connected to what: list_things, name each thing you recognise with correct_things, then trace_cable from the thing asked about.',
   '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
+  '- How rooms connect, a route or distance across them, and where a better view is needed: draw_home with every room, or a place.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
   '- Try a change: read_proposals, create_proposal.',
   '- How much cable, or is a path free: create_proposal with the path, then check_route. Say its say lines and everything in attention. Unknown is never clear, and nothing found does not mean it can be installed.',
-  '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage, because Kumo cannot judge that.',
+  '- Plan an installation: make one proposal with an alternative for each of at least two places the equipment could go, joining each path to the equipment and to what it serves, and keeping paths 0.02 m off surfaces. Run check_route on every one, and count blocked and unknown against a place. Say which you chose and why, what counted against the others, and what would change your choice, using only what a check or a picture showed. If a path is blocked or mostly unknown, move it and check again, or call the plan conditional and name what is missing. Ask where power and the network come in if the scan does not show them. Give the length with its rises, the slack and what to buy. Never say or hint that a place, or a height, is better for signal or coverage unless plan_network estimated it.',
+  '- Where routers should go, or Wi-Fi coverage: draw_home for the rooms and IDs, then plan_network with at least two layouts and a proposal name, then show_proposal for the place of each router. Show the coverage picture. Say estimated in every sentence about coverage. "Cannot rank" is an answer: pass on what decides it and how to settle it, and never choose for coverage then. Give the cable lengths, what is missing, and ask where the internet comes in if nobody said.',
   '- Show where a proposal goes: show_proposal, which marks it on the plan, a view and a photograph. Put all three in your reply and say what is hidden.',
   '- Will a product fit, or show me a desk, shelf or light there: read the link or document yourself, take wall and object IDs from draw_plan, then place_products with every number as printed, then show_layouts. Pass on the answer word for each layout exactly, fits, does not fit or cannot tell, and never turn cannot tell into yes or into probably. Say what would settle it. Ask only for what needs lists.',
   'The person may not see pictures in tool results. Put each one you use in your reply as ![what it shows](file), with file exactly as returned, and say whether it is drawn (plan), rendered (view) or a photograph. If file is null, say it could not be kept.',
@@ -745,6 +750,95 @@ function createServer() {
       attempt(async () => {
         const { jpeg, brief } = await renderBrief(await scanOf(room))
         return show('plan', 'drawn', jpeg, brief)
+      }),
+  )
+  server.registerTool(
+    'draw_home',
+    {
+      description:
+        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo works out how recordings fit together; nothing is saved. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. join_in_doubt means a route or distance would rest on such a join: say so and pass on nextView. A door seen shut or partly open in one recording does not block a route when another recording looked or walked past it: mention it. door_in_the_way means no recording did: name the recordings and pass on nextView. A route with narrowest is too narrow for a person there. Say sizes and errors as say words them; seenOnlyInPartIn means that recording did not see the whole thing. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. If it refuses with still_comparing, call it again the same way. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
+      annotations,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        rooms: z.array(room).min(1).max(12).optional(),
+        from: z.string().optional(),
+        to: z.string().optional(),
+      }),
+    },
+    (request) =>
+      attempt(async () => {
+        const { jpeg, path: _, ...home } = await renderHome(request, undefined, 90)
+        return show('home', 'drawn', jpeg, home)
+      }),
+  )
+  const site = z
+    .union([z.string(), z.strictObject({ recording: z.string(), at: spot })])
+    .describe('A thing or room ID from draw_home such as "home-1/table-1", "x,z" in the group of the plan the other places are in, or {recording, at: [x, y, z]} in the coordinates of one recording.')
+  const network = {
+    targets: z
+      .array(z.union([z.string(), z.strictObject({ at: site, name: z.string().optional(), within: z.number().optional() })]))
+      .optional()
+      .describe('Areas that matter, such as "Room 2", or the floor within metres of a place.'),
+    equipment: z
+      .strictObject({ band: z.enum(['2.4', '5', '6']).optional(), powerDbm: z.number().optional(), antennaDbi: z.number().optional() })
+      .optional()
+      .describe('Assumed as 5 GHz, 20 dBm and 0 dBi unless given.'),
+    entry: z
+      .strictObject({ at: site, height: z.number().optional(), known: z.enum(['seen', 'told', 'assumed']).optional() })
+      .optional()
+      .describe('Where the internet comes in, and how you know. Leave it out if nobody knows.'),
+  }
+  server.registerTool(
+    'plan_network',
+    {
+      description:
+        'Compare 2 to 4 layouts of routers in a home by estimated coverage, cable length and what is in the way of the cable, with one map each. Everything about coverage is estimated from distance and walls, never measured: use that word. Kumo tries each wall as plasterboard, brick and concrete each door open and shut, and moves each recording within the error of its join. ranking.result is ranked only when one layout wins whatever those are and nothing it rests on is unknown or contradicted, otherwise cannot_rank with the reason, what decides it and how to settle it. Say the say lines. Every layout gets the same targets, equipment and entry, or it is refused. The router without a backhaul is wired to the entry, the others to it by cable or wireless. If several have none, Kumo picks the one that needs least cable. A router on a thing stands on top of it; at a bare point give its height above the floor. Give walls only when a person said or a photograph shows what one is made of. readings are what a phone measured: pass them as given, with the place of the router that was heard. Report each difference, never blend the two. Made-up readings and other bands never confirm anything. proposal saves the places and cables of each layout for show_proposal, listed in saved. Rooms are numbered by the recordings given, so pass the same rooms as to draw_home. If it refuses with still_comparing, call it again the same way.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        place: z.string().optional().describe('Place name or ID from list_places.'),
+        rooms: z.array(room).min(1).max(12).optional(),
+        ...network,
+        layouts: z.array(
+          z.strictObject({
+            name: z.string(),
+            routers: z.array(
+              z.strictObject({ name: z.string().optional(), at: site, height: z.number().optional(), backhaul: z.enum(['cable', 'wireless']).optional() }),
+            ),
+            ...network,
+          }),
+        ),
+        walls: z
+          .array(z.strictObject({ id: z.string().describe('Wall ID, or "all".'), is: z.array(z.enum(wallMaterials)), because: z.string() }))
+          .optional()
+          .describe('Two statements about one wall that disagree are refused with wall_told_twice: ask the person which is right.'),
+        readings: z
+          .array(
+            z.strictObject({
+              at: site,
+              height: z.number().optional(),
+              router: site,
+              routerHeight: z.number().optional(),
+              time: z.string(),
+              device: z.string(),
+              band: z.enum(['2.4', '5', '6']),
+              dbm: z.number(),
+              synthetic: z.boolean().optional(),
+            }),
+          )
+          .optional(),
+        floors: z
+          .strictObject({ is: z.array(z.enum(floorMaterials)), because: z.string() })
+          .optional()
+          .describe('What the floors between storeys are, only when a person said.'),
+        enoughDbm: z.number().optional(),
+        receiverHeight: z.number().optional().describe('Height of the phone above the floor in metres, 1 unless given.'),
+        proposal: z.string().optional().describe('Name to save the layouts under, for show_proposal.'),
+      }),
+    },
+    ({ place, rooms, proposal, ...request }) =>
+      attempt(async () => {
+        const answer = await renderNetwork({ place, rooms, proposal, network: request }, undefined, 90)
+        return show('network', 'drawn', answer.jpeg, briefNetwork(answer))
       }),
   )
   server.registerTool(

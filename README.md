@@ -9,6 +9,8 @@ Kumo gives AI agents the ability to see, understand and plan changes to the phys
 - **See your room.** Scan it with a LiDAR iPhone and AirDrop the scan to your Mac. `./kumo open "my office"` shows it [in 3D](docs/view.md), in full colour, with the ceiling out of the way.
 - **Ask an AI about it.** [Connect Claude, ChatGPT, Codex, Gemini or Cursor](docs/connect.md) in one step, then ask it to [draw your office to scale with two views](docs/ask.md#ask-for-a-drawing), whether something fits or where you last saw your keys.
 - **Draw it from above.** `./kumo plan "my office" office.png` makes [a plan to scale](docs/plan.md) with sizes, and marks what the scan did not see.
+- **Compare places for routers.** `./kumo network` shows the [estimated coverage and cable of each layout](docs/network.md), and says when what your walls are made of decides which is better.
+- **See how rooms connect.** `./kumo home` fits overlapping scans into [one plan of your home](docs/home.md), with a route between rooms and where you need a better view.
 - **Get a picture back.** `./kumo view "my office" room.png` [draws the room](docs/view.md#get-a-picture-without-a-window) from above, from inside or from any place you choose, without opening a window.
 - **Check the answer.** Each length comes with a likely range and the marked picture, and opens in the room where it was measured.
 - **Find out what is connected.** `./kumo inventory` [lists every separate thing](docs/inventory.md), follows a cable from one to the next and says where it lost sight of it.
@@ -48,7 +50,7 @@ Drag to turn, scroll to zoom and use the slider to lower the height that is show
 2. Allow camera access. Wait for **Tracking**, tap the record button and walk a slow arc around a desk for 15–30 seconds. Keep some of the previous view in sight. Tap stop.
 3. Use **Share recording** to AirDrop the file to your Mac. Keep a private backup. Recordings contain full camera images, including objects outside a later crop.
 
-KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Kumo also reads ordinary H.264 MP4 and MOV clips for images and timing. They cannot be measured without a scan or a known length. Automatic object search and alignment across recordings are planned.
+KUMO/1 stores up to five synchronized images per second, processed ARKit depth and confidence, camera calibration, pose and a final mesh when available. The views **Camera**, **Mesh**, **Depth** and **Signal** all save the same observations. Shiny, thin, hidden or moving surfaces can be missing. Kumo also reads ordinary H.264 MP4 and MOV clips for images and timing. They cannot be measured without a scan or a known length. Two scans that overlap [fit together without picks or labels](docs/align.md). Automatic object search is planned.
 
 ## Work with a recording
 
