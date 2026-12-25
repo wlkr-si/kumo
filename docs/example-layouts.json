@@ -1,0 +1,228 @@
+{
+  "note": "Invented products for trying ./kumo fit. Nothing here can be bought. Places fit the generated office.",
+  "products": {
+    "desk": {
+      "name": "Halden desk",
+      "kind": "desk",
+      "invented": true,
+      "source": {
+        "title": "Invented specification sheet for the Halden desk",
+        "read": "2026-12-24"
+      },
+      "unit": "cm",
+      "size": {
+        "width": {
+          "value": 140,
+          "words": "Width: 140 cm"
+        },
+        "depth": {
+          "value": 70,
+          "words": "Depth: 70 cm"
+        },
+        "height": {
+          "value": 74,
+          "words": "Height: 74 cm"
+        }
+      },
+      "clearUnder": {
+        "height": {
+          "value": 70.5,
+          "words": "Clear height under the top: 70.5 cm"
+        }
+      },
+      "parts": [
+        {
+          "name": "top",
+          "at": [
+            0,
+            70.5,
+            0
+          ],
+          "size": [
+            140,
+            3.5,
+            70
+          ],
+          "words": "Top 3.5 cm thick",
+          "colour": "#c49a6c"
+        },
+        {
+          "name": "left leg frame, front",
+          "at": [
+            4,
+            0,
+            60
+          ],
+          "size": [
+            5,
+            70.5,
+            5
+          ],
+          "words": "Steel legs 5 x 5 cm, 4 cm in from each end",
+          "colour": "#3a3d40"
+        },
+        {
+          "name": "left leg frame, back",
+          "at": [
+            4,
+            0,
+            5
+          ],
+          "size": [
+            5,
+            70.5,
+            5
+          ],
+          "words": "Steel legs 5 x 5 cm, 4 cm in from each end",
+          "colour": "#3a3d40"
+        },
+        {
+          "name": "right leg frame, front",
+          "at": [
+            131,
+            0,
+            60
+          ],
+          "size": [
+            5,
+            70.5,
+            5
+          ],
+          "words": "Steel legs 5 x 5 cm, 4 cm in from each end",
+          "colour": "#3a3d40"
+        },
+        {
+          "name": "right leg frame, back",
+          "at": [
+            131,
+            0,
+            5
+          ],
+          "size": [
+            5,
+            70.5,
+            5
+          ],
+          "words": "Steel legs 5 x 5 cm, 4 cm in from each end",
+          "colour": "#3a3d40"
+        }
+      ],
+      "seated": true,
+      "colour": "#c49a6c",
+      "material": "oak top, dark steel legs"
+    },
+    "shelf": {
+      "name": "Halden wall shelf",
+      "kind": "shelf",
+      "invented": true,
+      "source": {
+        "title": "Invented specification sheet for the Halden wall shelf",
+        "read": "2026-12-24"
+      },
+      "size": {
+        "width": {
+          "value": "47 1/4 in",
+          "words": "47 1/4 in wide"
+        },
+        "depth": {
+          "value": "9 in",
+          "words": "9 in deep"
+        },
+        "height": {
+          "value": "1 1/2 in",
+          "words": "1 1/2 in thick"
+        }
+      },
+      "colour": "#c49a6c",
+      "material": "oak"
+    },
+    "strip": {
+      "name": "RGB light strip",
+      "kind": "light",
+      "invented": true,
+      "source": {
+        "title": "Invented specification sheet for a light strip",
+        "read": "2026-12-24"
+      },
+      "unit": "mm",
+      "size": {
+        "width": {
+          "value": 1000,
+          "words": "Length 1000 mm"
+        },
+        "depth": {
+          "value": 10,
+          "words": "10 mm wide"
+        },
+        "height": {
+          "value": 4,
+          "words": "4 mm thick"
+        }
+      },
+      "light": {
+        "colour": "#7a5cff"
+      }
+    }
+  },
+  "layouts": [
+    {
+      "name": "by the window",
+      "place": [
+        {
+          "id": "desk",
+          "product": "desk",
+          "where": {
+            "wall": "wall-2",
+            "near": [
+              -2.3,
+              0.45
+            ],
+            "gap": 0.22
+          }
+        },
+        {
+          "id": "shelf",
+          "product": "shelf",
+          "where": {
+            "above": "table-1",
+            "gap": 0.95
+          }
+        },
+        {
+          "id": "light",
+          "product": "strip",
+          "where": {
+            "under": "shelf"
+          }
+        }
+      ]
+    },
+    {
+      "name": "same place",
+      "place": [
+        {
+          "id": "desk",
+          "product": "desk",
+          "where": {
+            "instead": "table-1"
+          }
+        },
+        {
+          "id": "shelf",
+          "product": "shelf",
+          "where": {
+            "above": "desk",
+            "gap": 0.5
+          }
+        },
+        {
+          "id": "light",
+          "product": "strip",
+          "where": {
+            "under": "shelf"
+          }
+        }
+      ]
+    }
+  ]
+}

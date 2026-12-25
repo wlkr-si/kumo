@@ -52,7 +52,7 @@ Give the scan's path or its [room name or ID](rooms.md), then the proposal's nam
 }
 ```
 
-Everything is in metres in the recording's own frame, Y up.
+Everything is in metres in the recording's own frame, Y up. A layout made with [`fit`](fit.md) also holds each item's `product`, how its place was worked out in `where`, what it `rests` on or against, and `takeOut`, the scanned things it takes away. Moving such an item by hand drops its `where`. An older Kumo lists a proposal with these fields as damaged.
 
 | Field | Meaning |
 | --- | --- |

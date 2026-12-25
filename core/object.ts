@@ -117,8 +117,14 @@ const noMesh = (recordingId: string) =>
     { recordingId },
   )
 
-const points = (set: ObjectSet, t: number): XYZ[] =>
-  [0, 3, 6].map((k) => Array.from(set.corners.subarray(9 * t + k, 9 * t + k + 3)) as XYZ)
+function points({ corners: c }: ObjectSet, t: number): XYZ[] {
+  const i = 9 * t
+  return [
+    [c[i], c[i + 1], c[i + 2]],
+    [c[i + 3], c[i + 4], c[i + 5]],
+    [c[i + 6], c[i + 7], c[i + 8]],
+  ]
+}
 function cross(set: ObjectSet, t: number): XYZ {
   const [a, b, c] = points(set, t)
   const u = b.map((v, k) => v - a[k]),
@@ -363,6 +369,9 @@ function wallFaces(set: ObjectSet, walls: Wall[]) {
     const start: XYZ = [from.at[0], 0, from.at[1]]
     for (let t = 0; t < set.total; t++) {
       if (faces[t] || notWall.includes(set.label[t])) continue
+      const { corners: c } = set
+      const off = (c[9 * t] - start[0]) * facing[0] + (c[9 * t + 2] - start[2]) * facing[1]
+      if (!(Math.abs(off) <= settings.wallPlane)) continue
       const inPlane = points(set, t).every((p) => {
         const at = along(p, start, run)
         return (
@@ -470,10 +479,41 @@ function doubtful(set: ObjectSet, things: Thing[], doubt: Doubts[], claimed: num
   }
 }
 
+const found = new WeakMap<Scan, Promise<ObjectSet>>()
+const plans = new WeakMap<Scan, ReturnType<typeof observePlan>>()
+
+export function planOf(opened: OpenedScan, scan: Scan) {
+  let plan = plans.get(scan)
+  if (!plan) {
+    plan = observePlan(opened, scan)
+    plans.set(scan, plan)
+    plan.catch(() => plans.delete(scan))
+  }
+  return plan
+}
+
+export function objectsOf(opened: OpenedScan, scan: Scan) {
+  let set = found.get(scan)
+  if (!set) {
+    set = findObjects(opened, scan)
+    found.set(scan, set)
+    set.catch(() => found.delete(scan))
+  }
+  return set
+}
+
 export async function readObjects(opened: OpenedScan, scan: Scan): Promise<ObjectSet> {
+  const set = { ...(await objectsOf(opened, scan)) }
+  set.observed = new Uint8Array(set.total)
+  const owned = set.objects.flatMap((object) => object.triangles)
+  await observe(scan, set, owned)
+  return set
+}
+
+async function findObjects(opened: OpenedScan, scan: Scan): Promise<ObjectSet> {
   if (!scan.meshes.length) throw noMesh(opened.recordingId)
   const things = await roomThings(scan)
-  const plan = await observePlan(opened, scan)
+  const plan = await planOf(opened, scan)
   if (plan.issues.some((issue) => issue.code === 'missing_mesh')) throw noMesh(opened.recordingId)
   const { damaged, ...mesh } = await readMesh(scan)
   const set: ObjectSet = {
@@ -544,7 +584,6 @@ export async function readObjects(opened: OpenedScan, scan: Scan): Promise<Objec
     })
   }
   for (let t = 0; t < set.total; t++) if (set.owner[t] >= 0) set.owner[t] = kept[set.owner[t]]
-  await observe(scan, set, owned.flat())
   return set
 }
 

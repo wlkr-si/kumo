@@ -285,11 +285,11 @@ function wantedAlternatives(value: unknown) {
   const taken = new Set<string>()
   return value.map((entry) => {
     const e = (entry ?? {}) as Record<string, unknown>
-    const extra = Object.keys(e).find((k) => !['name', 'from', 'equipment', 'points', 'paths'].includes(k))
+    const extra = Object.keys(e).find((k) => !['name', 'from', 'equipment', 'points', 'paths', 'takeOut'].includes(k))
     if (extra !== undefined)
       throw new Refusal(
         'invalid_document',
-        `An alternative has an unknown field "${extra}". Use name, from, equipment, points, paths.`,
+        `An alternative has an unknown field "${extra}". Use name, from, equipment, points, paths, takeOut.`,
         'request',
       )
     const name = proposalName(e.name, 'alternative')
@@ -406,6 +406,7 @@ export type Revising = {
   equipment?: unknown
   points?: unknown
   paths?: unknown
+  takeOut?: unknown
   edits?: unknown
 }
 
@@ -418,7 +419,7 @@ export async function reviseProposal(
 ) {
   const whole = Object.values(lists).some((v) => v !== undefined)
   if (whole === (edits !== undefined))
-    throw invalid('Give either edits, or one or more of equipment, points and paths to replace.')
+    throw invalid('Give either edits, or one or more of equipment, points, paths and takeOut to replace.')
   return withRoom(input, async ({ opened, scan, recording }) => {
     const read = await find(query, recording)
     const source = findAlternative(read, wanted)
@@ -447,7 +448,7 @@ export async function reviseProposal(
         alternative.revisions.push({ revision, createdAt: new Date().toISOString(), ...document })
         await save(proposal.id, alternative.id, alternative)
       }
-      const { equipment, points, paths } = changed ? document : current
+      const { equipment, points, paths, takeOut } = changed ? document : current
       return {
         changed,
         proposal: named(proposal),
@@ -458,6 +459,7 @@ export async function reviseProposal(
         equipment,
         points,
         paths,
+        ...(takeOut ? { takeOut } : {}),
         ...(dryRun && changed ? {} : { reference: referenceTo(proposal, alternative, revision) }),
       }
     })
@@ -528,6 +530,7 @@ export async function showProposal(
           equipment: r.equipment,
           points: r.points,
           paths: r.paths,
+          ...(r.takeOut ? { takeOut: r.takeOut } : {}),
           geometry: geometryOf(r),
           reference: referenceTo(proposal, a, r.revision),
         }
