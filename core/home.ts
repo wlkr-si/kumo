@@ -3464,6 +3464,35 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
   return routeOver(a, b)
 }
 
+export const mayBeGlass = 'Nobody walked through it while recording, so it may be glass.'
+const isUnwalked = ({ walked, openings }: Doorway) => !walked.length && openings.some((o) => o.kind !== 'window' && isOpen(o))
+const isThrough = (line: Flat[], { openings }: Doorway) =>
+  line.slice(1).some((to, n) => openings.some((o) => crosses(line[n], to, ...o.ends)))
+const walkedOnly = new WeakMap<Storey, Storey>()
+
+function withoutUnwalked(space: Storey): Storey {
+  const known = walkedOnly.get(space)
+  if (known) return known
+  const [right, down] = [space.right.slice(), space.down.slice()]
+  const ends = space.doorways.filter(isUnwalked).flatMap(({ openings }) => openings.map((o) => o.ends))
+  for (const [p, q] of ends) fence(space.grid, right, down, p, q, wallMark)
+  const without = { ...space, right, down, jambs: [...space.jambs, ...ends] }
+  walkedOnly.set(space, without)
+  return without
+}
+
+function walkedLine(space: Storey, a: Spot, b: Spot, line: Flat[]) {
+  if (!space.doorways.some((door) => isUnwalked(door) && isThrough(line, door))) return null
+  const walk = walkable(withoutUnwalked(space))
+  try {
+    const found = findLine(walk, onFloor(walk, a), onFloor(walk, b))
+    return found.line && !found.squeezed ? found.line : null
+  } catch (error) {
+    if (error instanceof Refusal) return null
+    throw error
+  }
+}
+
 function routeOver(a: Spot, b: Spot) {
   if (a.storey !== b.storey)
     throw refuse(
@@ -3474,12 +3503,13 @@ function routeOver(a: Spot, b: Spot) {
   const space = a.storey
   const walk = walkable(space)
   const [starts, goals] = [onFloor(walk, a), onFloor(walk, b)]
-  const { line, squeezed, cost } = findLine(walk, starts, goals)
+  const { line: shortest, squeezed, cost } = findLine(walk, starts, goals)
   if (squeezed) {
     const door = doorInTheWay(walk, a, b, starts, goals)
     if (door) throw door
   }
-  if (!line) throw noRoute(walk, a, b, cost, goals[0])
+  if (!shortest) throw noRoute(walk, a, b, cost, goals[0])
+  const line = (squeezed ? null : walkedLine(space, a, b, shortest)) ?? shortest
   const legs = line.slice(1).map((to, n) => ({ from: line[n], to }))
   const samples = legs.flatMap(({ from, to }, leg) => {
     const count = Math.max(1, Math.round(gap(from, to) / 0.01))
@@ -3522,11 +3552,13 @@ function routeOver(a: Spot, b: Spot) {
       return { door, at }
     })
     .sort((p, q) => p.at - q.at)
+  const glass = passes.filter(({ door }) => isUnwalked(door)).map(({ door }) => door.id)
+  const warned = glass.length ? `. It goes through ${listed(glass)}. ${mayBeGlass}`.replace(/\.$/, '') : ''
   return {
     metres: round(metres),
     low: missing ? null : round(metres - spare),
     high: missing ? null : round(metres + spare),
-    say: `${metres.toFixed(2)} m along the floor${missing ? `, ${unknownError}` : `, likely ${(metres - spare).toFixed(2)} to ${(metres + spare).toFixed(2)} m`}${narrow ? `. It is only about ${narrow.metres.toFixed(2)} m wide near ${narrow.at.join(', ')}, which is too narrow to walk through` : ''}${caution ? `. ${caution}` : ''}`,
+    say: `${metres.toFixed(2)} m along the floor${missing ? `, ${unknownError}` : `, likely ${(metres - spare).toFixed(2)} to ${(metres + spare).toFixed(2)} m`}${narrow ? `. It is only about ${narrow.metres.toFixed(2)} m wide near ${narrow.at.join(', ')}, which is too narrow to walk through` : ''}${caution ? `. ${caution}` : ''}${warned}`,
     from: a.text,
     to: b.text,
     line,
@@ -3548,7 +3580,7 @@ function routeOver(a: Spot, b: Spot) {
     }),
     through: passes.map(({ door }) => {
       const seen = doorSeen(space, door)
-      return { id: door.id, walked: door.walked.length > 0, ...(seen ? { door: seen } : {}) }
+      return { id: door.id, walked: door.walked.length > 0, ...(isUnwalked(door) ? { note: mayBeGlass } : {}), ...(seen ? { door: seen } : {}) }
     }),
     unknown: unknown.map((u) => ({ ...u, metres: round(u.metres) })).filter((u) => u.metres >= 0.02),
     ...(narrow ? { narrowest: narrow } : {}),
@@ -3979,7 +4011,7 @@ function describeStorey(storey: Storey) {
             ? { note: 'Both sides are the same room.' }
             : door.walked.length
               ? {}
-              : { note: 'Nobody walked through it while recording, so it may be glass.' }),
+              : { note: mayBeGlass }),
         ...(doorSeen(storey, door) ? { door: doorSeen(storey, door) } : {}),
         at: flat(between(...main.ends)),
       }
