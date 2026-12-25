@@ -21,7 +21,7 @@ Give a [place](places.md) or the rooms to join, as in [`home`](home.md). The rec
 
 ## Stops
 
-Each room gets one to four looks, from at most two places, until the things listed in it and most of its seen walls are in a picture. There is a stop before and in each doorway or other opening, and more along the way, 1.5 m above the floor and looking where one walks. When a proposed thing would show in none of them, a stop that looks at it is added. `say` names what is in no picture.
+Each room gets one to four looks, from at most two places, until the things listed in it and most of its seen walls are in a picture. After the first, a look that would show only bare wall is left out. There is a stop before and in each doorway or other opening, and more along the way, 1.5 m above the floor and looking where one walks. When a proposed thing would show in none of them, a stop that looks at it is added. `say` names a thing as in no picture only when next to nothing of it shows in any stop. It does not mention a thing that is cut off by the edge of a view.
 
 The strip holds up to 12 stops. When there are more, `notInStrip` lists the ones to ask for by number.
 
@@ -47,13 +47,13 @@ Both looks use one camera and one scale. Only the last is a photograph, and ever
 
 **The two looks agree on what was seen.** At every pixel the recorded points decide: where they show nothing, both looks are hatched, and where nobody saw whether a wall or a side is there, neither look shows what lies beyond it. A place counts as seen up to about 10 cm past the last recorded point, and gaps smaller than that are not hatched. A place that only a frame or two caught can be hatched, because stray points are left out.
 
-A block is a box round what was seen, so its sides are straighter than the real ones and it can cover a little air. Things too small or unclear for [the home plan](home.md) get a block too when they stand free, with an ID such as `seen-1`. `simplified` lists the blocks, how many parts each has, and the small things left out. A doorway whose top was never seen is drawn open up to 1.95 m.
+A block is a box round what was seen, so its sides are straighter than the real ones and it can cover a little air. A thing that is not a box, such as an L-shaped counter, is cut into up to eight, so that none stands on floor that was seen. Things too small or unclear for [the home plan](home.md) get a block too when they stand free, with an ID such as `seen-1`. `simplified` lists the blocks, how many parts each has, and the small things left out. A doorway whose top was never seen is drawn open up to 1.95 m.
 
-What a layout takes out or moves is cleared from every recording that saw it. What it hid is hatched, unless a camera saw it from elsewhere. The picture clears what stands on it too. [The fit check](fit.md#the-pictures) decides whether it can really go. A moved thing is drawn as a plain block at its new place.
+What a layout takes out or moves is cleared from every recording that saw it. What it hid is hatched, unless a camera saw it from elsewhere. The picture clears what stands on it too, and `say` names each of those with its size and height. [The fit check](fit.md#the-pictures) decides whether it can really go. A moved thing is drawn as a plain block at its new place.
 
 When recordings are joined, `say` and the caption give the error of the join once it is over 3 cm: walls and things from two recordings can be that far out of line in one picture. A caption names only the recordings that show in it.
 
-When a later recording saw that a thing was gone, it is left out and `say` names it. A door that stood open is a tan panel where the scan saw it. It is left out where another recording looked or walked through that place, as on the home plan.
+When a later recording looked through most of where a thing stood, it is gone: it is left out and `say` names it. A door that stood open is a tan panel where the scan saw it. It is left out where another recording looked or walked through that place, as on the home plan.
 
 ## The answer
 
@@ -71,6 +71,9 @@ Sentences name a room and a kind of thing, and the JSON has the IDs. They mentio
 This was checked on generated homes against their exact shapes, with noise, half open doors and clutter, not on a measured real home. No walk drew a doorway shut or a wall where there was none, apart from edges: the side of a doorway can be a few centimetres off, and about 1 in 14 was more than 5 cm off, 32 cm at worst. The answer says so whenever the scan shows that side. A sparse part of a wall can be hatched although a frame saw it from a flat angle.
 
 - Glass and mirrors are drawn as the phone saw them, so a mirror can look like an opening.
+- Taking out a desk also clears a wall shelf or the top of a bookcase that the scan joined to it. They are hatched although they were recorded.
+- A ceiling and the space round wall cabinets can have hatching where a camera did see them, up to about 7% of a view.
+- A screen, a shelf over it and a bookcase beside it can be one block when the scan joins them, and a table with things under it can be drawn solid.
 - A sloped ceiling is violet, because the simple model only has flat ones.
 - Colours in the simple look are the average of what was scanned. Proposed colours and light are illustrative.
 - A route is for walking and does not promise that the way is clear at every height.

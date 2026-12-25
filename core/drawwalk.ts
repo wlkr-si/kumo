@@ -142,7 +142,7 @@ function keyRow(keys: Key[], y: number, size: number, width: number): Mark[] {
   return marks
 }
 
-export type Told = { recordings: string[]; layouts: string[]; taken: string; joined: string }
+export type Told = { recordings: string[]; layouts: string[]; taken: string; along: string; joined: string }
 
 function shorten(text: string, size: number, width: number, bold = false) {
   if (textWidth(text, size, bold) <= width) return text

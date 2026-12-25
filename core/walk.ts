@@ -1,4 +1,4 @@
-import { describeCamera, lookAt, type PerspectiveCamera, project, resized } from './camera.ts'
+import { describeCamera, lookAt, type PerspectiveCamera, placeAt, project, resized } from './camera.ts'
 import { type Scan, transform as apply, type XYZ } from './capture.ts'
 import { cleared, clearing, paint, type Shape, shapesOf } from './drawfit.ts'
 import {
@@ -48,6 +48,10 @@ const settings = {
   dense: 0.35,
   enough: 0.004,
   looks: 4,
+  furnished: 0.005,
+  pictured: 0.0006,
+  recorded: 10,
+  fragment: 0.15,
   stand: 0.3,
   strip: 12,
 }
@@ -86,6 +90,7 @@ export type Scene = {
   lines: Line[]
   spots: { id: string; name: string; at: XYZ }[]
   taken: HomeThing[]
+  along: HomeThing[]
   gone: { thing: HomeThing; by: Part }[]
 }
 
@@ -93,6 +98,10 @@ const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] *
 const flatDot = (a: Flat, b: Flat) => a[0] * b[0] + a[1] * b[1]
 const gap = (a: Flat, b: Flat) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const mix = (a: Flat, b: Flat, t: number): Flat => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+const isAtWall = ({ along, normal, offset, low, high }: HomeWall, [x, , z]: XYZ, by: number) => {
+  const run = flatDot([x, z], along)
+  return Math.abs(flatDot([x, z], normal) - offset) < by && run > low.at - by && run < high.at + by
+}
 const tidy = (v: number, places = 3) => Number(v.toFixed(places)) + 0
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1]
 export const listed = (names: string[]) => names.join(', ').replace(/, ([^,]*)$/, ' and $1')
@@ -119,15 +128,28 @@ function inHome(part: Part, cloud: RoomCloud): RoomCloud {
 
 const recorded = (part: Part) => part.source.plan.recordedAt
 
-function goneSince({ things }: Storey) {
+type Piece = { part: Part; cloud: RoomCloud }
+
+function goneSince({ things, walls }: Storey, pieces: Piece[]) {
   return things.flatMap((thing) => {
     const last = thing.readings.map(({ part }) => recorded(part)).sort().at(-1) as string
     const by = thing.missingIn.find((part) => recorded(part) > last)
-    return by ? [{ thing, by }] : []
+    if (!by) return []
+    let [empty, there] = [0, 0]
+    for (const { part, cloud } of pieces) {
+      if (!thing.readings.some((r) => r.part === part)) continue
+      const surfaces = surfacesOf(cloud)
+      for (let n = 0; n < surfaces.count; n++) {
+        const { at, normal } = surfaces.entry(n)
+        if (!within({ ...thing, bottom: thing.bottom + 0.05 }, at, 0.03) || walls.some((wall) => isAtWall(wall, at, 0.08))) continue
+        const { past, met } = looked([by], at, normal)
+        if (past > met) empty++
+        else if (met) there++
+      }
+    }
+    return empty + there > 10 && empty < 2 * there ? [] : [{ thing, by }]
   })
 }
-
-type Piece = { part: Part; cloud: RoomCloud }
 
 function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): { cloud: RoomCloud; from: Uint8Array } {
   const { leaves, openings, parts } = storey
@@ -242,11 +264,10 @@ function placed(shape: Shape, m: number[]): Shape {
 }
 
 export async function buildScene(storey: Storey, sources: Source[], layouts: Layout[]): Promise<Scene> {
-  const gone = goneSince(storey)
   const taken = new Set<HomeThing>()
   const clouds = new Map(sources.map(({ part, cloud }) => [part, cloud]))
   const onWallFace = (at: XYZ, facing: Flat) =>
-    storey.walls.some((wall) => Math.abs(flatDot([at[0], at[2]], wall.normal) - wall.offset) < 0.08 && flatDot(facing, wall.normal) > 0.8)
+    storey.walls.some((wall) => isAtWall(wall, at, 0.08) && flatDot(facing, wall.normal) > 0.8)
   const strip = (part: Part, goes: (p: XYZ, at: XYZ, facing: Flat) => boolean) => {
     const cloud = clouds.get(part) as RoomCloud
     const { positions: p, normals: n } = cloud
@@ -261,6 +282,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     const made = cleared({ look: 'colour', cloud }, { test: (own) => gone.has(own.join(' ')) })
     if (made.look === 'colour') clouds.set(part, made.cloud)
   }
+  const along = new Set<HomeThing>()
   const clear = async (part: Part, document: Document) => {
     const { opened, scan } = sources.find((s) => s.part === part) as Source
     const cleaner = clearing(await roomFor(opened, scan), document)
@@ -271,6 +293,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
       const m = product(part.into, other.placement.transform)
       strip(other, (p, at, facing) => cleaner.test(other === part ? p : apply(m, ...p)) && !isWall(at, facing))
     }
+    for (const thing of own) if (thing.readings.some((r) => r.part === part && cleaner.carried.includes(r.id))) along.add(thing)
     return cleaner.ids
   }
   const remains = (thing: HomeThing) => {
@@ -294,6 +317,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     }
   }
   const pieces = sources.map(({ part }) => ({ part, cloud: inHome(part, clouds.get(part) as RoomCloud) }))
+  const gone = goneSince(storey, pieces)
   const { cloud, from } = merged(storey, pieces, gone)
   const surfaces = surfacesOf(cloud)
   const without = new Set([...taken, ...gone.map(({ thing }) => thing)])
@@ -313,6 +337,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     ),
     spots: drawn.flatMap(({ m, geometry }) => geometry.points.map(({ id, label, at }) => ({ id, name: label, at: apply(m, ...at) }))),
     taken: [...taken],
+    along: [...along],
     gone,
   }
 }
@@ -545,13 +570,17 @@ function goalsIn(storey: Storey, { massing, surfaces }: Scene, room: number): Go
 
 function showsIn(camera: PerspectiveCamera, scene: Scene, { things, walls }: Goals) {
   const small = cellSized(camera, 96)
-  const { depth } = drawMassing(small, scene.massing)
+  const { depth, on } = drawMassing(small, scene.massing)
+  const { faces } = scene.massing
+  const sizes = new Map<string, number>()
+  for (const n of on) if (n >= 0 && faces[n].of === 'block') sizes.set(faces[n].id, (sizes.get(faces[n].id) ?? 0) + 1)
   const clear = (at: XYZ) => {
     const spot = project(small, at)
     return !!spot?.inside && depth[Math.min(small.height - 1, Math.round(spot.y)) * 96 + Math.min(95, Math.round(spot.x))] > spot.depth - 0.15 - 0.03 * spot.depth
   }
   const eye = camera.pose.slice(12, 15)
   return {
+    furnished: things.some(({ thing }) => (sizes.get(thing.id) ?? 0) > settings.furnished * on.length),
     things: things.filter(({ spots }) => spots.filter(clear).length > 1).map(({ thing }) => thing),
     walls: walls.flatMap(({ at, normal }, n) => (dot(eye.map((v, k) => v - at[k]), normal) > 0 && clear(at) ? [n] : [])),
   }
@@ -604,14 +633,20 @@ function looksIn(storey: Storey, scene: Scene, room: number, line: Flat[], alrea
       things: shown.things.filter((thing) => !things.has(thing)),
       walls: shown.walls.filter((n) => !walls.has(n)).length / total,
     })
-    const open = options.filter(({ place }) => places.size < 2 || places.has(place))
+    const open = options.filter((option) => {
+      if (places.size > 1 && !places.has(option.place)) return false
+      if (!made.length) return true
+      const gain = fresh(option)
+      if (gain.things.length) return true
+      return gain.walls >= 0.12 && walls.size <= 0.8 * total && (option.shown.furnished || !goals.things.length)
+    })
     let best: { option: (typeof options)[number]; score: number; gain: ReturnType<typeof fresh> } | null = null
     for (const option of open) {
       const gain = fresh(option)
       const score = 0.25 * gain.things.length + gain.walls + 0.05 * (option.shown.walls.length / total) + (places.has(option.place) ? 0.03 : 0)
       if (!best || score > best.score + 1e-9) best = { option, score, gain }
     }
-    if (!best || (made.length && !best.gain.things.length && (best.gain.walls < 0.12 || walls.size > 0.8 * total))) break
+    if (!best) break
     const { option, gain } = best
     places.add(option.place)
     for (const thing of option.shown.things) things.add(thing)
@@ -621,12 +656,53 @@ function looksIn(storey: Storey, scene: Scene, room: number, line: Flat[], alrea
   return made
 }
 
+const bodyOf = (thing: Solid): Solid => ({ ...thing, bottom: Math.min(thing.bottom, thing.top - 0.1) + 0.05 })
+export const measuredWidth = 480
+type Evidence = { things: Set<HomeThing>; agreement: ReturnType<typeof agreementAt> }
+const evidence = new WeakMap<Scene, { landmarks: Landmark[]; at: Map<string, Evidence> }>()
+
+export function evidenceAt(storey: Storey, scene: Scene, { camera, shot }: Station, shown?: Shown): Evidence {
+  const known = evidence.get(scene) ?? { landmarks: findLandmarks(storey, scene), at: new Map<string, Evidence>() }
+  evidence.set(scene, known)
+  const key = JSON.stringify(shot)
+  const found = known.at.get(key)
+  if (found) return found
+  const small = cellSized(camera, measuredWidth)
+  const scan = shown ?? look(small, { ...scene, shapes: [] }).detailed
+  const { is, depth, width } = scan
+  const boxes = scene.massing.blocks.filter(({ listed: own }) => own).map(({ thing }) => ({ thing, box: bodyOf(thing) }))
+  const counts = new Map<HomeThing, number>()
+  for (let k = 0; k < is.length; k++) {
+    if (is[k] !== cellIs.seen) continue
+    const at = placeAt(small, k % width, Math.floor(k / width), depth[k])
+    if (storey.walls.some((wall) => isAtWall(wall, at, 0.03))) continue
+    for (const { thing, box } of boxes) if (within(box, at, 0.03)) counts.set(thing, (counts.get(thing) ?? 0) + 1)
+  }
+  const things = new Set([...counts].filter(([, count]) => count > settings.pictured * is.length).map(([thing]) => thing))
+  const made = { things, agreement: agreementAt(camera, known.landmarks, scan, joinDoubt(storey.parts)) }
+  known.at.set(key, made)
+  return made
+}
+
+const beside = (a: Solid, b: Solid, by: number) => {
+  const spots = (solid: Solid) => solid.corners.flatMap((c, n) => [0, 0.25, 0.5, 0.75].map((t) => mix(c, solid.corners[(n + 1) % 4], t)))
+  const touches = (one: Solid, other: Solid) => spots(one).some(([x, z]) => within({ ...other, bottom: -Infinity, top: Infinity }, [x, 0, z], by))
+  return touches(a, b) || touches(b, a)
+}
+
 export function thingsMissed(storey: Storey, scene: Scene, stations: Station[]) {
-  return storey.rooms.flatMap((_, room) => {
-    const goals = goalsIn(storey, scene, room)
-    const shown = new Set(stations.flatMap(({ camera }) => showsIn(camera, scene, goals).things))
-    return goals.things.filter(({ thing }) => !shown.has(thing)).map(({ thing }) => thing)
-  })
+  const shown = new Set(stations.flatMap((station) => [...evidenceAt(storey, scene, station).things]))
+  const { surfaces, massing } = scene
+  const missed = massing.blocks
+    .filter(({ thing, listed: known }) => known && thing.room >= 0 && !shown.has(thing) && ![...shown].some((other) => beside(thing, other, settings.fragment)))
+    .map(({ thing }) => thing)
+  const recorded = missed.map(() => 0)
+  if (missed.length)
+    for (let n = 0; n < surfaces.count; n++) {
+      const { at } = surfaces.entry(n)
+      for (const [k, thing] of missed.entries()) if (within(bodyOf(thing), at, 0.03)) recorded[k]++
+    }
+  return missed.filter((_, k) => recorded[k] >= settings.recorded).sort((a, b) => a.room - b.room)
 }
 
 export function stationsAlong(storey: Storey, scene: Scene, { routes, stops, apart }: ReturnType<typeof findRoutes>): Station[] {
@@ -922,13 +998,16 @@ export function findLandmarks(storey: Storey, { cloud, massing }: Scene): Landma
       const scan: XYZ = [(c * other.normal[1] - d * wall.normal[1]) / under, y, (d * wall.normal[0] - c * other.normal[0]) / under]
       add(`${wall.id} and ${other.id}`, 'wall corner', [x, y, z], scan)
     }
-  for (const { thing: { id, kind: called, outline }, main: thing, listed: known } of massing.blocks) {
+  for (const { thing: { id, kind: called, outline }, main: thing, more, listed: known } of massing.blocks) {
+    const level = more.filter((one) => Math.abs(one.top - thing.top) < 0.1)
     if (!known || (outline?.length && thing.corners === massing.blocks.find((b) => b.main === thing)?.thing.corners)) continue
     const { from, u, v, wide, deep } = boxOf(thing)
     if (Math.min(wide, deep) < 0.3) continue
     for (const [n, corner] of thing.corners.entries()) {
       const near = nearPoints(cloud, [corner[0], thing.top, corner[1]], 0.45)
       const signs = [n === 1 || n === 2 ? 1 : -1, n > 1 ? 1 : -1]
+      const outside = (a: number, b: number): XYZ => [corner[0] + u[0] * a * signs[0] + v[0] * b * signs[1], thing.top, corner[1] + u[1] * a * signs[0] + v[1] * b * signs[1]]
+      if (level.some((one) => [outside(0.05, -0.05), outside(-0.05, 0.05)].some((at) => within(one, at, 0.02)))) continue
       const own: [number, number, number][] = []
       for (let k = 0; k < near.count; k++) {
         const [x, y, z] = near.at(k)
