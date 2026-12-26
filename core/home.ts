@@ -1,4 +1,7 @@
-import { type Alignment, inPlace } from './align.ts'
+import { type Alignment, type Candidate, inPlace } from './align.ts'
+import type { Overlap } from './overlap.ts'
+import { reversedGap, reversedViews } from './registration.ts'
+import { storeySeparation } from './walkframes.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
 import { spoken } from './brief.ts'
 import { roomSurface } from './geometry.ts'
@@ -18,7 +21,6 @@ import { type OpenedScan, Refusal, sha256 } from './recording.ts'
 const settings = {
   views: 120,
   viewColumns: 80,
-  storey: 1.6,
   sameWall: 0.12,
   meetingWall: 0.06,
   strayWall: 0.2,
@@ -84,6 +86,13 @@ export type Refused = {
   message: string
   nextView: string | null
   look?: { frame: number; at: number[] }
+  comparison?: {
+    from: string
+    to: string
+    candidates?: Candidate[]
+    check?: Overlap
+    heightDifferenceMetres?: number
+  }
 }
 export type Compared = { found: Alignment } | { refused: Refused }
 export type Join = {
@@ -280,15 +289,15 @@ export async function joinRecordings(
     }
     const order = [
       'ambiguous_alignment',
-      'walls_disagree',
       'heights_disagree',
+      'walls_disagree',
       'contents_disagree',
       'weak_overlap',
       'no_overlap',
     ]
     const rank = ({ code }: Refused) => (order.indexOf(code) + order.length) % order.length
     failures.sort((a, b) => rank(a) - rank(b))
-    if (failures[0]?.code === 'ambiguous_alignment' || !fits.length) {
+    if (!fits.length || failures[0]?.code === 'ambiguous_alignment' || failures[0]?.code === 'heights_disagree') {
       if (failures[0] && (!refusedBy.has(index) || rank(failures[0]) < rank(refusedBy.get(index) as Refused)))
         refusedBy.set(index, failures[0])
       return null
@@ -332,7 +341,7 @@ export async function joinRecordings(
 }
 
 function turnedRound(found: Alignment): Alignment {
-  const { transform, uncertainty, from, to, overlap, frames, sampled } = found
+  const { transform, uncertainty, from, to, overlap, frames, sampled, runnerUp } = found
   const into = invert(transform)
   return {
     ...found,
@@ -343,6 +352,9 @@ function turnedRound(found: Alignment): Alignment {
     uncertainty: { ...uncertainty, pivot: move(into, uncertainty.pivot) },
     overlap: { ofFrom: overlap.ofTo, ofTo: overlap.ofFrom },
     frames: { from: frames.to, to: frames.from },
+    ...(found.walk
+      ? { walk: { ...found.walk, ...reversedViews(found.walk, into), localGap: reversedGap(found.walk.localGap) } }
+      : {}),
     sampled: { from: sampled.to, to: sampled.from },
     disagreeing: found.disagreeing.map(({ at, seenIn }) => ({
       at: move(into, at),
@@ -353,7 +365,9 @@ function turnedRound(found: Alignment): Alignment {
       metres,
       seenIn: seenIn === 'from' ? ('to' as const) : ('from' as const),
     })),
-    runnerUp: null,
+    runnerUp: runnerUp
+      ? { ...runnerUp, transform: invert(runnerUp.transform), yawDegrees: -runnerUp.yawDegrees }
+      : null,
   }
 }
 
@@ -2889,23 +2903,34 @@ export type Home = {
   joins: Join[]
 }
 
+function storeyBasis({ plan, eyes }: HomeSource) {
+  if (plan.floors.length || plan.heights.floor != null) return 'floor'
+  return eyes.length ? 'camera' : 'unknown'
+}
+
+function estimatedGround({ eyes }: HomeSource) {
+  if (!eyes.length) return 0
+  const heights = eyes.map((e) => e.at[1]).sort((a, b) => a - b)
+  return heights[(heights.length - 1) >> 1] - 1.4
+}
+
 export async function buildHome(groups: Group[], joins: Join[], sources: Map<string, HomeSource>): Promise<Home> {
   const built = groups.map(({ frame, members }) => {
     const parts = members.map((member): Part => {
       const source = sources.get(member.recordingId) as HomeSource
       const { heights, floors, grid } = source.plan
       const areas = floors.map((_, n) => grid.level.reduce((sum, l, k) => sum + Number(l === n && grid.state[k] === cellState.floor), 0))
-      const eyes = source.eyes.map((e) => e.at[1])
-      const ground = floors[areas.indexOf(Math.max(...areas))]?.height ?? heights.floor ?? Math.min(...eyes) - 1.4
+      const ground = floors[areas.indexOf(Math.max(...areas))]?.height ?? heights.floor ?? estimatedGround(source)
       return { ...member, source, ground, into: invert(member.placement.transform) }
     })
-    const high = (part: Part) => apply(part.placement.transform, 0, part.ground, 0)[1]
     const storeys: Part[][] = []
-    for (const part of [...parts].sort((a, b) => high(a) - high(b))) {
+    const known = parts.filter((p) => storeyBasis(p.source) !== 'unknown')
+    for (const part of known.sort((a, b) => floorOf(a) - floorOf(b))) {
       const last = storeys.at(-1)
-      if (last && high(part) - high(last[0]) < settings.storey) last.push(part)
+      if (last && floorOf(part) - floorOf(last[0]) < storeySeparation) last.push(part)
       else storeys.push([part])
     }
+    for (const part of parts) if (storeyBasis(part.source) === 'unknown') storeys.push([part])
     return {
       frame,
       storeys: storeys.map((list) => buildStorey(list.sort((a, b) => a.index - b.index))),
@@ -3716,7 +3741,15 @@ function noRoute({ space, open }: Walk, a: Spot, b: Spot, cost: Float64Array, go
   )
 }
 
-export type BetterView = { number: number; at: Flat[]; group: number; why: string; film: string }
+export type BetterView = {
+  number: number
+  at: Flat[]
+  group: number
+  storey: number
+  why: string
+  film: string
+  recordingId?: string
+}
 
 function blobs({ grid, room, parts, floorBy }: Storey) {
   const met = new Uint8Array(room.length)
@@ -3746,27 +3779,65 @@ export function betterViews(home: Home): BetterView[] {
   const views: Omit<BetterView, 'number'>[] = []
   const title = (room: HomeRoom) => `Room ${room.number}`
   for (const [group, { storeys }] of home.groups.entries()) {
-    const own = storeys.flatMap((s) => s.parts.map((p) => p.recordingId))
-    for (const join of home.joins)
-      if (join.apart?.nextView && own.includes(join.recordingId)) {
-        const room = storeys[0].rooms[0]
+    const parts = storeys.flatMap((s) => s.parts)
+    const floors = storeys.map(({ parts }) => {
+      const measured = parts.filter((p) => storeyBasis(p.source) === 'floor')
+      const heights = (measured.length ? measured : parts.filter((p) => storeyBasis(p.source) === 'camera'))
+        .map(floorOf)
+        .sort((a, b) => a - b)
+      return heights[(heights.length - 1) >> 1] ?? Infinity
+    })
+    const floorAt = (y: number) => {
+      let index = -1
+      for (const [n, height] of floors.entries()) {
+        if (y < height - settings.sameLevel || y > height + settings.overhead) continue
+        if (index !== -1) return -1
+        index = n
+      }
+      return index
+    }
+    for (const join of home.joins) {
+      const storey = storeys.findIndex((s) => s.parts.some((p) => p.recordingId === join.recordingId))
+      if (storey < 0) continue
+      if (join.apart?.nextView) {
+        const room = storeys[storey].rooms[0]
         const look = lookedAt(home, join.apart)
         views.push({
           group,
+          storey,
           at: room ? [room.middle] : [],
           why: `${join.name} is not joined to ${join.apart.from}.`,
           film: `${join.apart.nextView}${look?.say ? ` ${look.say}` : ''}`,
         })
       }
+      const gap = join.found?.walk?.localGap
+      if (!gap) continue
+      const part = parts.find((p) => p.recordingId === join.recordingId)
+      const other = parts.find((p) => p.recordingId === join.found?.to)
+      if (!part || !other) continue
+      const [x, y, z] = apply(part.placement.transform, ...gap.from.at)
+      const level = floorAt(y)
+      if (level < 0 || level !== floorAt(apply(other.placement.transform, ...gap.to.at)[1])) continue
+      if (cellAt(storeys[level].grid, [x, z]) < 0) continue
+      views.push({
+        group,
+        storey: level,
+        recordingId: join.recordingId,
+        at: [[x, z]],
+        why: `The walks put nearby details about ${Math.round(100 * gap.metres)} cm apart.`,
+        film: 'Measure here or film this spot and a fixed corner in one pass.',
+      })
+    }
   }
   for (const [group, { storeys }] of home.groups.entries())
-    for (const storey of storeys) {
+    for (const [index, storey] of storeys.entries()) {
       for (const { rooms, openings, walked } of storey.doorways) {
         const known = rooms.filter((n) => n >= 0)
         if (known.length !== 1 || (openings[0].kind === 'door' && walked.length)) continue
         const { kind, ends } = openings[0]
         views.push({
           group,
+          storey: index,
           at: [between(...ends)],
           why: `What is past this ${kind === 'door' ? 'door' : 'opening'} in ${title(storey.rooms[known[0]])} was never recorded.`,
           film: 'Walk through it while recording, starting a few steps before it.',
@@ -3780,6 +3851,7 @@ export function betterViews(home: Home): BetterView[] {
         const beside = near && near.away < 1 ? ` beside the ${near.t.kind}` : ''
         views.push({
           group,
+          storey: index,
           at: [blob.at],
           why: `About ${blob.metres.toFixed(1)} m² of floor in ${title(storey.rooms[blob.room])} was never seen${beside}.`,
           film: `Film down at it from another side${beside ? `, over or past the ${near.t.kind}` : ''}.`,
@@ -3793,6 +3865,7 @@ export function betterViews(home: Home): BetterView[] {
         if (at.length)
           views.push({
             group,
+            storey: index,
             at,
             why: `The scan stops partway along ${at.length === 1 ? 'a wall' : 'the walls'} of ${title(storey.rooms[n])}${at.length === 1 ? '' : ` at ${at.length} ends`}.`,
             film: `Follow ${at.length === 1 ? 'that wall to its corner' : 'each one to its corner'}.`,
@@ -3827,35 +3900,63 @@ function lookInside(storey: Storey, n: number) {
 
 const endWords = { corner: 'corner', edge: 'end', open: 'scan stops', crossing: 'may go on' }
 
-function checkedSay({ residual: { heldOut }, walls }: Alignment) {
+function checkedSay({ residual: { heldOut }, walls, walk }: Alignment) {
   const { places, found, medianMetres, worstMetres } = heldOut
+  if (walk && medianMetres !== null) {
+    const gap = walk.localGap
+    const nearby = gap
+      ? ` A cluster of ${gap.landmarks} features differs by about ${Math.round(100 * gap.metres)} cm. Check frame ${gap.from.frame} here and ${gap.to.frame} in the other walk before relying on this area.`
+      : ''
+    return `Held-out depth agrees in ${walk.regions} regions. The median gap on matching surfaces is ${Math.round(medianMetres * 1000)} mm, with 90% within ${Math.ceil(walk.p90Metres * 1000)} mm.${nearby}`
+  }
   const checked =
     medianMetres === null || worstMetres === null
       ? 'No place could be kept out of the fit to check it.'
       : `Checked at ${places} places kept out of the fit, of which ${found} fitted, ${Math.round(medianMetres * 1000)} mm off in the middle and ${Math.round(worstMetres * 1000)} mm at worst.`
-  const left = walls.notCompared
+  const left = walls?.notCompared ?? []
   return left.length ? `${checked} The ${left.join(' and the ')} could not be compared.` : checked
 }
 
 export function describeHome(home: Home) {
   const { groups, joins } = home
   const views = betterViews(home)
+  const parts = groups.flatMap((g, index) =>
+    g.storeys.flatMap((s, n) => s.parts.map((part) => {
+      const basis = storeyBasis(part.source)
+      return {
+        recordingId: part.recordingId,
+        group: index + 1,
+        placement: {
+          transform: part.placement.transform,
+          uncertainty: part.placement.uncertainty,
+          storey: n + 1,
+          storeyBasis: basis,
+          floorMetres: basis === 'floor' ? round(floorOf(part)) : null,
+        },
+      }
+    })),
+  )
   return {
     kind: 'home' as const,
     units: 'metres' as const,
     joins: joins.map(({ recordingId, name, how, to, found, evidence, stale, apart }) => {
       const doubt = found?.uncertainty
+      const placed = parts.find((part) => part.recordingId === recordingId)
       return {
         recording: name,
         recordingId,
-        group: groups.findIndex((g) => g.storeys.some((s) => s.parts.some((p) => p.recordingId === recordingId))) + 1,
+        group: placed?.group ?? 0,
+        placement: placed?.placement,
         join: apart ? 'refused' : how === 'frame' ? 'sets the frame' : how,
         ...(to ? { to } : {}),
         ...(found && doubt
           ? {
               heldOutResidual: found.residual.heldOut,
+              method: found.method,
+              frames: found.frames,
               walls: found.walls,
-              say: `${checkedSay(found)} Good to about ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
+              ...(found.walk ? { walk: found.walk, conflictShare: found.conflictShare, runnerUp: found.runnerUp } : {}),
+              say: `${checkedSay(found)} Estimated error at the shared part is ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
             }
           : {}),
         ...(found && (found.disagreeing.length || found.moved.length) ? { contradictions: contradictionsOf(home, name, to, found) } : {}),
@@ -3871,7 +3972,12 @@ export function describeHome(home: Home) {
       frame: frame === 'place' ? 'the place' : `the recording ${storeys.flatMap((s) => s.parts).sort((a, b) => a.index - b.index)[0].name}`,
       storeys: storeys.map((storey) => describeStorey(storey)),
     })),
-    betterViews: views.map(({ at, group, ...rest }) => ({ ...rest, group: group + 1, at: at.map(flat) })),
+    betterViews: views.map(({ at, group, storey, ...rest }) => ({
+      ...rest,
+      group: group + 1,
+      storey: storey + 1,
+      at: at.map(flat),
+    })),
   }
 }
 
@@ -3927,18 +4033,20 @@ function contradictionsOf(
   { groups }: Home,
   name: string,
   to: string | null,
-  { disagreeing, moved }: Alignment,
+  { disagreeing, moved, walk }: Alignment,
 ) {
   const target = groups.flatMap((g) => g.storeys.flatMap((s) => s.parts)).find((p) => p.name === to)
   const placed = (at: number[]) =>
     (target ? move(target.placement.transform, at) : at).map((v) => round(v, 2))
   const seen = (seenIn: 'from' | 'to') => (seenIn === 'from' ? name : to)
-  const count = disagreeing.length
+  const count = walk ? walk.from.contradicted + walk.to.contradicted : disagreeing.length
   return {
     say: [
       ...(count
         ? [
-            `At ${count} place${count === 1 ? '' : 's'} one of the two saw a surface where the other saw something else or looked straight through.`,
+            walk
+              ? `Of the held-out depth patches, ${count} fall in space the other recording saw through. The points below are examples.`
+              : `At ${count} place${count === 1 ? '' : 's'} one of the two saw a surface where the other saw something else or looked straight through.`,
           ]
         : []),
       ...(moved.length ? ['Some things seem to have moved a little between the two.'] : []),

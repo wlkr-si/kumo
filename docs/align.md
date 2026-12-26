@@ -24,26 +24,51 @@ Both recordings must be KUMO/1 scans with depth. A clip has no camera pose and g
 
 ## What comes back
 
+Check `method` first. Both `places align` and [`home`](home.md) make the same pair decision. With two long walks, `kumo-walk/1` checks the part the recordings share. Otherwise `kumo-align/4` checks a room. Both return a single rigid placement.
+
 | Field | Meaning |
 | --- | --- |
 | `transform`, `yawDegrees` | From the first recording's frame into the frame of `--to`, in metres, column-major |
 | `uncertainty` | Metres at `pivot` and degrees about it, as [places](places.md#how-far-off-a-point-can-be) stores them. The pivot is the middle of the shared part, in the frame of `--to` |
-| `residual.heldOut` | The check. A third of the shared area never touches the fit. `shiftMetres` is how far its walls and floor want to move once the fit is done. `places` counts the separate places there that should be findable, `found` and `share` how many were within 6 cm, and the median and worst distance include those with no match. A distance that could not be measured is `null` |
-| `residual.fit` | The same for places the fit used. It proves less |
-| `places` | Separate places, 0.8 m apart or more, found where they should be |
-| `walls` | What pins the room: square metres of wall both recordings saw, how many `sides` of the room they are on, wall `ends` and doorway edges (`openings`) at the same place in both, and `marks`, things fixed flat to a wall, such as pictures. `floorMetres` and `ceilingMetres` are how much higher the floor and ceiling are in the first recording once it is in place. `notCompared` names the floor or ceiling when the recordings did not both film 1.5 square metres of the same part of it at a fair angle. Its height is then `null`, and a different height there would go unseen |
-| `contents` | Square metres of furniture that agree, that do not, and that would still be allowed (`allowedSquareMetres`) |
-| `moved` | Furniture that Kumo found again within half a metre, and how far it went |
+| `walk` | On long walks, the evidence for the placement and the [independent depth check](#long-walks) |
+| `residual.heldOut` | On walks, the check on frames left out of the fit. For rooms, a third of the shared area never touches the fit. `shiftMetres` is how far its walls and floor want to move once the fit is done. `places` counts the separate places there that should be findable, `found` and `share` how many were within 6 cm, and the median and worst distance include those with no match. A distance that could not be measured is `null` |
+| `residual.fit` | On walks, the distances between matched landmarks or treads used in the fit. For rooms, the same measures as above for the places used in the fit |
+| `places` | The number of shared depth regions on walks, or separate matched places at least 0.8 m apart in rooms |
+| `walls` | For rooms, square metres of wall both recordings saw, how many `sides` of the room they are on, wall `ends` and doorway edges (`openings`) at the same place in both, and `marks`, things fixed flat to a wall, such as pictures. `floorMetres` and `ceilingMetres` are how much higher the floor and ceiling are in the first recording once it is in place. `notCompared` names the floor or ceiling when the recordings did not both film 1.5 square metres of the same part of it at a fair angle. Its height is then `null`, and a different height there would go unseen |
+| `contents` | For rooms, square metres of furniture that agree, that do not, and that would still be allowed (`allowedSquareMetres`) |
+| `moved` | For rooms, furniture that Kumo found again within half a metre, and how far it went |
 | `overlap` | Share of each recording's surface that the other one confirms |
 | `disagreeing` | Points in the frame of `--to` where one recording saw a surface and the other saw through it or saw something else. `seenIn` says which recording has it. A moved object often gives one of each |
-| `tilt` | How far apart the two gravity directions look. It is corrected only when the data clearly supports it |
-| `runnerUp` | The next best placement and how much worse it is |
-| `frames` | The three frames of each recording that show the shared part best |
+| `tilt` | In rooms, how far apart the gravity directions look. On walks Kumo uses the recorded gravity and leaves `degrees` unknown |
+| `runnerUp` | The strongest distinct alternative if there was one. Walks include the problems found when checking it |
+| `frames` | Three examples from each recording. On walks these are held-out views of the shared part |
 | `sampled`, `cost` | Frames and samples used, seconds and peak memory |
+
+## Long walks
+
+A walk needs at least 24 usable poses with camera positions spanning about 6 m horizontally or 1.6 m in height. A pair can share only part of a room or a turning staircase. You can walk in either direction. Film distinctive details from several positions, with some floor and walls facing different ways. For stairs, include both flights and the turn. A row of identical steps alone can fit in many places.
+
+Kumo samples up to 240 views across each walk and sets aside every fourth one. It locates image details in 3D with depth and camera pose, then looks for sets of matches that agree on a turn and a shift. It can also fit the positions and facing directions of stair treads from depth alone. Neither method needs a mesh, a label, a starting position or a saved mapping.
+
+Each candidate must explain depth in the views kept aside, in both directions. The check needs at least four supporting views from at least three separated camera positions in each recording. Shared level surfaces verify the elevation, and upright surfaces must constrain both horizontal directions. A nearer obstruction can hide a surface. Missing depth gives no evidence either way. Seeing clear space through a surface counts against the fit. Kumo refuses competing placements with credible support. If too many details repeat to check the alternatives, it also refuses with `ambiguous_alignment`.
+
+Nearby fits can reflect drift on the same walk. Kumo checks how far apart the placements are at both centres and how much they turn. To combine fits beyond their individual error estimates, they must agree within their combined estimates and reuse enough of the exact same landmark pairs across several views and parts of the scene. If a distinct placement has strong, widely spread landmark matches of its own, Kumo refuses even when the depth check favours one answer.
+
+Kumo checks upward-facing and downward-facing surfaces separately. A ceiling can agree even when the floors are 13 cm apart. It compares level patches within 25 cm on the plan, excluding patches or camera heights a storey apart. A consistent offset over 8 cm seen from separated viewpoints on both walks counts against that placement. `structural.upwardOffsetMetres` and `downwardOffsetMetres` report the size of each median offset when supported. They can include other level surfaces such as countertops. A possible mismatch with fewer than five patch pairs or too few viewpoints appears in `unconfirmedLevelOffsetMetres` and calls for another view.
+
+Kumo reports a specific height difference when the upright surfaces support the horizontal placement (`structural.uprightsAgree`). If the walls disagree too, check the full list in `check.problems` before attributing the gap to a change in floor height.
+
+Check for conflicting heights even when the floors line up. For example, the same points on a door frame may put one floor higher than the other. When an equally strong or stronger set of landmarks agrees on the horizontal placement but disagrees about elevation by over 8 cm and the level surfaces confirm that difference, Kumo refuses with `heights_disagree`. See `heightDifferenceMetres` and `check`.
+
+- `walk.basis` says which fit supplied the transform. `landmarks` and `steps` count matches that support it. `walk.from` and `walk.to` list supporting frame indices and counts of sampled, matching, hidden and conflicting patches in each direction. A patch can have both a match and a conflict in different views. `walk.contradictions` gives examples with the frame on each side, the point in the target recording and the clear distance beyond it. `overlap` gives the fraction of sampled patches that match.
+- `walk.regions` counts 0.8 m cells supported from both sides. `structural` gives the level and upright checks. `walls` and `contents` are null because the room-wide survey did not run. An empty `moved` list gives no assurance about changes in furniture.
+- `residual.heldOut` counts matches and conflicts in the check. Its median and worst gap and `walk.p90Metres` describe **matching surfaces only**. Read them together with `conflictShare`, `disagreeing` and `runnerUp`. Hidden areas and the far end of a walk can be much further off. `shiftMetres` is null.
+- `walk.localGap` calls out a cluster of image details that consistently land apart, even when nearby walls match. It gives the median gap in metres, a count of separated landmarks and a representative pair of `from` and `to` observations. Each has a zero-based `frame` and a 3D point `at` in **its own recording**. Look at those frames before using that part of the plan. Drift, a moved object or repeating details can all cause a gap. A null field means no cluster was detected. Other parts can still be off.
+- `uncertainty` estimates error around the shared part from the spread of the matches and depth residuals. It grows with distance from the pivot. A single placement cannot undo a changing tilt or drift along a walk. Check local disagreements and measure critical distances independently.
 
 ## When Kumo refuses
 
-A wrong join is worse than none, so Kumo refuses unless the evidence is strong. Each refusal has a code, exits with status 1 and has `nextView`, the extra view that would settle it.
+An unproven join exits with status 1 and gives a code and a suggested `nextView`. Walks can include `candidates` with their problems and a `check` with the held-out evidence. The wall, height and furniture thresholds below apply to rooms.
 
 | Code | What it means | What helps |
 | --- | --- | --- |
@@ -67,7 +92,7 @@ A wrong join is worse than none, so Kumo refuses unless the evidence is strong. 
 
 `no_overlap` does not prove that two rooms are apart. It says that these recordings do not show how they meet.
 
-## How it works
+## How the room survey works
 
 1. Up to 96 frames of each scan are chosen to cover as many positions and directions as possible, and read one at a time. They become small surface patches with a position, a facing direction and a colour. Low confidence depth is left out.
 2. Gravity already agrees, so what is left is a turn and a shift. The turn comes from the directions the walls face and the height from the floor and other level surfaces. Edges, corners and colour changes then vote for shifts, and a second pass tries every shift on a grid. Nothing starts from a guess.
@@ -98,11 +123,11 @@ For example, a cluttered office may lose or gain many small things. Furniture th
 
 Two rooms can share a corner and differ in size. So shared walls on four sides are enough. Three need one more fixed match: a doorway edge, a wall end or three marks. Two need a doorway edge, two wall ends or three marks. Two or three walls are also enough when the furniture settles it: over 1 square metre agrees in place, size and colour, at three places 0.8 m apart or more, and what disagrees is under a fifth of that. Everything else is refused as `weak_overlap`.
 
-A scan of any length costs about the same. Two scans of 700 frames, 310 MB each, took 11 seconds and 250 MB of memory on an M1 Max.
+The room survey limits how many frames it reads. In an earlier run two room scans of 700 frames, 310 MB each, took 11 seconds and 250 MB of memory on an M1 Max.
 
 ## How far to trust it
 
-The limits were tuned on made-up homes and then scored once on 598 new pairs. The homes have noisy depth with smeared edges and holes, range error that grows with distance, dropped thin and dark things, glossy screens, curtains and clutter. The recordings drift, in height too, and gravity and light differ.
+These historical results cover the room survey. Its limits were tuned on made-up homes and then scored once on 598 new pairs. The homes have noisy depth with smeared edges and holes, range error that grows with distance, dropped thin and dark things, glossy screens, curtains and clutter. The recordings drift, in height too, and gravity and light differ.
 
 | Scored blind | Result |
 | --- | --- |

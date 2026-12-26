@@ -1,4 +1,6 @@
-import { observations, type Frame, type Scan } from './capture.ts'
+import type { Frame, Scan } from './capture.ts'
+import { depthFrame, isPose, isWalk, splitWalk, type WalkFrame, walkFrames } from './walkframes.ts'
+import { registerWalks, type WalkEvidence } from './registration.ts'
 import { added, type mapSpace, reach, restsOn, rigid, type SpaceVersion } from './places.ts'
 import { Refusal } from './recording.ts'
 import {
@@ -252,14 +254,7 @@ function coarser(s: Surface, size: number) {
   return next.finish(0.75, 1)
 }
 
-const isPose = (f: Frame) => {
-  const axes = [0, 4, 8].map((k) => f.pose.slice(k, k + 3))
-  return axes.every((a, i) =>
-    axes.every((b, j) => Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] - (i === j ? 1 : 0)) < 0.01),
-  )
-}
-
-function spread(frames: Frame[]) {
+function spread(frames: Pick<Frame, 'pose'>[]) {
   const usable = frames.map((_, i) => i).filter((i) => isPose(frames[i]))
   if (usable.length <= mostFrames) return usable
   const key = (i: number) => {
@@ -282,44 +277,56 @@ function spread(frames: Frame[]) {
   return chosen.sort((a, b) => a - b)
 }
 
-export async function readForAlignment(scan: Scan, recordingId: string): Promise<Reading> {
-  const chosen = spread(scan.frames)
-  if (!chosen.length)
+export async function readForAlignment(scan: Scan, recordingId: string) {
+  const walking = isWalk(scan)
+  const views: WalkFrame[] = []
+  if (walking) views.push(...(await walkFrames(scan)))
+  else
+    for (const index of spread(scan.frames)) {
+      const stride = Math.max(1, Math.round(scan.frames[index].width / depthColumns))
+      views.push(await depthFrame(scan, index, false, stride))
+    }
+  if (!views.length)
     throw refuse(
       'no_recording_frame',
       'This recording has no depth frames with a usable camera pose, so it has no frame to align. Scan the place with a LiDAR iPhone.',
       { recordingId },
     )
+  const frames = scan.frames.length
+  let room: Reading | undefined
+  return {
+    recordingId,
+    walk: walking ? splitWalk(recordingId, frames, views) : null,
+    room: () => (room ??= readRoom(recordingId, frames, views, walking)),
+  }
+}
+
+export type Prepared = Awaited<ReturnType<typeof readForAlignment>>
+
+function readRoom(recordingId: string, frames: number, images: WalkFrame[], walking: boolean): Reading {
+  const chosen = walking ? spread(images).map((i) => images[i]) : images
   const cloud = gather(fine, Math.min(mostSurfels, chosen.length * depthColumns * depthColumns))
   const flat = gather(coarse, mostSurfels / 8)
   const views: View[] = []
   let samples = 0
-  for (const index of chosen) {
-    const f = scan.frames[index]
-    const stride = Math.max(1, Math.round(f.width / depthColumns))
+  for (const f of chosen) {
+    const { index, rgba } = f
+    const stride = walking ? Math.max(1, Math.round(f.width / depthColumns)) : 1
     const [width, height] = [Math.floor(f.width / stride), Math.floor(f.height / stride)]
-    const data = await observations(scan, f)
     const depth = new Float32Array(width * height)
     const points = new Float32Array(width * height * 3)
     const tones = new Float32Array(width * height * 3)
-    const [fx, fy, px, py] = f.intrinsics
-    const lens: View['lens'] = [
-      (fx * f.width) / f.imageWidth / stride,
-      (fy * f.height) / f.imageHeight / stride,
-      (px * f.width) / f.imageWidth / stride,
-      (py * f.height) / f.imageHeight / stride,
-    ]
+    const lens = f.lens.map((v) => v / stride) as View['lens']
     const pose = Float64Array.from(f.pose)
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++) {
         const source = y * stride * f.width + x * stride
-        const d = data.depth.getFloat32(source * 4, true)
-        const level = data.confidence[source]
-        if (!(d >= nearest && d <= farthest) || (level !== 1 && level !== 2)) continue
+        const d = f.depth[source]
+        if (!d) continue
         const i = y * width + x
         depth[i] = d
         points.set(apply(pose, ((x - lens[2]) * d) / lens[0], ((lens[3] - y) * d) / lens[1], -d), 3 * i)
-        const [r, g, b] = [0, 1, 2].map((k) => Math.log(12 + data.rgba[4 * source + k]))
+        const [r, g, b] = [0, 1, 2].map((k) => Math.log(12 + rgba[4 * source + k]))
         tones[3 * i] = (r + g + b) / 3
         tones[3 * i + 1] = r - g
         tones[3 * i + 2] = b - g
@@ -348,7 +355,7 @@ export async function readForAlignment(scan: Scan, recordingId: string): Promise
   const shell = findShell(next, (at) => look(views, ...at))
   return {
     recordingId,
-    frames: scan.frames.length,
+    frames,
     views,
     samples,
     limited: cloud.limited(),
@@ -2003,7 +2010,7 @@ export type Alignment = {
   residual: { heldOut: Residual & { shiftMetres: number | null }; fit: Residual }
   places: number
   overlap: { ofFrom: number; ofTo: number }
-  tilt: { degrees: number; corrected: boolean }
+  tilt: { degrees: number | null; corrected: boolean }
   walls: {
     sharedSquareMetres: number
     mismatchMetres: number
@@ -2014,11 +2021,12 @@ export type Alignment = {
     floorMetres: number | null
     ceilingMetres: number | null
     notCompared: string[]
-  }
-  contents: Contents
+  } | null
+  contents: Contents | null
+  walk?: WalkEvidence
   moved: Shifted[]
   disagreeing: Contested[]
-  runnerUp: (Candidate & { metresApart: number }) | null
+  runnerUp: (Candidate & { metresApart: number; problems?: string[] }) | null
   evidence: number
   conflictShare: number
   frames: { from: number[]; to: number[] }
@@ -2221,8 +2229,11 @@ const again =
 const corner =
   'Film the shared room so that walls facing two ways are in view, with a corner, a door or a window among them.'
 
-export function alignRecordings(from: Reading, to: Reading): Alignment {
-  if (from.recordingId === to.recordingId) throw sameRecording()
+export function alignRecordings(source: Prepared, target: Prepared): Alignment {
+  if (source.recordingId === target.recordingId) throw sameRecording()
+  if (source.walk && target.walk) return registerWalks(source.walk, target.walk)
+  const from = source.room()
+  const to = target.room()
   const sampled = { from: sampledOf(from), to: sampledOf(to) }
   const found = survey(to, from)
   const best = found?.modes[0]
@@ -2546,11 +2557,16 @@ export function inPlace(found: Alignment, target: Extract<Mapped, { known: true 
   const centre = apply(target.transform, ...(uncertainty.pivot as Vec))
   const own = { uncertaintyMetres: metresAtPivot, uncertaintyDegrees: degrees, pivot }
   const list = (frames: number[]) => frames.join(' ')
+  const gap = found.walk?.localGap
+  const caution = gap ? ` Local gap ${gap.metres} m in frames ${gap.from.frame} and ${gap.to.frame}.` : ''
+  const proof = found.contents
+    ? `Walls and floor kept out of the fit are ${checked.heldOut.shiftMetres} m off.${told('Held-out', checked.heldOut)}${told('Fit', checked.fit)} ${found.contents.agreeingSquareMetres} square metres of furniture agree and ${found.contents.disagreeingSquareMetres} do not. Clearest frames`
+    : `${found.walk?.landmarks} landmark matches and ${found.walk?.steps} stair matches. Held-out depth agrees in ${found.places} regions, median ${checked.heldOut.medianMetres} m. Conflicting share ${found.conflictShare}.${caution} Check frames`
   return {
     transform: rigid(joined(target.transform, found.transform)),
     pivot: centre.map((v) => round(v)),
     uncertaintyMetres: added(reach(own, centre), uncertainty.metresAtPivot),
     uncertaintyDegrees: added(degrees, uncertainty.degrees),
-    evidence: `${found.method} against ${found.to}, mapping ${target.mapping}. Walls and floor kept out of the fit are ${checked.heldOut.shiftMetres} m off.${told('Held-out', checked.heldOut)}${told('Fit', checked.fit)} ${found.contents.agreeingSquareMetres} square metres of furniture agree and ${found.contents.disagreeingSquareMetres} do not. Clearest frames ${list(frames.from)} here and ${list(frames.to)} there. ${found.sampled.from.frames} and ${found.sampled.to.frames} frames used.`,
+    evidence: `${found.method} against ${found.to}, mapping ${target.mapping}. ${proof} ${list(frames.from)} here and ${list(frames.to)} there. ${found.sampled.from.frames} and ${found.sampled.to.frames} frames used.`,
   }
 }

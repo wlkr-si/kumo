@@ -112,7 +112,7 @@ function captionOf(home: Home, group: number, storey: Storey, storeys: number): 
     return [shown, `${level}  ·  joined, but the walls disagree`]
   const joined = doubts.includes(null)
     ? '  ·  joined, with an unknown error'
-    : `  ·  joined within ${Math.max(0.01, ...doubts.map((d) => d ?? 0)).toFixed(2)} m`
+    : `  ·  estimated join error up to ${Math.max(0.01, ...doubts.map((d) => d ?? 0)).toFixed(2)} m`
   return [shown, `${level}${names.length > 1 ? joined : ''}`]
 }
 
@@ -254,7 +254,7 @@ function scaleMarks(y: number, scale: number): Mark[] {
 }
 
 function drawStorey(
-  { storey, box, group, caption, x, y, wide }: Panel,
+  { storey, box, caption, x, y, wide }: Panel,
   camera: PlanCamera,
   route: HomeRoute | null,
   views: BetterView[],
@@ -412,9 +412,9 @@ function drawStorey(
     }
   }
 
-  const numbers = views
-    .filter((v) => v.group === group)
-    .flatMap((v) => v.at.filter((spot) => cellAt(grid, spot) >= 0).map((spot) => ({ number: v.number, spot })))
+  const numbers = views.flatMap((v) =>
+    v.at.filter((spot) => cellAt(grid, spot) >= 0).map((spot) => ({ number: v.number, spot })),
+  )
   for (const view of numbers) {
     const [px, py] = at(view.spot)
     const spots = [0, 24, 40].flatMap((d) =>
@@ -611,8 +611,10 @@ export function drawHome(home: Home, title: string, route: { group: number; stor
       low,
       high: tidy(Math.max(low + 3, ...storey.things.map((t) => t.top))),
     }
-    cameras.push({ group: group + 1, storey: home.groups[group].storeys.indexOf(storey) + 1, camera })
-    marks.push(...drawStorey(panel, camera, route?.storey === storey ? route.found : null, views))
+    const index = home.groups[group].storeys.indexOf(storey)
+    const nearby = views.filter((v) => v.group === group && v.storey === index)
+    cameras.push({ group: group + 1, storey: index + 1, camera })
+    marks.push(...drawStorey(panel, camera, route?.storey === storey ? route.found : null, nearby))
   }
   const count = panels.reduce((sum, { storey }) => sum + storey.parts.length, 0)
   const apart = home.groups.length - 1

@@ -261,7 +261,7 @@ const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2
 
 const rigidWithin = 2e-4
 
-function rotationError(m: number[]) {
+export function rotationError(m: number[]) {
   const [x, y, z] = [0, 4, 8].map((at) => m.slice(at, at + 3))
   const cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
   const off = Math.max(

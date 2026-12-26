@@ -6,7 +6,7 @@ import { basename, extname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { type Alignment, alignRecordings, type Reading, readForAlignment } from '../core/align.ts'
+import { type Alignment, alignRecordings, type Prepared, readForAlignment } from '../core/align.ts'
 import { svg } from '../core/drawing.ts'
 import { drawHome } from '../core/drawhome.ts'
 import {
@@ -25,6 +25,8 @@ import {
 } from '../core/home.ts'
 import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
+import { walkMethod } from '../core/registration.ts'
+import { isWalk } from '../core/walkframes.ts'
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, save, withScan } from './files.ts'
 import { listPlaces, places } from './places.ts'
@@ -37,7 +39,7 @@ const helperFlag = '--fit-for-parent'
 const keptDays = 90
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 
-type Input = Member & { path: string; mark: string | null; recordedAt: string; content: string }
+type Input = Member & { walk?: boolean; path: string; mark: string | null; recordedAt: string; content: string }
 type LeftOut = { recording: string; recordingId: string | null; code: string; message: string }
 type PlaceShown = {
   id: string
@@ -127,6 +129,7 @@ async function readSource(input: Input) {
   return withScan(input.path, async ({ opened, scan }) => {
     if (opened.recordingId !== input.recordingId)
       throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+    input.walk = isWalk(scan)
     input.mark = await recordingMark(opened, scan.source)
     input.content = [input.recordingId, input.mark, scan.frames.length, scan.meshes.length, scan.source.size].join(' ')
     const key = input.content
@@ -171,17 +174,34 @@ async function keep(path: string, value: Compared) {
 const isNumbers = (value: unknown, count: number) =>
   Array.isArray(value) && value.length === count && value.every(Number.isFinite)
 
+function checkedWalk(walk: Alignment['walk']) {
+  if (!walk?.structural || !isNumbers([walk.regions, walk.p90Metres, walk.steps, walk.landmarks], 4))
+    return false
+  const gap = walk.localGap
+  if (gap !== null) {
+    if (!gap || !isNumbers([gap.metres, gap.landmarks], 2)) return false
+    for (const point of [gap.from, gap.to])
+      if (!Number.isInteger(point?.frame) || point.frame < 0 || !isNumbers(point.at, 3)) return false
+  }
+  return (
+    Array.isArray(walk.contradictions) &&
+    walk.contradictions.every((c) => isNumbers(c?.atInTo, 3)) &&
+    [walk.from, walk.to].every((side) => Array.isArray(side?.frames))
+  )
+}
+
 function isCompared(value: unknown): value is Compared {
   const { found, refused } = (value ?? {}) as { found?: Partial<Alignment>; refused?: Partial<Refused> }
   if (refused)
     return (
+      !found &&
       typeof refused.code === 'string' &&
       typeof refused.message === 'string' &&
       (refused.nextView === null || typeof refused.nextView === 'string') &&
       (refused.look === undefined || (Number.isInteger(refused.look?.frame) && isNumbers(refused.look?.at, 3)))
     )
   if (!found) return false
-  const { transform, uncertainty, residual, walls, disagreeing, moved, sampled, frames } = found
+  const { transform, uncertainty, residual, walls, walk, disagreeing, moved, sampled, frames, runnerUp } = found
   const checks = [residual?.heldOut, residual?.fit]
   return (
     isNumbers(transform, 16) &&
@@ -190,7 +210,8 @@ function isCompared(value: unknown): value is Compared {
     checks.every((r) => isNumbers([r?.places, r?.found, r?.medianMetres, r?.worstMetres], 4)) &&
     [disagreeing, moved].every((list) => Array.isArray(list) && list.every((spot) => isNumbers(spot?.at, 3))) &&
     [frames?.from, frames?.to].every(Array.isArray) &&
-    !!walls &&
+    (runnerUp == null || isNumbers(runnerUp.transform, 16)) &&
+    (found.method === walkMethod ? checkedWalk(walk) : !!walls && !walk) &&
     !!sampled?.from &&
     !!sampled?.to
   )
@@ -199,7 +220,7 @@ function isCompared(value: unknown): value is Compared {
 type Side = Pick<Input, 'path' | 'recordingId'>
 
 function fitter() {
-  const readings = new Map<string, Promise<Reading>>()
+  const readings = new Map<string, Promise<Prepared>>()
   const read = ({ path, recordingId }: Side) => {
     const known = readings.get(recordingId)
     if (known) return known
@@ -212,16 +233,17 @@ function fitter() {
       return { found: alignRecordings(await read(from), await read(to)) }
     } catch (e) {
       if (!(e instanceof RecordingError)) throw e
-      const { nextView, look } = (e instanceof Refusal ? e.details : {}) as {
-        nextView?: string
-        look?: { frame: number; at: number[] } | null
-      }
+      const { nextView, look, check, candidates, heightDifferenceMetres } = (e instanceof Refusal ? e.details : {}) as
+        Partial<Refused & NonNullable<Refused['comparison']>>
       return {
         refused: {
           code: e.issue.code,
           message: e.issue.message,
           nextView: nextView ?? null,
           ...(look ? { look: { frame: look.frame, at: look.at } } : {}),
+          ...(check || candidates?.length
+            ? { comparison: { from: from.recordingId, to: to.recordingId, check, candidates, heightDifferenceMetres } }
+            : {}),
         },
       }
     }
@@ -285,7 +307,7 @@ async function compareAll(members: Input[], seconds: number | undefined) {
       const text = [await programMark(), from.content, to.content].join(' ')
       const key = createHash('sha256').update(text).digest('hex').slice(0, 32)
       const path = join(cacheFolder(), `${key}.json`)
-      const kept = settled.get(key) ?? (await readKept(path))
+      const kept = settled.get(key) ?? (await readKept(path, from, to))
       if (kept) results.set(name(from, to), kept)
       else waiting.push({ from, to, key, path })
     }
@@ -293,7 +315,9 @@ async function compareAll(members: Input[], seconds: number | undefined) {
   const pairs = results.size + fresh
   const started = performance.now()
   const own = fitter()
-  const count = Math.min(fresh, Math.max(1, Math.floor(availableParallelism() / 2)))
+  const count = waiting.some(({ from, to }) => from.walk || to.walk)
+    ? 1
+    : Math.min(fresh, Math.max(1, Math.floor(availableParallelism() / 2)))
   const helpers = count > 1 ? Array.from({ length: count }, helper) : []
   const late = () => seconds !== undefined && performance.now() - started > seconds * 1000
   const work = async (fit: (from: Side, to: Side) => Promise<Compared | null>) => {
@@ -322,10 +346,12 @@ async function compareAll(members: Input[], seconds: number | undefined) {
   return { compare, fresh }
 }
 
-async function readKept(path: string) {
+async function readKept(path: string, from: Side, to: Side) {
   try {
     const kept: unknown = JSON.parse(await readFile(path, 'utf8'))
-    return isCompared(kept) ? kept : null
+    if (!isCompared(kept)) return null
+    const pair = 'found' in kept ? kept.found : kept.refused.comparison
+    return !pair || (pair.from === from.recordingId && pair.to === to.recordingId) ? kept : null
   } catch {
     return null
   }
