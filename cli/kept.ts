@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { type BigIntStats, constants } from 'node:fs'
 import { type FileHandle, open } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -19,6 +20,25 @@ type Entry = {
 
 const kept = new Map<string, Entry>()
 let keeping: Keeping = { scans: 0, idleMs: 0, bytes: 0 }
+
+const digests = new WeakMap<Scan, Promise<string>>()
+
+async function hashOf({ source }: Scan) {
+  const hash = createHash('sha256')
+  for (let at = 0; at < source.size; at += 1 << 23)
+    hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
+  return hash.digest('hex')
+}
+
+export function digestOf(scan: Scan) {
+  let digest = digests.get(scan)
+  if (!digest) {
+    digest = hashOf(scan)
+    digests.set(scan, digest)
+    digest.catch(() => digests.delete(scan))
+  }
+  return digest
+}
 
 export function keepScans(wanted: Keeping = { scans: 3, idleMs: 600_000, bytes: 2_000_000_000 }) {
   keeping = wanted

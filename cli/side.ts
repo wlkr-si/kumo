@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
@@ -11,6 +10,7 @@ import { boxOf, instances, labels, measured } from '../core/inventory.ts'
 import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
 import type { Named } from '../core/things.ts'
 import { withScan } from './files.ts'
+import { digestOf } from './kept.ts'
 import { settingsFolder } from './rooms.ts'
 
 type Room = { path: string; name: string; recordingId: string }
@@ -50,11 +50,7 @@ function notesFrom(raw: string, recordingId: string) {
 async function listHere({ name, recordingId }: Room, opened: OpenedScan, scan: Scan, names: string | null) {
   const base = await instances(opened, scan)
   const kept = names === null ? null : notesFrom(names, recordingId)
-  const hash = createHash('sha256')
-  if (kept)
-    for (let at = 0; at < scan.source.size; at += 1 << 23)
-      hash.update(await scan.source.bytes(at, Math.min(1 << 23, scan.source.size - at)))
-  const same = !!kept && kept.recording.sha256 === hash.digest('hex')
+  const same = !!kept && kept.recording.sha256 === (await digestOf(scan))
   const found = applied(base.cloud, base.all, same ? kept.edits : [], (points) => boxOf(base, points))
   const damaged = scan.meshes.length ? await damagedSections(scan).catch(() => 0) : 0
   const notes = [

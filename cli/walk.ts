@@ -14,6 +14,7 @@ import { boxOf } from '../core/massing.ts'
 import type { Flat } from '../core/plan.ts'
 import { ink } from '../core/drawplan.ts'
 import { sizedTo, uprightCamera } from '../core/overlay.ts'
+import { recordingMark } from '../core/places.ts'
 import type { Document } from '../core/proposal.ts'
 import { sampleReference, Refusal } from '../core/recording.ts'
 import { roomCloud, type RoomCloud, sharedCloud } from '../core/view.ts'
@@ -21,6 +22,7 @@ import {
   buildScene,
   withAdditions,
   cellSized,
+  checkWalkCopy,
   evidenceAt,
   findRoutes,
   joinDoubt,
@@ -54,6 +56,8 @@ import {
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 import { loadHome, requireCurrent } from './home.ts'
+import { walkDigest } from './homecache.ts'
+import { digestOf } from './kept.ts'
 import { cachedPage, data, inert, place as placeFile, show } from './open.ts'
 import { listPlaces, places } from './places.ts'
 import { showProposal } from './proposal.ts'
@@ -262,6 +266,14 @@ async function linkedFile(recordingId: string) {
   return null
 }
 
+function digestFor({ scan, path, stamp }: ScanFile) {
+  return walkDigest(stamp, async () => {
+    const sha256 = await digestOf(scan)
+    await requireCurrent({ path, stamp })
+    return sha256
+  })
+}
+
 async function savedSources(saved: WalkReference, given: string[], query?: string): Promise<{ place?: string; rooms?: string[] }> {
   const { place, anchors = [] } = saved
   const recordings = [...saved.recordings, ...anchors]
@@ -269,10 +281,15 @@ async function savedSources(saved: WalkReference, given: string[], query?: strin
     throw invalid('Give the place of this saved walk, or leave it out to use the place in the reference.')
   const files = new Map<string, string>()
   for (const room of given) {
-    const { recordingId, path } = await withScan(room, async ({ opened, path }) => ({ recordingId: opened.recordingId, path }))
-    if (!recordings.some((r) => r.recordingId === recordingId))
-      throw new Refusal('other_recordings', `This walk was drawn from ${listed(recordings.map((r) => r.name))}, and "${room}" is not one of them. Leave it out, or ask for a new walk.`, 'request', { recordingId })
-    files.set(recordingId, path)
+    await withScan(room, async (file) => {
+      const { recordingId } = file.opened
+      const saved = recordings.find((r) => r.recordingId === recordingId)
+      if (!saved)
+        throw new Refusal('other_recordings', `This walk was drawn from ${listed(recordings.map((r) => r.name))}, and "${room}" is not one of them. Leave it out, or ask for a new walk.`, 'request', { recordingId })
+      const mark = (await recordingMark(file.opened, file.scan.source)) ?? ''
+      checkWalkCopy(saved, mark, saved.sha256 ? await digestFor(file) : undefined)
+      files.set(recordingId, file.path)
+    })
   }
   if (place) {
     const { places: known } = await listPlaces()
@@ -326,15 +343,14 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
   if (proposed.length > 4) throw invalid('Give at most 4 proposed layouts.')
   const saved = ask.reference === undefined ? null : readWalkReference(ask.reference)
   if (saved && (from !== undefined || through || cameras || proposed.length)) throw invalid('Give a saved walk without a route, cameras or layouts.')
-  const { home, place, members } = await loadHome(saved ? await savedSources(saved, rooms ?? [], query) : { place: query, rooms }, seconds)
+  const { home, place, members } = await loadHome(saved ? await savedSources(saved, rooms ?? [], query) : { place: query, rooms }, seconds, digestFor)
   const stops = through ?? (from !== undefined && to !== undefined ? [from, to] : undefined)
   const path = saved ? null : findRoutes(home, cameras ? undefined : stops)
   const storey = saved
     ? home.groups.flatMap((g) => g.storeys).find((s) => saved.recordings.every((r) => s.parts.some((p) => p.recordingId === r.recordingId)))
     : path?.storey
   if (!storey) throw new Refusal('rooms_not_joined', 'The recordings of this walk are not joined any more, so it cannot be drawn again. Ask for a new walk.', 'request')
-  const marks = new Map(members.map((m) => [m.recordingId, m.mark ?? '']))
-  const frame = walkFrame(home, storey, marks)
+  const frame = walkFrame(home, storey, members)
   if (saved) sameJoin(saved, frame)
   const asks: ProposedAsk[] = saved ? saved.proposed.map((p) => ({ room: p.recordingId, proposal: p.proposal, layout: `${p.alternative}@${p.revision}` })) : proposed
   const layouts: Layout[] = []

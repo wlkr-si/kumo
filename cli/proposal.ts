@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { type FileHandle, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -32,7 +32,7 @@ import {
 import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
 import { fold } from '../core/rooms.ts'
 import { readReference, requireInput } from './files.ts'
-import { withOpened } from './kept.ts'
+import { digestOf, withOpened } from './kept.ts'
 import { resolveScan, settingsFolder, takeLock } from './rooms.ts'
 
 const help =
@@ -43,25 +43,6 @@ const errorCode = (e: unknown) => (e as NodeJS.ErrnoException)?.code
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 
 type Room = { opened: OpenedScan; scan: Scan; recording: Recording }
-
-const digests = new WeakMap<Scan, Promise<string>>()
-
-async function hashOf({ source }: Scan) {
-  const hash = createHash('sha256')
-  for (let at = 0; at < source.size; at += 1 << 23)
-    hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
-  return hash.digest('hex')
-}
-
-function digestOf(scan: Scan) {
-  let digest = digests.get(scan)
-  if (!digest) {
-    digest = hashOf(scan)
-    digests.set(scan, digest)
-    digest.catch(() => digests.delete(scan))
-  }
-  return digest
-}
 
 async function withRoom<T>(input: string, use: (room: Room) => Promise<T>): Promise<T> {
   const path = await resolveScan(input)
