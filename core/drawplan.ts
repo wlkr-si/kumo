@@ -787,7 +787,7 @@ function furnitureOfPage(plan: ObservedPlan, camera: PlanCamera, s: number, miss
   return marks
 }
 
-export async function answerPlan(opened: OpenedScan, scan: Scan, saved?: unknown) {
+export async function answerPlan(opened: OpenedScan, scan: Scan, saved?: unknown, read = observePlan) {
   const wanted = saved === undefined ? undefined : readPlanReference(saved)
   if (wanted && wanted.recordingId !== opened.recordingId)
     throw new Refusal(
@@ -796,7 +796,7 @@ export async function answerPlan(opened: OpenedScan, scan: Scan, saved?: unknown
       'request',
       { expected: wanted.recordingId, actual: opened.recordingId },
     )
-  const plan = await observePlan(opened, scan)
+  const plan = await read(opened, scan)
   const own = planCamera(plan)
   const camera = wanted?.camera ?? own
   if (wanted) requireRoom(plan, camera, own)

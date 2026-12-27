@@ -4,7 +4,8 @@ import { parseArgs } from 'node:util'
 import { briefPlan, spoken } from '../core/brief.ts'
 import { type Drawing, svg } from '../core/drawing.ts'
 import { answerPlan, type PlanAnswer } from '../core/drawplan.ts'
-import { unscaled } from '../core/plan.ts'
+import { landmarks } from '../core/landmark.ts'
+import { preparePlan, unscaled } from '../core/plan.ts'
 import { openRecording, Refusal } from '../core/recording.ts'
 import { drawMarks } from './draw.ts'
 import {
@@ -14,8 +15,11 @@ import {
   readReference,
   requireOutputFolder,
   save,
+  type ScanFile,
   withScan,
 } from './files.ts'
+import { keepPlan, planKey, readPlan } from './homecache.ts'
+import { requireCurrent } from './kept.ts'
 import { resolveInput } from './rooms.ts'
 
 const help = 'Use ./kumo plan ROOM [NEW.svg|NEW.png] [--ref JSON_OR_FILE] [--json].'
@@ -67,10 +71,27 @@ async function write(drawing: Drawing, out: string | undefined) {
   }
 }
 
+async function drawingFor(file: ScanFile, reference?: unknown, withPoints = false) {
+  let points: Awaited<ReturnType<typeof landmarks>> | undefined
+  const answer = await answerPlan(file.opened, file.scan, reference, async (opened, scan) => {
+    const { key } = await planKey(file)
+    const kept = await readPlan(key, opened.recordingId)
+    const ready = kept ?? (await preparePlan(opened, scan))
+    if (withPoints) points = kept?.points ?? (await landmarks(ready.plan, scan, ready.things))
+    if (!kept || (points && !kept.points)) {
+      await requireCurrent(file)
+      await keepPlan(key, { ...ready, points })
+    }
+    return ready.plan
+  })
+  await requireCurrent(file)
+  return { ...answer, points }
+}
+
 export async function renderPlan(input: string, saved?: unknown, out?: string | false) {
   try {
-    return await withScan(input, async ({ opened, scan }) => {
-      const { result, drawing } = await answerPlan(opened, scan, saved)
+    return await withScan(input, async (file) => {
+      const { result, drawing } = await drawingFor(file, saved)
       if (out === false) return { ...result, jpeg: undefined, path: undefined }
       return { ...result, jpeg: await write(drawing, out), path: out }
     })
@@ -81,9 +102,9 @@ export async function renderPlan(input: string, saved?: unknown, out?: string | 
 }
 
 export function renderBrief(input: string) {
-  return withScan(input, async ({ opened, scan }) => {
-    const { result, drawing } = await answerPlan(opened, scan)
-    return { jpeg: await write(drawing, undefined), brief: await briefPlan(result, scan) }
+  return withScan(input, async (file) => {
+    const { result, drawing, points } = await drawingFor(file, undefined, true)
+    return { jpeg: await write(drawing, undefined), brief: await briefPlan(result, file.scan, points) }
   })
 }
 
