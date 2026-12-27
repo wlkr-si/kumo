@@ -703,8 +703,15 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
   for (const { group, storeys } of home.groups)
     for (const [n, { rooms, openings, disagreements }] of storeys.entries()) {
       lines.push('', `Group ${group}${storeys.length > 1 ? `, storey ${n + 1}` : ''}`)
-      for (const room of rooms)
+      for (const room of rooms) {
         lines.push(`  ${room.name}  ${room.id}  ${room.say}  seen in ${room.seenIn.join(', ')}`)
+        if (room.walkedEntrance) {
+          const { opening, enteredAtFrame, leftAtFrame, lookCloser } = room.walkedEntrance
+          lines.push(
+            `    Through ${opening} at frames ${enteredAtFrame} and ${leftAtFrame}. Inside at frame ${lookCloser.frame} in ${lookCloser.room}.`,
+          )
+        }
+      }
       const named = (id: string | null) => rooms.find((r) => r.id === id)?.name ?? 'not recorded'
       for (const o of openings)
         lines.push(
