@@ -3,7 +3,7 @@ import { chooseOverlap, drawOverlap, type OverlapSource } from '../core/drawover
 import type { LocalView } from '../core/local.ts'
 import { Refusal } from '../core/recording.ts'
 import { uprightTurn } from '../core/upright.ts'
-import { depthFrame, type DepthFrame } from '../core/walkframes.ts'
+import { cameraPose, depthFrame, type DepthFrame } from '../core/walkframes.ts'
 import { comparisonArgs, outputComparison } from './comparison.ts'
 import { readPhotograph } from './draw.ts'
 import { type ScanFile, withScan } from './files.ts'
@@ -13,7 +13,7 @@ async function source(scan: Scan, view: LocalView, key: 'from' | 'to'): Promise<
   const frames: DepthFrame[] = []
   for (const index of view[key].heldFrames) {
     const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })
-    frames.push(frame)
+    frames.push({ ...frame, pose: cameraPose(frame.pose) })
   }
   const pictures = []
   for (const pair of view.pictures) {
@@ -45,12 +45,7 @@ export async function renderOverlap(from: string, to: string, id?: string, out?:
       const picture =
         out === false
           ? null
-          : drawOverlap(
-              await source(a.scan, view, 'from'),
-              await source(b.scan, view, 'to'),
-              found.transform,
-              view,
-            )
+          : drawOverlap(await source(a.scan, view, 'from'), await source(b.scan, view, 'to'), found, view)
       await Promise.all([requireCurrent(a), requireCurrent(b)])
       const jpeg = await outputComparison(picture, out)
       return {
@@ -76,7 +71,7 @@ export async function overlap(argv: string[]) {
   if (values.json) return result
   const lines = result.local.views.map(
     (v) =>
-      `  ${v.id}    frames ${v.pictures.map((p) => `${p.from} and ${p.to}`).join(', ')}    ${v.crossCheck.count} landmarks`,
+      `  ${v.id}    frames ${v.from.firstFrame}–${v.from.lastFrame} and ${v.to.firstFrame}–${v.to.lastFrame}    ${v.crossCheck.count} landmarks`,
   )
   process.stdout.write([result.say, ...lines, ...(out ? [out] : []), ''].join('\n'))
 }

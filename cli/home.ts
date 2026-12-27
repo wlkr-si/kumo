@@ -26,6 +26,7 @@ import {
   routeBetween,
   turnedRound,
 } from '../core/home.ts'
+import type { LocalView } from '../core/local.ts'
 import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { registerWalks, walkMethod } from '../core/registration.ts'
@@ -188,7 +189,30 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
 const isNumbers = (value: unknown, count: number) =>
   Array.isArray(value) && value.length === count && value.every(Number.isFinite)
 
-function checkedWalk(walk: Alignment['walk']) {
+function checkedSection(s: LocalView['from'], cuts: number[], count: number) {
+  if (!isNumbers(s?.centre, 3) || !Number.isSafeInteger(s.firstFrame) || !Number.isSafeInteger(s.lastFrame))
+    return false
+  const inside = (f: number) => Number.isSafeInteger(f) && f >= s.firstFrame && f <= s.lastFrame
+  return (
+    s.firstFrame >= 0 && s.lastFrame < count && inside(s.frame) &&
+    !cuts.some((i) => i > s.firstFrame && i <= s.lastFrame) &&
+    isNumbers([s.agreedBefore, s.agreedAfter], 2) &&
+    Array.isArray(s.heldFrames) && s.heldFrames.every(inside) &&
+    Array.isArray(s.supportingFrames) && s.supportingFrames.every((f) => s.heldFrames.includes(f)) &&
+    Array.isArray(s.extensions) && s.extensions.length <= 2 && s.extensions.every((e) =>
+      inside(e?.firstFrame) && inside(e.lastFrame) && e.firstFrame < e.lastFrame &&
+      isNumbers([e.agreedBefore, e.agreedAfter, e.freeBefore, e.freeAfter], 4) && e.agreedAfter > e.agreedBefore &&
+      Array.isArray(e.heldFrames) && e.heldFrames.length > 0 && e.heldFrames.every((f) =>
+        s.heldFrames.includes(f) && f > e.firstFrame && f < e.lastFrame
+      ) &&
+      Array.isArray(e.fittingFrames) && e.fittingFrames.length > 0 && e.fittingFrames.every((f) =>
+        inside(f) && !s.heldFrames.includes(f) && f >= e.firstFrame && f <= e.lastFrame
+      )
+    )
+  )
+}
+
+function checkedWalk(walk: Alignment['walk'], sampled: Alignment['sampled']) {
   if (!walk?.structural || !isNumbers([walk.regions, walk.p90Metres, walk.steps, walk.landmarks], 4))
     return false
   const gap = walk.localGap
@@ -197,18 +221,20 @@ function checkedWalk(walk: Alignment['walk']) {
     for (const point of [gap.from, gap.to])
       if (!Number.isInteger(point?.frame) || point.frame < 0 || !isNumbers(point.at, 3)) return false
   }
+  const cuts = walk.local?.motionBreaks
   return (
     walk.local?.use === 'comparison-only' &&
+    (['from', 'to'] as const).every((key) =>
+      Number.isSafeInteger(sampled[key]?.ofFrames) && Array.isArray(cuts?.[key]) &&
+      cuts[key].every((f, i, list) => Number.isSafeInteger(f) && f > (list[i - 1] ?? 0) && f < sampled[key].ofFrames)
+    ) &&
     Array.isArray(walk.local.views) &&
     Array.isArray(walk.local.declined) &&
     walk.local.views.every((v) =>
       typeof v?.id === 'string' && isNumbers(v.transform, 16) && Number.isFinite(v.radiusMetres) &&
       isNumbers([v.crossCheck?.beforeMetres, v.crossCheck?.afterMetres, v.crossCheck?.p90Metres], 3) &&
-      [v.from, v.to].every((s) =>
-        isNumbers(s?.centre, 3) && isNumbers([s.firstFrame, s.lastFrame, s.frame, s.agreedBefore, s.agreedAfter], 5) &&
-        Array.isArray(s.heldFrames) && s.heldFrames.every(Number.isSafeInteger) &&
-        Array.isArray(s.supportingFrames) && s.supportingFrames.every((f) => s.heldFrames.includes(f))
-      ) &&
+      checkedSection(v.from, cuts.from, sampled.from.ofFrames) &&
+      checkedSection(v.to, cuts.to, sampled.to.ofFrames) &&
       Array.isArray(v.pictures) && v.pictures.length > 0 && v.pictures.length <= 2 &&
       v.pictures.every((p) => v.from.supportingFrames.includes(p?.from) && v.to.supportingFrames.includes(p?.to))
     ) &&
@@ -240,9 +266,9 @@ function isCompared(value: unknown): value is Compared {
     [disagreeing, moved].every((list) => Array.isArray(list) && list.every((spot) => isNumbers(spot?.at, 3))) &&
     [frames?.from, frames?.to].every(Array.isArray) &&
     (runnerUp == null || isNumbers(runnerUp.transform, 16)) &&
-    (found.method === walkMethod ? checkedWalk(walk) : !!walls && !walk) &&
     !!sampled?.from &&
-    !!sampled?.to
+    !!sampled?.to &&
+    (found.method === walkMethod ? checkedWalk(walk, sampled) : !!walls && !walk)
   )
 }
 

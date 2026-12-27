@@ -295,7 +295,7 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
   let room: Reading | undefined
   return {
     recordingId,
-    walk: walk ? splitWalk(recordingId, frames, walk.frames, walk.extra) : null,
+    walk: walk ? splitWalk(recordingId, frames, walk.frames, walk.extra, scan.frames) : null,
     room: () => (room ??= readRoom(recordingId, frames, views)),
   }
 }
