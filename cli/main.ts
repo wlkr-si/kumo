@@ -101,6 +101,7 @@ const usage = [
   '          An inferredFrame lists source photos and crossings. sameCrossing groups overlapping readings.',
   '          An opening may include approach.lookCloser for an earlier photo looking through it.',
   '          Check approach.reverse for a verified view in the other direction.',
+  '          alongHallMetres gives a frame offset. sampleTopMetres marks a lower depth check in a photo.',
   '          A small room can include walkedEntrance with entry, exit and a lookCloser photo inside.',
   '          A route can cite the same recording in through[].recordedPassage. Check the clear width on site.',
   '          For a route or distance, relativeJoins lists the fits used in the estimate at each change of recording.',
