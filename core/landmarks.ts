@@ -51,10 +51,8 @@ function gradientHistogram(patch: Float32Array) {
 }
 
 function features(frame: WalkFrame) {
-  const { rgba, depth, width: w, height: h, pose, lens } = frame
+  const { grey, depth, width: w, height: h, pose, lens } = frame
   if (Math.hypot(pose[1], pose[5]) < 0.2) return []
-  const grey = new Uint8Array(w * h)
-  for (let i = 0; i < grey.length; i++) grey[i] = (rgba[4 * i] + 2 * rgba[4 * i + 1] + rgba[4 * i + 2]) >> 2
   const score = new Float32Array(w * h)
   for (let y = 4; y < h - 4; y++) {
     for (let i = y * w + 4; i < (y + 1) * w - 4; i++) {

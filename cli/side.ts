@@ -6,6 +6,7 @@ import { alignRecordings, readForAlignment } from '../core/align.ts'
 import type { Scan } from '../core/capture.ts'
 import { applied, readNotes } from '../core/corrections.ts'
 import { damagedNote, damagedSections } from '../core/geometry.ts'
+import { planForHome } from '../core/home.ts'
 import { boxOf, instances, labels, measured } from '../core/inventory.ts'
 import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
 import type { Named } from '../core/things.ts'
@@ -18,7 +19,10 @@ type Sent = { inventory: Omit<Named, 'whose'>; notes: string[] }
 type Failed = { failed: RecordingError['issue'] & { details: Record<string, unknown> } }
 export type Apart<T> = { made: Promise<T>; stop: () => void }
 type Listing = Apart<Listed> & { names: string | null }
-type Task = { do: 'list'; room: Room; names: string | null } | { do: 'fit'; from: string; to: string }
+type Task =
+  | { do: 'list'; room: Room; names: string | null }
+  | { do: 'fit'; from: string; to: string }
+  | { do: 'plan'; path: string; recordingId: string; stamp: string }
 export type Fit = Pick<ReturnType<typeof alignRecordings>, 'transform' | 'uncertainty'>
 
 async function namesIn(recordingId: string) {
@@ -107,6 +111,12 @@ export async function listing(room: Room, opened: OpenedScan, scan: Scan, apart 
 }
 
 async function carryOut(task: Task) {
+  if (task.do === 'plan')
+    return withScan(task.path, ({ opened, scan, stamp }) => {
+      if (stamp !== task.stamp || opened.recordingId !== task.recordingId)
+        throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+      return planForHome(opened, scan)
+    })
   if (task.do === 'list') {
     const { inventory, notes } = await withScan(task.room.path, ({ opened, scan }) =>
       listHere(task.room, opened, scan, task.names),

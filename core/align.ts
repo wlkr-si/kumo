@@ -1,5 +1,5 @@
 import type { Frame, Scan } from './capture.ts'
-import { depthFrame, isPose, isWalk, splitWalk, type WalkFrame, walkFrames } from './walkframes.ts'
+import { type ColourFrame, depthFrame, isPose, isWalk, splitWalk, walkFrames } from './walkframes.ts'
 import { registerWalks, type WalkEvidence } from './registration.ts'
 import { added, type mapSpace, reach, restsOn, rigid, type SpaceVersion } from './places.ts'
 import { Refusal } from './recording.ts'
@@ -278,10 +278,9 @@ function spread(frames: Pick<Frame, 'pose'>[]) {
 }
 
 export async function readForAlignment(scan: Scan, recordingId: string) {
-  const walking = isWalk(scan)
-  const views: WalkFrame[] = []
-  if (walking) views.push(...(await walkFrames(scan)))
-  else
+  const walk = isWalk(scan) ? await walkFrames(scan, spread, depthColumns) : null
+  const views = walk?.room ?? []
+  if (!walk)
     for (const index of spread(scan.frames)) {
       const stride = Math.max(1, Math.round(scan.frames[index].width / depthColumns))
       views.push(await depthFrame(scan, index, false, stride))
@@ -296,37 +295,30 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
   let room: Reading | undefined
   return {
     recordingId,
-    walk: walking ? splitWalk(recordingId, frames, views) : null,
-    room: () => (room ??= readRoom(recordingId, frames, views, walking)),
+    walk: walk ? splitWalk(recordingId, frames, walk.frames) : null,
+    room: () => (room ??= readRoom(recordingId, frames, views)),
   }
 }
 
 export type Prepared = Awaited<ReturnType<typeof readForAlignment>>
 
-function readRoom(recordingId: string, frames: number, images: WalkFrame[], walking: boolean): Reading {
-  const chosen = walking ? spread(images).map((i) => images[i]) : images
+function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): Reading {
   const cloud = gather(fine, Math.min(mostSurfels, chosen.length * depthColumns * depthColumns))
   const flat = gather(coarse, mostSurfels / 8)
   const views: View[] = []
   let samples = 0
   for (const f of chosen) {
-    const { index, rgba } = f
-    const stride = walking ? Math.max(1, Math.round(f.width / depthColumns)) : 1
-    const [width, height] = [Math.floor(f.width / stride), Math.floor(f.height / stride)]
-    const depth = new Float32Array(width * height)
+    const { index, rgba, width, height, depth, lens } = f
     const points = new Float32Array(width * height * 3)
     const tones = new Float32Array(width * height * 3)
-    const lens = f.lens.map((v) => v / stride) as View['lens']
     const pose = Float64Array.from(f.pose)
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++) {
-        const source = y * stride * f.width + x * stride
-        const d = f.depth[source]
-        if (!d) continue
         const i = y * width + x
-        depth[i] = d
+        const d = depth[i]
+        if (!d) continue
         points.set(apply(pose, ((x - lens[2]) * d) / lens[0], ((lens[3] - y) * d) / lens[1], -d), 3 * i)
-        const [r, g, b] = [0, 1, 2].map((k) => Math.log(12 + rgba[4 * source + k]))
+        const [r, g, b] = [0, 1, 2].map((k) => Math.log(12 + rgba[4 * i + k]))
         tones[3 * i] = (r + g + b) / 3
         tones[3 * i + 1] = r - g
         tones[3 * i + 2] = b - g

@@ -355,11 +355,20 @@ export async function findRoom(nameOrId: string): Promise<Room> {
   return present(pick(await survey(), nameOrId))
 }
 
-export async function findScan(nameOrId: string): Promise<Room> {
+export async function scanDirectory() {
   const found = await survey()
-  const room = present(pick(found, nameOrId))
-  if (room.source === 'video') throw unscaledRoom(room, found.entries)
-  return room
+  return {
+    rooms: found.entries.map((entry) => entry.room),
+    find(nameOrId: string) {
+      const room = present(pick(found, nameOrId))
+      if (room.source === 'video') throw unscaledRoom(room, found.entries)
+      return room
+    },
+  }
+}
+
+export async function findScan(nameOrId: string): Promise<Room> {
+  return (await scanDirectory()).find(nameOrId)
 }
 
 async function resolveWith(find: (name: string) => Promise<Room>, input: string) {

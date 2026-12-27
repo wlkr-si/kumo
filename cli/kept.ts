@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { type BigIntStats, constants } from 'node:fs'
 import { type FileHandle, open } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { Scan, Source } from '../core/capture.ts'
@@ -7,7 +7,7 @@ import { type Opened, openRecording, RecordingError } from '../core/recording.ts
 import { fileRefusal, fileSource } from './files.ts'
 
 export type Keeping = { scans: number; idleMs: number; bytes: number }
-type Held = { opened: Opened | OpenedContinuous; scan?: Scan }
+type Held = { opened: Opened | OpenedContinuous; scan?: Scan; stamp: string }
 type Entry = {
   stamp: string
   source: Source
@@ -33,9 +33,12 @@ function entryFor(stamp: string, size: number) {
   return entry
 }
 
-async function read(source: Source): Promise<Held> {
+export const fileStamp = ({ dev, ino, size, mtimeNs, ctimeNs }: BigIntStats) =>
+  [dev, ino, size, mtimeNs, ctimeNs].join()
+
+async function read({ source, stamp }: Entry): Promise<Held> {
   const opened = await openRecording(source, { video: true, continuous: true })
-  return { opened, scan: 'index' in opened ? { ...opened.index, source } : undefined }
+  return { stamp, opened, scan: 'index' in opened ? { ...opened.index, source } : undefined }
 }
 
 function drop(path: string) {
@@ -65,10 +68,10 @@ export async function withOpened<T>(input: string, use: (held: Held) => Promise<
   }
   let entry: Entry
   try {
-    const { dev, ino, size, mtimeNs, ctimeNs } = await file.stat({ bigint: true })
-    const stamp = [dev, ino, size, mtimeNs, ctimeNs].join()
+    const info = await file.stat({ bigint: true })
+    const stamp = fileStamp(info)
     const found = kept.get(path)
-    entry = found?.stamp === stamp ? found : entryFor(stamp, Number(size))
+    entry = found?.stamp === stamp ? found : entryFor(stamp, Number(info.size))
   } catch (e) {
     await file.close()
     throw e
@@ -85,7 +88,7 @@ export async function withOpened<T>(input: string, use: (held: Held) => Promise<
   try {
     await spare?.close()
     if (!entry.held) {
-      entry.held = read(entry.source)
+      entry.held = read(entry)
       entry.held.catch(() => forget(path, entry))
     }
     const held = await entry.held

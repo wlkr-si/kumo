@@ -2,16 +2,18 @@ import { type Frame, observations, type Scan, transform, type XYZ } from './capt
 import { rotationError } from './places.ts'
 import { Refusal } from './recording.ts'
 
-export type WalkFrame = {
+type Sample = {
   index: number
   pose: number[]
   lens: [number, number, number, number]
   width: number
   height: number
   depth: Float32Array
-  rgba: Uint8Array
   held: boolean
 }
+
+export type WalkFrame = Sample & { grey: Uint8Array }
+export type ColourFrame = Sample & { rgba: Uint8Array }
 
 export type LandmarkFit = {
   transform: number[]
@@ -57,10 +59,43 @@ function sample(scan: Scan) {
   )
 }
 
-export async function walkFrames(scan: Scan) {
+export async function walkFrames(
+  scan: Scan,
+  choose: (frames: Pick<Frame, 'pose'>[]) => number[],
+  roomColumns: number,
+) {
+  const indices = sample(scan)
+  const chosen = choose(indices.map((i) => scan.frames[i]))
   const frames: WalkFrame[] = []
-  for (const [i, index] of sample(scan).entries()) frames.push(await depthFrame(scan, index, i % 4 === 2))
-  return frames
+  const room: ColourFrame[] = []
+  for (const [i, index] of indices.entries()) {
+    const colour = await depthFrame(scan, index, i % 4 === 2)
+    const { rgba, ...frame } = colour
+    const grey = new Uint8Array(frame.held ? 0 : frame.width * frame.height)
+    for (let k = 0; k < grey.length; k++)
+      grey[k] = (rgba[4 * k] + 2 * rgba[4 * k + 1] + rgba[4 * k + 2]) >> 2
+    frames.push({ ...frame, grey })
+    while (chosen[room.length] === i) room.push(smaller(colour, roomColumns))
+  }
+  return { frames, room }
+}
+
+function smaller(frame: ColourFrame, columns: number): ColourFrame {
+  const step = Math.max(1, Math.round(frame.width / columns))
+  if (step === 1) return frame
+  const width = Math.floor(frame.width / step),
+    height = Math.floor(frame.height / step)
+  const depth = new Float32Array(width * height)
+  const rgba = new Uint8Array(4 * width * height)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const source = y * step * frame.width + x * step
+      const at = y * width + x
+      depth[at] = frame.depth[source]
+      for (let k = 0; k < 4; k++) rgba[4 * at + k] = frame.rgba[4 * source + k]
+    }
+  const lens = frame.lens.map((v) => v / step) as ColourFrame['lens']
+  return { ...frame, lens, width, height, depth, rgba }
 }
 
 export async function depthFrame(
@@ -68,14 +103,14 @@ export async function depthFrame(
   index: number,
   held: boolean,
   step?: number,
-): Promise<WalkFrame> {
+): Promise<ColourFrame> {
   const f = scan.frames[index]
   const stride = step ?? Math.ceil(Math.max(f.width, f.height) / 320)
   const width = Math.floor(f.width / stride)
   const height = Math.floor(f.height / stride)
   const depth = new Float32Array(width * height)
-  const rgba = new Uint8Array(4 * width * height)
   const data = await observations(scan, f)
+  const rgba = stride === 1 ? new Uint8Array(data.rgba) : new Uint8Array(4 * width * height)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const source = y * stride * f.width + x * stride
@@ -83,7 +118,7 @@ export async function depthFrame(
       const d = data.depth.getFloat32(4 * source, true)
       const confidence = data.confidence[source]
       if (d >= 0.15 && d <= 5 && (confidence === 1 || confidence === 2)) depth[at] = d
-      for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
+      if (stride !== 1) for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
     }
   const [fx, fy, cx, cy] = f.intrinsics
   const sx = f.width / f.imageWidth / stride
