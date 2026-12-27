@@ -34,68 +34,91 @@ const settings = {
   headroom: 1.2,
 }
 const stride = 13
-const span = 131072
+const probe = (1 << 9) + 1
 
 function scatter(x: number, y: number, z: number) {
-  const h = Math.imul(x >> 2, 0x9e3779b1) ^ Math.imul(y >> 2, 0x85ebca6b) ^ Math.imul(z >> 2, 0xc2b2ae35)
-  return ((h ^ (h >>> 15)) << 6) | ((x & 3) << 4) | ((y & 3) << 2) | (z & 3)
+  const h = Math.imul(x >> 3, 0x9e3779b1) ^ Math.imul(y >> 3, 0x85ebca6b) ^ Math.imul(z >> 3, 0xc2b2ae35)
+  return ((h ^ (h >>> 15)) << 9) | ((x & 7) << 6) | ((y & 7) << 3) | (z & 7)
+}
+
+const cellTable = (entries: number) => new Int32Array(2 ** Math.ceil(Math.log2(entries)))
+
+function initialCapacity(scan: Scan) {
+  let pixels = 0,
+    largest = 0
+  for (const { width, height } of scan.frames) {
+    const samples = Math.max(0, width - 2) * Math.max(0, height - 2)
+    pixels += samples
+    largest = Math.max(largest, samples)
+  }
+  const capacity = Math.max(1, Math.min(pixels, settings.maxCells + Math.min(largest, 1 << 18)))
+  return { capacity, entries: Math.min(4 * capacity, 2 * Math.max(1, pixels)) }
 }
 
 class Cells {
-  data = new Float32Array(stride << 18)
-  keys = new Float64Array(1 << 18)
-  table = new Int32Array(1 << 20)
+  data: Float32Array
+  private keys: Int32Array
+  private table: Int32Array
   count = 0
-  private key = 0
   voxel: number
-  constructor(voxel: number) {
+  constructor(voxel: number, scan: Scan) {
+    const { capacity, entries } = initialCapacity(scan)
     this.voxel = voxel
+    this.data = new Float32Array(capacity * stride)
+    this.keys = new Int32Array(capacity * 3)
+    this.table = cellTable(entries)
   }
-  private slot(x: number, y: number, z: number) {
+  private lookup(x: number, y: number, z: number, insert: boolean): number {
     const { table, keys, voxel } = this
     const ix = Math.floor(x / voxel) | 0,
       iy = Math.floor(y / voxel) | 0,
       iz = Math.floor(z / voxel) | 0
-    this.key = ((ix + 65536) * span + iy + 65536) * span + iz + 65536
     const mask = table.length - 1
     let h = scatter(ix, iy, iz) & mask
-    while (table[h] && keys[table[h] - 1] !== this.key) h = (h + 1) & mask
-    return h
-  }
-  find(x: number, y: number, z: number) {
-    return this.table[this.slot(x, y, z)] - 1
-  }
-  at(x: number, y: number, z: number): number {
-    const slot = this.slot(x, y, z)
-    if (this.table[slot]) return this.table[slot] - 1
-    if (this.count === this.keys.length) {
+    while (table[h]) {
+      const k = 3 * (table[h] - 1)
+      if (keys[k] === ix && keys[k + 1] === iy && keys[k + 2] === iz) return table[h] - 1
+      h = (h + probe) & mask
+    }
+    if (!insert) return -1
+    const k = 3 * this.count
+    if (k === keys.length) {
       this.grow()
       return this.at(x, y, z)
     }
-    this.keys[this.count] = this.key
-    this.table[slot] = ++this.count
+    keys[k] = ix
+    keys[k + 1] = iy
+    keys[k + 2] = iz
+    table[h] = ++this.count
     return this.count - 1
   }
+  find(x: number, y: number, z: number) {
+    return this.lookup(x, y, z, false)
+  }
+  at(x: number, y: number, z: number) {
+    return this.lookup(x, y, z, true)
+  }
   private grow() {
-    const size = this.keys.length * 2
+    const size = 2 * this.count
     const data = new Float32Array(size * stride)
     data.set(this.data)
-    const keys = new Float64Array(size)
+    const keys = new Int32Array(size * 3)
     keys.set(this.keys)
     this.data = data
     this.keys = keys
-    this.table = new Int32Array(size * 4)
+    this.table = cellTable(size * 4)
+    const mask = this.table.length - 1
     for (let i = 0; i < this.count; i++) {
-      const rest = Math.floor(keys[i] / span)
-      const mask = this.table.length - 1
-      let h = scatter(Math.floor(rest / span) - 65536, (rest % span) - 65536, (keys[i] % span) - 65536) & mask
-      while (this.table[h]) h = (h + 1) & mask
+      const k = 3 * i
+      let h = scatter(keys[k], keys[k + 1], keys[k + 2]) & mask
+      while (this.table[h]) h = (h + probe) & mask
       this.table[h] = i + 1
     }
   }
-  coarsen() {
+  coarsen(reached: number[]) {
     const old = this.data
-    const order = new Uint32Array(this.count)
+    let frame = 0
+    while (reached[frame] === 0) frame++
     const total = this.count
     this.voxel *= 1.3
     this.table.fill(0)
@@ -104,22 +127,24 @@ class Cells {
       const from = i * stride
       const known = this.count
       const to = this.at(old[from], old[from + 1], old[from + 2]) * stride
-      order[i] = this.count
+      while (reached[frame] === i + 1) reached[frame++] = this.count
       if (this.count > known) {
-        old.copyWithin(to, from, from + stride)
+        if (to !== from) for (let k = 0; k < stride; k++) old[to + k] = old[from + k]
         continue
       }
       const w = old[to + 9] + old[from + 9]
       const t = old[from + 9] / w
-      for (const k of [0, 1, 2, 6, 7, 8]) old[to + k] += (old[from + k] - old[to + k]) * t
-      for (const k of [3, 4, 5]) old[to + k] += old[from + k]
+      for (let k = 0; k < 3; k++) {
+        old[to + k] += (old[from + k] - old[to + k]) * t
+        old[to + k + 3] += old[from + k + 3]
+        old[to + k + 6] += (old[from + k + 6] - old[to + k + 6]) * t
+      }
       old[to + 9] = w
       old[to + 10] = Math.min(old[to + 10], old[from + 10])
       old[to + 11] = Math.max(old[to + 11], old[from + 11])
       old[to + 12] += old[from + 12]
     }
-    old.fill(0, this.count * stride)
-    return order
+    old.fill(0, this.count * stride, total * stride)
   }
 }
 
@@ -133,7 +158,7 @@ async function cellSize(scan: Scan) {
   const every = Math.max(1, Math.floor(scan.frames.length / 12))
   for (let i = 0; i < scan.frames.length; i += every) {
     const f = scan.frames[i]
-    const { depth } = await observations(scan, f)
+    const { depth } = await observations(scan, f, false)
     const values = aligned(depth, f.width * f.height)
     const pixel = f.imageWidth / f.width / f.intrinsics[0]
     for (let j = 0; j < values.length; j += 97)
@@ -164,8 +189,8 @@ async function readCloud(
     progress,
   }: { minConfidence?: number; progress?: (n: number, total: number) => void } = {},
 ): Promise<RoomCloud> {
-  const cells = new Cells(await cellSize(scan))
-  let reached: number[] = []
+  const cells = new Cells(await cellSize(scan), scan)
+  const reached: number[] = []
   let valid = 0,
     high = 0
   for (const [index, f] of scan.frames.entries()) {
@@ -233,10 +258,7 @@ async function readCloud(
         p[at + 12]++
       }
     reached.push(cells.count)
-    if (cells.count > settings.maxCells) {
-      const order = cells.coarsen()
-      reached = reached.map((n) => (n ? order[n - 1] : 0))
-    }
+    if (cells.count > settings.maxCells) cells.coarsen(reached)
     progress?.(index + 1, scan.frames.length)
   }
   if (!cells.count && valid && minConfidence > 0) return readCloud(scan, { minConfidence: 0, progress })
@@ -244,11 +266,31 @@ async function readCloud(
   return gather(cells, kept, reached, { valid, high, minConfidence, voxel: cells.voxel })
 }
 
+function medianWeight(data: Float32Array, count: number) {
+  if (!count) return 0
+  const bits = new Uint32Array(data.buffer, data.byteOffset, data.length)
+  const bins = new Uint32Array(65536)
+  let rank = count >> 1
+  const select = () => {
+    let i = 0
+    while (rank >= bins[i]) rank -= bins[i++]
+    return i
+  }
+  for (let i = 0; i < count; i++) bins[bits[i * stride + 9] >>> 16]++
+  const high = select()
+  bins.fill(0)
+  for (let i = 0; i < count; i++) {
+    const word = bits[i * stride + 9]
+    if (word >>> 16 === high) bins[word & 65535]++
+  }
+  const word = new Uint32Array([(high << 16) | select()])
+  return new Float32Array(word.buffer)[0]
+}
+
 function surfaceOnly(cells: Cells, fewest: number) {
   const { data: p, count, voxel } = cells
   const kept = new Uint8Array(count)
-  const weights = Float32Array.from({ length: count }, (_, i) => p[i * stride + 9]).sort()
-  const weakest = (weights[count >> 1] ?? 0) * settings.weakFraction
+  const weakest = medianWeight(p, count) * settings.weakFraction
   for (let i = 0; i < count; i++) {
     const at = i * stride
     const weight = p[at + 9]
@@ -262,8 +304,8 @@ function surfaceOnly(cells: Cells, fewest: number) {
       ny = (p[at + 4] / length) * voxel,
       nz = (p[at + 5] / length) * voxel
     kept[i] = 1
-    for (let step = -8; step <= 8; step++) {
-      if (!step) continue
+    for (let j = 0; j < 16; j++) {
+      const step = ((j >> 1) + 1) * (j & 1 ? -1 : 1)
       const other = cells.find(x + nx * step, y + ny * step, z + nz * step)
       if (other < 0 || other === i) continue
       const to = other * stride
@@ -303,10 +345,10 @@ function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCl
     radii = new Float32Array(total),
     confidence = new Uint8Array(total)
   const bounds: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-  const before = new Uint32Array(count + 1)
-  let n = 0
+  let frame = 0,
+    n = 0
   for (let i = 0; i < count; i++) {
-    before[i] = n
+    while (reached[frame] === i) reached[frame++] = n
     if (!kept[i]) continue
     const at = i * stride
     const length = Math.hypot(p[at + 3], p[at + 4], p[at + 5])
@@ -322,7 +364,7 @@ function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCl
     confidence[n] = p[at + 11]
     n++
   }
-  before[count] = n
+  while (frame < reached.length) reached[frame++] = n
   if (!n) bounds.fill(0)
   return {
     positions,
@@ -330,7 +372,7 @@ function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCl
     colors,
     radii,
     confidence,
-    reached: reached.map((r) => before[r]),
+    reached,
     bounds,
     stats,
   }
@@ -338,16 +380,20 @@ function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCl
 
 type Shape = Pick<RoomCloud, 'positions' | 'normals' | 'bounds'> & { stats: { voxel: number } }
 type Heights = { y: number; area: number }[]
-function percentile(heights: Heights, fraction: number) {
-  const sorted = [...heights].sort((a, b) => a.y - b.y)
-  let left = sorted.reduce((sum, h) => sum + h.area, 0) * fraction
-  for (const h of sorted) {
-    left -= h.area
-    if (left <= 0) return h.y
-  }
-  return sorted.at(-1)?.y ?? 0
-}
 const areaOf = (heights: Heights) => heights.reduce((sum, h) => sum + h.area, 0)
+
+function heightAt(heights: Heights) {
+  heights.sort((a, b) => a.y - b.y)
+  const area = areaOf(heights)
+  return (fraction: number) => {
+    let left = area * fraction
+    for (const h of heights) {
+      left -= h.area
+      if (left <= 0) return h.y
+    }
+    return heights.at(-1)?.y ?? 0
+  }
+}
 
 function classHeights(mesh: Surface | null, category: number): Heights {
   if (!mesh) return []
@@ -365,20 +411,14 @@ function classHeights(mesh: Surface | null, category: number): Heights {
   return heights
 }
 
-function pointHeights(cloud: Shape, keep: (normalY: number, y: number) => boolean): Heights {
-  const heights: Heights = []
-  const area = cloud.stats.voxel ** 2
-  for (let i = 1; i < cloud.positions.length; i += 3)
-    if (keep(cloud.normals[i] / 127, cloud.positions[i])) heights.push({ y: cloud.positions[i], area })
-  return heights
-}
-
 function floorOf(cloud: Shape, mesh: Surface | null) {
   const classed = classHeights(mesh, 2)
-  if (areaOf(classed) > 0.5) return percentile(classed, 0.5)
-  const flat = pointHeights(cloud, (n) => n > 0.8)
+  if (areaOf(classed) > 0.5) return heightAt(classed)(0.5)
+  const area = cloud.stats.voxel ** 2
   const bins = new Map<number, { area: number; sum: number }>()
-  for (const { y, area } of flat) {
+  for (let i = 1; i < cloud.positions.length; i += 3) {
+    if (cloud.normals[i] / 127 <= 0.8) continue
+    const y = cloud.positions[i]
     const bin = bins.get(Math.floor(y * 20)) ?? { area: 0, sum: 0 }
     bin.area += area
     bin.sum += y * area
@@ -392,12 +432,21 @@ function floorOf(cloud: Shape, mesh: Surface | null) {
 function ceilingOf(cloud: Shape, mesh: Surface | null, floor: number): RoomView['ceiling'] {
   const classed = classHeights(mesh, 3)
   const from = areaOf(classed) > 0.5 ? 'classes' : 'points'
-  const heights =
-    from === 'classes' ? classed : pointHeights(cloud, (n, y) => n < -0.5 && y > floor + settings.headroom)
-  const ground = areaOf(pointHeights(cloud, (n) => n > 0.8))
-  if (from === 'points' && areaOf(heights) < Math.max(0.5, ground * 0.12)) return null
-  const low = percentile(heights, 0.1),
-    high = percentile(heights, 0.9)
+  const heights: Heights = from === 'classes' ? classed : []
+  if (from === 'points') {
+    const area = cloud.stats.voxel ** 2
+    let ground = 0
+    for (let i = 1; i < cloud.positions.length; i += 3) {
+      const n = cloud.normals[i] / 127
+      if (n > 0.8) ground += area
+      const y = cloud.positions[i]
+      if (n < -0.5 && y > floor + settings.headroom) heights.push({ y, area })
+    }
+    if (areaOf(heights) < Math.max(0.5, ground * 0.12)) return null
+  }
+  const height = heightAt(heights)
+  const low = height(0.1),
+    high = height(0.9)
   return { shape: high - low > 0.3 ? 'sloped' : 'flat', from, low, high }
 }
 
@@ -420,6 +469,8 @@ export function roomView(cloud: Shape, mesh: Surface | null): RoomView {
     zs: number[] = [],
     ys: number[] = []
   const facing = new Float64Array(24)
+  const dx = facing.map((_, i) => Math.sin((i * 2 * Math.PI) / facing.length))
+  const dz = facing.map((_, i) => Math.cos((i * 2 * Math.PI) / facing.length))
   const every = Math.max(1, Math.floor(p.length / 3 / 60000))
   for (let i = 0; i < p.length; i += 3 * every) {
     if (cut !== null && p[i + 1] > cut) continue
@@ -427,8 +478,7 @@ export function roomView(cloud: Shape, mesh: Surface | null): RoomView {
     ys.push(p[i + 1])
     zs.push(p[i + 2])
     for (let k = 0; k < facing.length; k++) {
-      const angle = (k * 2 * Math.PI) / facing.length
-      const toward = (normals[i] * Math.sin(angle) + normals[i + 2] * Math.cos(angle)) / 127
+      const toward = (normals[i] * dx[k] + normals[i + 2] * dz[k]) / 127
       if (toward > 0.1) facing[k] += toward
     }
   }
