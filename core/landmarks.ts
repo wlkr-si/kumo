@@ -374,7 +374,7 @@ export function landmarkFits(from: WalkFrame[], to: WalkFrame[]) {
     .map(({ transform, matches }) => ({ transform, matches }))
   const recover = () =>
     fits.map((fit) => extend(fit, extract(from), extract(to))).filter((f): f is LandmarkFit => !!f)
-  return { fits, seeds, recover, gapAt: (placement: number[]) => localGap(seeds, placement) }
+  return { fits, seeds, groups, recover, gapAt: (placement: number[]) => localGap(seeds, placement) }
 }
 
 export type LocalGap = {
