@@ -11,7 +11,7 @@ const lifetime = 90 * 86_400_000
 const maxPlans = 24
 const maxPacked = 4 * 1024 * 1024
 const maxRaw = 96 * 1024 * 1024
-type Folder = 'alignments' | 'home-plans'
+type Folder = 'alignments' | 'home-plans' | 'walk-sums'
 const folderOf = (folder: Folder) =>
   join(process.env.KUMO_HOME ? settingsFolder() : join(homedir(), 'Library', 'Caches', 'Kumo'), folder)
 const nameOf = (folder: Folder, key: string) => `${key}.${folder === 'alignments' ? 'json' : 'bin'}`
@@ -37,7 +37,7 @@ async function trim(folder: Folder) {
     const path = join(root, name)
     const time = (await stat(path)).mtimeMs
     if (time < oldest) await rm(path, { force: true })
-    else if (folder === 'home-plans') plans.push({ path, time })
+    else if (folder !== 'alignments') plans.push({ path, time })
   }
   plans.sort((a, b) => b.time - a.time)
   for (const { path } of plans.slice(maxPlans)) await rm(path, { force: true })
@@ -64,6 +64,21 @@ async function read(folder: Folder, key: string) {
 }
 
 const checksum = (key: string, bytes: Buffer | string) => createHash('sha256').update(key).update(bytes).digest()
+
+export async function walkDigest(stamp: string, calculate: () => Promise<string>) {
+  const key = await cacheKey('walk', stamp)
+  try {
+    const data = await read('walk-sums', key)
+    if (data?.length === 64) {
+      const digest = data.subarray(32)
+      if (checksum(key, digest).equals(data.subarray(0, 32))) return digest.toString('hex')
+    }
+  } catch {}
+  const hex = await calculate()
+  const digest = Buffer.from(hex, 'hex')
+  await keep('walk-sums', key, Buffer.concat([checksum(key, digest), digest]))
+  return hex
+}
 
 export function keepComparison(key: string, value: Compared) {
   const digest = checksum(key, JSON.stringify(value)).toString('hex')

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { type FileHandle, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -49,6 +49,7 @@ import {
 import { followFrom, type Trace, verdict } from '../core/trace.ts'
 import { drawMarks, drawPicture, readPhotograph } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
+import { digestOf } from './kept.ts'
 import { places, placesHolding } from './places.ts'
 import { findScan, settingsFolder, takeLock } from './rooms.ts'
 
@@ -70,25 +71,6 @@ type Room = {
   recording: Recording
   base: Base
   notes: Notes | null
-}
-
-const digests = new WeakMap<Scan, Promise<string>>()
-
-async function hashOf({ source }: Scan) {
-  const hash = createHash('sha256')
-  for (let at = 0; at < source.size; at += 1 << 23)
-    hash.update(await source.bytes(at, Math.min(1 << 23, source.size - at)))
-  return hash.digest('hex')
-}
-
-function digestOf(scan: Scan) {
-  let digest = digests.get(scan)
-  if (!digest) {
-    digest = hashOf(scan)
-    digests.set(scan, digest)
-    digest.catch(() => digests.delete(scan))
-  }
-  return digest
 }
 
 function withRoom<T>(input: string, use: (room: Room) => Promise<T>) {

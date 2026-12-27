@@ -1176,16 +1176,19 @@ export function stripStops(stations: Station[]) {
     .sort((a, b) => a - b)
 }
 
-type WalkRecording = { recordingId: string; name: string; mark: string; transform: number[] }
+type WalkRecording = { recordingId: string; name: string; mark: string; transform: number[]; sha256?: string }
 type WalkFrame = { recordings: WalkRecording[]; anchors?: WalkRecording[] }
 
-export function walkFrame(home: Home, storey: Storey, marks: Map<string, string>): WalkFrame {
-  const describe = ({ recordingId, name, placement }: Part): WalkRecording => ({
-    recordingId,
-    name,
-    mark: marks.get(recordingId) ?? '',
-    transform: placement.transform,
-  })
+export function walkFrame(
+  home: Home,
+  storey: Storey,
+  members: { recordingId: string; mark?: string | null; sha256?: string }[],
+): WalkFrame {
+  const describe = ({ recordingId, name, placement }: Part): WalkRecording => {
+    const member = members.find((m) => m.recordingId === recordingId)
+    if (!member?.sha256) throw request('recording_needed', `Kumo needs the recording of ${name} to save this walk.`, { recordingId })
+    return { recordingId, name, mark: member.mark ?? '', transform: placement.transform, sha256: member.sha256 }
+  }
   const group = home.groups.find(({ storeys }) => storeys.includes(storey))
   const anchors = (group?.storeys ?? [])
     .flatMap((floor) => floor === storey ? [] : floor.parts)
@@ -1219,10 +1222,11 @@ export function readWalkReference(value: unknown): WalkReference {
   const ids = new Set<string>()
   const recording = (entry: WalkRecording) => {
     if (!text(entry?.recordingId) || !entry.recordingId || ids.has(entry.recordingId) || !text(entry.name) || !text(entry.mark)) throw wrong()
-    const { recordingId, name, mark, transform } = entry
+    const { recordingId, name, mark, transform, sha256 } = entry
+    if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256))) throw wrong()
     if (!Array.isArray(transform) || transform.length !== 16 || !transform.every(Number.isFinite)) throw wrong()
     ids.add(recordingId)
-    return { recordingId, name, mark, transform }
+    return { recordingId, name, mark, transform, sha256 }
   }
   if (ref.anchors !== undefined && !Array.isArray(ref.anchors)) throw wrong()
   const recordings = ref.recordings.map(recording)
@@ -1249,14 +1253,20 @@ export function readWalkReference(value: unknown): WalkReference {
   }
 }
 
+export function checkWalkCopy(saved: WalkRecording, mark: string, sha256?: string) {
+  if (saved.mark !== mark || (saved.sha256 !== undefined && saved.sha256 !== sha256))
+    throw request('changed_recording', `${saved.name} is not the same copy of the recording this walk was drawn from. Use the same copy, or ask for a new walk.`, { recordingId: saved.recordingId })
+}
+
 export function sameJoin(ref: WalkReference, current: WalkFrame) {
   const added = current.recordings.filter((p) => !ref.recordings.some((r) => r.recordingId === p.recordingId))
   if (added.length)
     throw request('other_recordings', `This walk was drawn from ${listed(ref.recordings.map((r) => r.name))}, and ${listed(added.map((p) => p.name))} ${added.length === 1 ? 'is' : 'are'} joined to the floor now too, so it would not be the same walk. Ask for a new walk.`, { added: added.map((p) => p.recordingId) })
-  const check = ({ recordingId, mark, transform }: WalkRecording, members: WalkRecording[]) => {
+  const check = (entry: WalkRecording, members: WalkRecording[]) => {
+    const { recordingId, transform } = entry
     const part = members.find((p) => p.recordingId === recordingId)
     if (!part) throw request('rooms_not_joined', 'The recordings of this walk are no longer joined, so it cannot be drawn again. Ask for a new walk.', { recordingId })
-    if (part.mark !== mark) throw request('changed_recording', `${part.name} is not the same copy of the recording this walk was drawn from. Use the same copy, or ask for a new walk.`, { recordingId })
+    checkWalkCopy(entry, part.mark, part.sha256)
     if (part.transform.some((v, k) => Math.abs(v - transform[k]) > 1e-6))
       throw request('stale_join', `${part.name} is joined to the home in another place now than when this walk was made, so its cameras would look at the wrong things. Ask for a new walk.`, { recordingId })
   }

@@ -53,6 +53,7 @@ type Input = Member & {
   stamp: string
   recordedAt: string
   mark?: string | null
+  sha256?: string
   content: string
 }
 type LeftOut = { recording: string; recordingId: string | null; code: string; message: string }
@@ -162,8 +163,11 @@ async function buildApart({ path, recordingId, stamp }: Side) {
   }
 }
 
-async function readSource(input: Input, parallel: boolean, ready: () => Promise<() => void>) {
-  return withScan(input.path, async ({ opened, scan, stamp }) => {
+type Identify = (file: ScanFile) => Promise<string>
+
+async function readSource(input: Input, parallel: boolean, ready: () => Promise<() => void>, identify?: Identify) {
+  return withScan(input.path, async (file) => {
+    const { opened, scan, stamp } = file
     if (opened.recordingId !== input.recordingId) throw changed()
     input.walk = isWalk(scan)
     input.stamp = stamp
@@ -173,10 +177,16 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
     const release = await ready()
     try {
       const known = sources.get(key)
+      const kept = known ? undefined : await readPlan(key, input.recordingId)
+      const [plan, digest] = await Promise.allSettled([
+        !known && !kept && parallel ? buildApart(input) : kept,
+        identify?.(file),
+      ])
+      if (plan.status === 'rejected') throw plan.reason
+      if (digest.status === 'rejected') throw digest.reason
+      input.sha256 = digest.value
       if (known) return { source: known, built: false }
-      const kept = await readPlan(key, input.recordingId)
-      const prepared = kept ?? (parallel ? await buildApart(input) : undefined)
-      const source = await readForHome(opened, scan, prepared)
+      const source = await readForHome(opened, scan, plan.value)
       await requireCurrent(input)
       if (!kept) await keepPlan(key, source)
       sources.set(key, source)
@@ -500,7 +510,11 @@ function distinct(inputs: Input[]) {
   return full
 }
 
-export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place' | 'rooms'>, seconds?: number) {
+export async function loadHome(
+  { place: query, rooms }: Pick<HomeRequest, 'place' | 'rooms'>,
+  seconds?: number,
+  identify?: Identify,
+) {
   if ((query === undefined) === !rooms?.length)
     throw new Refusal('invalid_argument', 'Give a place, or the rooms to join, and not both.', 'request', {
       places: (await listPlaces()).places.map(({ id, name }) => ({ id, name })),
@@ -544,7 +558,7 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
   const results: PromiseSettledResult<Awaited<ReturnType<typeof readSource>>>[] = []
   for (let i = 0; i < inputs.length; i += width) {
     const batch = inputs.slice(i, i + width)
-    results.push(...(await Promise.allSettled(batch.map((input) => readSource(input, parallel, ready)))))
+    results.push(...(await Promise.allSettled(batch.map((input) => readSource(input, parallel, ready, identify)))))
   }
   const tried = await matching
   for (const [n, result] of results.entries()) {
