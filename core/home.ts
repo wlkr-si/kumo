@@ -67,6 +67,7 @@ const settings = {
 
 export type View = {
   frame: number
+  photo: boolean
   pose: number[]
   lens: [number, number, number, number]
   width: number
@@ -157,6 +158,7 @@ export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePla
     const [fx, fy, cx, cy] = f.intrinsics
     views.push({
       frame: n,
+      photo: !!f.jpegBytes,
       pose: cameraPose(f.pose),
       width,
       height,
@@ -917,7 +919,7 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-type FrameHits = { votes: Map<number, number>; offsets: number[] }
+type FrameHits = { votes: Map<number, number>; offsets: number[]; past?: Map<number, number> }
 
 function depthVotes(
   part: Part,
@@ -954,8 +956,10 @@ function depthVotes(
     }
     if (axis === 'surface') {
       const beyond = (seen / k - 1) * across
-      if (beyond > spare) past++
-      else if (beyond > -spare) {
+      if (beyond > spare) {
+        past++
+        if (support?.past) support.past.set(frame, (support.past.get(frame) ?? 0) + 1)
+      } else if (beyond > -spare) {
         met++
         if (support) {
           support.votes.set(frame, (support.votes.get(frame) ?? 0) + 1)
@@ -966,6 +970,41 @@ function depthVotes(
     else if (seen > k - spare) met++
   }
   return { past, met }
+}
+
+export function wallEvidenceAt(face: HomeWall, spot: Flat) {
+  return face.readings.flatMap((reading) => {
+    const { part, normal, id, along, low, high } = reading
+    const centre = dot(spot, along)
+    if (centre < low.at - 0.15 || centre > high.at + 0.15) return []
+    const piece = reading.pieces.find(({ from, to }) => centre >= from && centre <= to)
+    const past = new Map<number, number>()
+    const hits: FrameHits = { votes: new Map(), offsets: [], past }
+    for (const offset of [-0.1, 0, 0.1]) {
+      const [x, z] = point(reading, centre + offset)
+      for (const height of [0.6, 1, 1.4, 1.8])
+        depthVotes(part, [x, floorOf(part) + height, z], 0.11, 'surface', normal, hits)
+    }
+    const at = (frame: number) => hits.votes.get(frame) ?? 0
+    const beyond = (frame: number) => past.get(frame) ?? 0
+    const votes = (frame: number) => at(frame) + beyond(frame)
+    const best = part.source.views
+      .filter((view) => view.photo && votes(view.frame) >= 3)
+      .sort((a, b) => votes(b.frame) - votes(a.frame) || at(b.frame) - at(a.frame))[0]
+    return [
+      {
+        recordingId: part.recordingId,
+        wall: id,
+        plan: piece?.status ?? 'outside',
+        ...(best
+          ? {
+              lookCloser: { room: part.recordingId, frame: best.frame },
+              depth: { near: at(best.frame), beyond: beyond(best.frame), sampled: 12 },
+            }
+          : {}),
+      },
+    ]
+  })
 }
 
 function lookAcross(part: Part, [x, z]: Flat, spare: number, heights: number[], normal?: Flat) {

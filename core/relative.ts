@@ -40,7 +40,7 @@ function atLink({ fit, parent, part }: Link, at: XYZ) {
   return { from: fit.from, to: fit.to, metres, ...(local ? { directMetres: direct, local } : {}) }
 }
 
-function path(home: Home, parts: Part[], start: Part) {
+export function placementLinks(home: Home, parts: Part[], start: Part) {
   const links: Link[] = []
   let part = start
   while (true) {
@@ -62,8 +62,8 @@ function relative(home: Home, a: Part, b: Part, from: XYZ, to: XYZ) {
   const group = home.groups.find(({ storeys }) => storeys.some((s) => s.parts.includes(a)))
   const parts = group?.storeys.flatMap((s) => s.parts)
   if (!parts?.includes(b)) return null
-  const left = path(home, parts, a)
-  const right = path(home, parts, b)
+  const left = placementLinks(home, parts, a)
+  const right = placementLinks(home, parts, b)
   if (!left || !right) return null
   const frames = (start: Part, links: Link[]) => [start, ...links.map((l) => l.parent)]
   const ends = frames(b, right)
