@@ -44,6 +44,7 @@ export function reversedViews({ from, to, contradictions }: Views, into: number[
 }
 
 const round = (n: number) => Number(n.toFixed(4)) || 0
+export const walkAllowance = (scatter: number) => round(0.02 + 1.5 * scatter)
 const yaw = (m: number[]) => round((Math.atan2(m[8], m[0]) * 180) / Math.PI)
 const distance = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 const distinct = (frames: number[]) => new Set(frames).size
@@ -115,7 +116,7 @@ function inspect(fit: Fit, from: Walk, to: Walk, reverse: boolean) {
     levelOffset(checked.structural),
     errors[Math.floor(errors.length * 0.9)] ?? 0,
   )
-  const metresAtPivot = round(0.02 + 1.5 * scatter)
+  const metresAtPivot = walkAllowance(scatter)
   const degrees = round(0.5 + (180 / Math.PI) * Math.atan2(2 * scatter, checked.spreadMetres))
   const centre = reverse ? apply(transform, ...pivot) : pivot
   const uncertainty = { metresAtPivot, degrees, pivot: centre.map(round) }

@@ -183,6 +183,18 @@ Kumo draws floors at least 1.6 m apart on separate storeys. Each `placement.stor
 
 A size inside one recording never carries the error of a join.
 
+### Read the range across recordings
+
+Suppose a hall scan sits in a place and two room scans each line up with the hall. Moving the hall moves both rooms together. For the distance between the rooms, Kumo counts each room's fit to the hall. It leaves out the hall's placement in the building. In the plan, all three scans still carry the full uncertainty of their positions.
+
+For a straight distance, Kumo checks the two ends. For a route it checks every point where it switches which recording supplies the floor. The range includes more than placement error. Kumo also allows for the measured objects or floor grid and the length of the path. It never uses a shorter range to overrule a disagreement between recordings.
+
+When it can trace a shared placement, `relativeJoins` gives the recording IDs `from` and `to` and the points `fromAt` and `toAt` in the group's coordinates. At a change of floor source the two points coincide. `shared` is the first recording the two placements have in common. Each entry in `links` names a direct fit up to that recording and gives its allowance in metres, including rotation about its own pivot. The sum across the measurement gives `joinErrorMetres`.
+
+A checked [local view](align.md#compare-one-part-of-a-walk) can increase that allowance. Inside its area in both recordings, Kumo compares the two positions of the point. It allows for the shift plus 2 cm and 1.5 times the 90th percentile of local errors measured with the matching frames left out. When this is larger than the direct fit's allowance, the link includes `directMetres`, `local.view`, `local.shiftMetres` and `local.p90Metres`. The comparison leaves the position and path alone. Check critical dimensions independently.
+
+With separate saved mappings, a tilted frame or missing links, Kumo keeps both placement errors. A step without a shared recording has no `shared` or `links`. When no step can use a shared recording the answer omits `relativeJoins`. An unknown error still leaves the range unknown.
+
 ## Refusals
 
 | Code | What to do |

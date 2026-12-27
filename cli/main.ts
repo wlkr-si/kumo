@@ -103,6 +103,7 @@ const usage = [
   '          Check approach.reverse for a verified view in the other direction.',
   '          A small room can include walkedEntrance with entry, exit and a lookCloser photo inside.',
   '          A route can cite the same recording in through[].recordedPassage. Check the clear width on site.',
+  '          For a route or distance, relativeJoins lists the fits used in the estimate at each change of recording.',
   '          JSON cost reports plans built, plans reused and pairs compared. Exit 1 no_route or rooms_not_joined.',
   '          See docs/home.md.',
   '  ./kumo network PLACE|ROOM... --file NETWORK.json [NEW.svg|NEW.png] [--proposal NAME] [--json]  Compare layouts of',
