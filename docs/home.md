@@ -100,6 +100,8 @@ The floor is split where a wall has a doorway or an opening, and at a gap at the
 
 A walk can connect two patches of floor across a gap in the scan. Kumo checks the camera path against the same wall ends, door frames and openings it drew on the floor grid. A camera at a threshold can be on the opposite side from the centre of its 5 cm cell. Kumo skips that sample when deciding whether the patches belong together. It also skips samples where the floor grid has only an estimate. The walk can still show that somebody went through the door.
 
+When attaching a small patch to a room, Kumo follows cells within 30 cm of observed or covered floor. Walls and doorways stop the search. It estimates the remaining unseen area afterwards, so a long gap around a wall cannot put a distant landing in the room. An object on an unassigned patch can still have source photos under `elsewhere`.
+
 Each room and floor level has an `id`, such as `room-844485`. It comes from the first recording that shows the room, in the order they were linked, or by date when you name rooms. It stays the same when you open the home again or add a later recording, for the same version of Kumo. If a later recording shows that one room is really two, the larger part keeps the ID. The number in “Room 1” follows the same order.
 
 Each room gives the floor that was seen, its walls and things with the recordings that show them, `drawPlan` for [`draw_plan`](plan.md) and `viewRoom` for [`view_room`](view.md). Those two use the coordinates of that one recording. Everything else is in the shared frame of its group.
@@ -120,7 +122,9 @@ For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `loo
 
 ### A door near the end of a hall
 
-A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. If the hall turns just inside the door, clear views through the turn can keep the entrance with its room.
+A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. At least one walk must see both sides of the frame at its position in the plan. If the other walk is slightly offset, Kumo can check the same crossing against the two side walls as that camera saw them. Both paths must cross the opening in the plan.
+
+If the hall turns just inside the door, clear views through the turn can keep the entrance with its room. A short wall fragment can suggest another opening at the turn. Kumo skips that extra opening only when it lines up with the frame, the same walks passed through both, and their depth readings see through it at body height and overhead.
 
 Two orange ticks mark an inferred frame. They locate the crossing. The distance between the side walls does not give the clear width of the doorway. The plan leaves it unknown.
 
