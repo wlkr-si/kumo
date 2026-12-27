@@ -3,7 +3,7 @@ import { type LandmarkFit, repeatedDetail, type WalkFrame, worldPoint } from './
 
 type Feature = { frame: number; point: XYZ; vector: Float32Array; keys: number[] }
 export type Match = LandmarkFit['matches'][number]
-type Index = { features: Feature[]; bins: number[][] }
+type Index = { features: Feature[]; starts: Uint32Array; members: Uint32Array }
 const cache = new WeakMap<WalkFrame[], Index>()
 export const landmarkRadius = 0.12
 const minimumSimilarity = 0.9
@@ -58,21 +58,36 @@ function features(frame: WalkFrame) {
   if (Math.hypot(pose[1], pose[5]) < 0.2) return []
   const score = new Float32Array(w * h)
   for (let y = 4; y < h - 4; y++) {
-    for (let i = y * w + 4; i < (y + 1) * w - 4; i++) {
-      if (!depth[i]) continue
-      let xx = 0,
-        xy = 0,
-        yy = 0
-      for (let j = i - w; j <= i + w; j += w) {
-        for (let p = j - 1; p <= j + 1; p++) {
-          const dx = grey[p + 1] - grey[p - 1],
-            dy = grey[p + w] - grey[p - w]
-          xx += dx * dx
-          xy += dx * dy
-          yy += dy * dy
-        }
+    const start = y * w + 3
+    let leftXX = 0,
+      leftXY = 0,
+      leftYY = 0,
+      midXX = 0,
+      midXY = 0,
+      midYY = 0
+    for (let i = start; i < (y + 1) * w - 3; i++) {
+      let rightXX = 0,
+        rightXY = 0,
+        rightYY = 0
+      for (let p = i - w; p <= i + w; p += w) {
+        const dx = grey[p + 1] - grey[p - 1],
+          dy = grey[p + w] - grey[p - w]
+        rightXX += dx * dx
+        rightXY += dx * dy
+        rightYY += dy * dy
       }
-      score[i] = (xx * yy - xy * xy) / (xx + yy + 1)
+      if (i >= start + 2 && depth[i - 1]) {
+        const xx = leftXX + midXX + rightXX,
+          xy = leftXY + midXY + rightXY,
+          yy = leftYY + midYY + rightYY
+        score[i - 1] = (xx * yy - xy * xy) / (xx + yy + 1)
+      }
+      leftXX = midXX
+      leftXY = midXY
+      leftYY = midYY
+      midXX = rightXX
+      midXY = rightXY
+      midYY = rightYY
     }
   }
   const peaks: number[] = []
@@ -116,21 +131,22 @@ function extract(frames: WalkFrame[]) {
   let found = cache.get(frames)
   if (!found) {
     const points = frames.filter((f) => !f.held).flatMap(features)
-    const bins: number[][] = []
-    for (let i = 0; i < points.length; i++)
-      for (const key of points[i].keys) {
-        bins[key] ??= []
-        bins[key].push(i)
-      }
-    found = { features: points, bins }
+    const starts = new Uint32Array((tables << bits) + 1)
+    const members = new Uint32Array(points.length * tables)
+    for (const point of points) for (const key of point.keys) starts[key]++
+    for (let i = 1; i < starts.length; i++) starts[i] += starts[i - 1]
+    for (let i = points.length - 1; i >= 0; i--) for (const key of points[i].keys) members[--starts[key]] = i
+    found = { features: points, starts, members }
     cache.set(frames, found)
   }
   return found
 }
 
 function similarity(a: Feature, b: Feature) {
+  const left = a.vector,
+    right = b.vector
   let score = 0
-  for (let k = 0; k < 128; k++) score += a.vector[k] * b.vector[k]
+  for (let k = 0; k < 128; k++) score += left[k] * right[k]
   return score
 }
 
@@ -141,12 +157,13 @@ function correspondences(from: Index, to: Index) {
   for (let i = 0; i < from.features.length; i++) {
     const a = from.features[i]
     for (const key of a.keys) {
-      const list = to.bins[key]
-      if (!list) continue
-      visits += list.length
+      const start = to.starts[key],
+        end = to.starts[key + 1]
+      visits += end - start
       if (visits > maxVisits) repeatedDetail()
-      const common = list.length > 64 || from.bins[key].length > 64
-      for (const j of list) {
+      const common = end - start > 64 || from.starts[key + 1] - from.starts[key] > 64
+      for (let n = start; n < end; n++) {
+        const j = to.members[n]
         if (seen[j] === i) continue
         seen[j] = i
         const b = to.features[j]

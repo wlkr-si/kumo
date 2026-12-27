@@ -72,7 +72,10 @@ async function listHere({ name, recordingId }: Room, opened: OpenedScan, scan: S
 }
 
 export function apart<T>(task: Task): Apart<T> {
-  const worker = new Worker(new URL(import.meta.url), { workerData: { task } })
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { task },
+    resourceLimits: task.do === 'plan' ? { maxYoungGenerationSizeMb: 24 } : undefined,
+  })
   const made = new Promise<T>((resolve, reject) => {
     worker.once('error', reject)
     worker.once('exit', () => reject(new Error('A part of the work stopped early.')))

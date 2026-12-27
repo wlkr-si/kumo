@@ -8,12 +8,12 @@ export type DepthFrame = {
   lens: [number, number, number, number]
   width: number
   height: number
-  depth: Float32Array
+  depth: ArrayLike<number>
   held: boolean
 }
 
 export type WalkFrame = DepthFrame & { grey: Uint8Array }
-export type ColourFrame = DepthFrame & { rgba: Uint8Array }
+export type ColourFrame = DepthFrame & { depth: Float32Array; rgba: Uint8Array }
 
 export type LandmarkFit = {
   guided?: number
@@ -121,13 +121,22 @@ function extraViews(scan: Scan, indices: number[]) {
   return extra.sort((a, b) => a - b)
 }
 
+const HalfDepth = (globalThis as { Float16Array?: new (source: Float32Array) => ArrayLike<number> })
+  .Float16Array
+
+function exactDepth(depth: Float32Array) {
+  if (!HalfDepth) return depth
+  const smaller = new HalfDepth(depth)
+  for (let i = 0; i < depth.length; i++) if (smaller[i] !== depth[i]) return depth
+  return smaller
+}
+
 export async function walkFrames(
   scan: Scan,
-  choose: (frames: Pick<Frame, 'pose'>[]) => number[],
-  roomColumns: number,
+  fallback?: { choose: (frames: Pick<Frame, 'pose'>[]) => number[]; columns: number },
 ) {
   const indices = sample(scan)
-  const chosen = choose(indices.map((i) => scan.frames[i]))
+  const chosen = fallback?.choose(indices.map((i) => scan.frames[i])) ?? []
   const frames: WalkFrame[] = []
   const room: ColourFrame[] = []
   for (const [i, index] of indices.entries()) {
@@ -135,15 +144,14 @@ export async function walkFrames(
     const colour = await depthFrame(scan, index, { held, colour: !held || chosen[room.length] === i })
     const { rgba, ...frame } = colour
     const grey = new Uint8Array(frame.held ? 0 : frame.width * frame.height)
-    for (let k = 0; k < grey.length; k++)
-      grey[k] = (rgba[4 * k] + 2 * rgba[4 * k + 1] + rgba[4 * k + 2]) >> 2
-    frames.push({ ...frame, grey })
-    while (chosen[room.length] === i) room.push(smaller(colour, roomColumns))
+    for (let k = 0; k < grey.length; k++) grey[k] = (rgba[4 * k] + 2 * rgba[4 * k + 1] + rgba[4 * k + 2]) >> 2
+    frames.push({ ...frame, depth: exactDepth(frame.depth), grey })
+    if (fallback) while (chosen[room.length] === i) room.push(smaller(colour, fallback.columns))
   }
   const extra = extraViews(scan, indices)
   for (const index of extra) {
     const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })
-    frames.push({ ...frame, grey: new Uint8Array() })
+    frames.push({ ...frame, depth: exactDepth(frame.depth), grey: new Uint8Array() })
   }
   if (extra.length) frames.sort((a, b) => a.index - b.index)
   return { frames, room, extra: extra.length }
@@ -228,6 +236,17 @@ export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFra
 }
 
 export type Walk = ReturnType<typeof splitWalk>
+
+export async function readWalk(scan: Scan, recordingId: string) {
+  if (!isWalk(scan))
+    throw new Refusal(
+      'not_walks',
+      'Give two long walks with depth. Use places align for a single room.',
+      'unavailable',
+    )
+  const { frames, extra } = await walkFrames(scan)
+  return splitWalk(recordingId, scan.frames.length, frames, extra)
+}
 
 export function repeatedDetail(): never {
   const nextView = 'Include a distinctive doorway or landing in both walks, with the approach to it visible.'
