@@ -157,16 +157,17 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
       ([dx, dy, anchor]) => [write(text, [x + dx, y + dy], size, { anchor, bold: true, halo: ink.paper, ...more })],
     )
   const wanted: (() => void)[] = []
+  const symbols: Mark[] = []
   if (drawn.entry?.storey === storey) {
     const spot = at(drawn.entry.at)
-    marks.push({ kind: 'area', id: 'entry', rings: [box(spot[0] - 9, spot[1], 18, 18)], fill: ink.text, stroke: ink.paper, width: 3 })
+    symbols.push({ kind: 'area', id: 'entry', rings: [box(spot[0] - 9, spot[1], 18, 18)], fill: ink.text, stroke: ink.paper, width: 3 })
     taken.push({ x: spot[0], y: spot[1], width: 24, height: 24, angle: 0 })
     wanted.push(() => settle(around(spot, 'Internet in', 16, 18), solids))
   }
   for (const [n, { place }] of routers.entries()) {
     if (place.storey !== storey) continue
     const spot = at(place.at)
-    marks.push(
+    symbols.push(
       { kind: 'dot', id: `router-${n + 1}`, at: spot, radius: 13, fill: proposedInk.base, halo: proposedInk.halo },
       write(String(n + 1), spot, 17, { bold: true, color: proposedInk.halo, anchor: 'middle' }),
     )
@@ -175,7 +176,7 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
   for (const reading of drawn.readings) {
     if (reading.at.storey !== storey) continue
     const spot = at(reading.at.at)
-    marks.push({ kind: 'area', id: 'reading', rings: [diamond(spot, 10)], ...(reading.synthetic ? madeUp : measured) })
+    symbols.push({ kind: 'area', id: 'reading', rings: [diamond(spot, 10)], ...(reading.synthetic ? madeUp : measured) })
     taken.push({ x: spot[0], y: spot[1], width: 22, height: 22, angle: 0 })
     const text = drawn.readings.length > 12 ? String(reading.dbm) : `${reading.dbm} (est. ${reading.estimated})`
     wanted.push(() => settle(around(spot, text, 15, 15), solids))
@@ -185,7 +186,7 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
   if (spots && storey === drawn.deciding)
     for (const [n, name] of ['A', 'B'].entries()) {
       const spot = at(spots[n])
-      marks.push(
+      symbols.push(
         { kind: 'dot', id: `measure-${name}`, at: spot, radius: 12, fill: ink.text, halo: ink.paper },
         write(name, spot, 15, { bold: true, color: ink.paper, anchor: 'middle' }),
       )
@@ -200,6 +201,32 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
     marks.push({ kind: 'line', id: 'target', points: [...ring, ring[0]], stroke: ink.text, width: 2.5, halo: ink.paper })
     wanted.push(() => settle(around(spot, `${target.name} (target)`, 16, r + 6), solids))
   }
+  for (const { path, layout, crossing } of networks.result.placementChecks ?? []) {
+    if (
+      layout !== drawn.layouts[map.layout].name ||
+      !storey.parts.some((p) => p.recordingId === crossing.recordingId)
+    )
+      continue
+    const spot = at(crossing.at)
+    const places = [
+      spot,
+      ...Array.from(
+        { length: 8 },
+        (_, n): Point => [
+          spot[0] + 32 * Math.cos((n * Math.PI) / 4),
+          spot[1] + 32 * Math.sin((n * Math.PI) / 4),
+        ],
+      ),
+    ]
+    const boxAt = ([x, y]: Point) => ({ x, y, width: 24, height: 24, angle: 0 })
+    const label = places.find((p) => free([boxAt(p)], []))
+    if (!label) continue
+    if (label !== spot)
+      marks.push({ kind: 'line', points: [spot, label], stroke: ink.text, width: 2, halo: ink.paper })
+    marks.push(...wallQuestion(label, `check-${path}`))
+    taken.push(boxAt(label))
+  }
+  marks.push(...symbols)
   for (const want of wanted) want()
   const targetRooms = new Set(drawn.targets.filter((t) => t.storey === storey && !t.reach).map((t) => t.spot.room))
   for (const [n, room] of rooms.entries()) {
@@ -226,6 +253,13 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
 
 const measured = { fill: ink.paper, stroke: ink.text, width: 3 }
 const madeUp = { fill: ink.unseen, stroke: ink.text, width: 1.5 }
+
+function wallQuestion(spot: Point, id?: string): Mark[] {
+  return [
+    { kind: 'dot', id, at: spot, radius: 10, fill: ink.text, halo: ink.paper },
+    write('?', spot, 16, { bold: true, color: ink.paper, anchor: 'middle' }),
+  ]
+}
 
 function key(y: number, networks: Networks): Mark[] {
   const marks: Mark[] = []
@@ -273,6 +307,11 @@ function key(y: number, networks: Networks): Mark[] {
     marks.push({ kind: 'dot', at: [x + 10, y], radius: 10, fill: ink.text }, write('A', [x + 10, y], 13, { bold: true, color: ink.paper, anchor: 'middle' }))
     x += 28
     word('Measure here to learn what the wall is')
+  }
+  if (networks.result.placementChecks?.length) {
+    marks.push(...wallQuestion([x + 10, y]))
+    x += 28
+    word('Check wall crossing')
   }
   if (readings.length) {
     const kinds = [

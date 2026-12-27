@@ -9,11 +9,13 @@ import {
   type Part,
   routeBetween,
   type Storey,
+  wallEvidenceAt,
   wallPieces,
   worstDoubt,
 } from './home.ts'
 import { cellState, centreOf, type Flat, planCell } from './plan.ts'
 import { Refusal } from './recording.ts'
+import { placementLinks } from './relative.ts'
 import { routeLimits } from './route.ts'
 
 const settings = {
@@ -594,6 +596,10 @@ const moved = (at: Flat, shift: Shift | undefined): Flat => {
   return [x + shift.by[0], z + shift.by[1]]
 }
 
+function sameShift(a: Shift, b: Shift | undefined) {
+  return !!b && a.turn === b.turn && a.by[0] === b.by[0] && a.by[1] === b.by[1]
+}
+
 function movedFace(face: HomeWall, shift: Shift | undefined): HomeWall {
   if (!shift) return face
   const [normal, along] = [turned(face.normal, shift.turn), turned(face.along, shift.turn)]
@@ -609,34 +615,70 @@ function movedFace(face: HomeWall, shift: Shift | undefined): HomeWall {
   }
 }
 
-function movesOf(parts: Part[]) {
+function movesOf(home: Home, parts: Part[]) {
   const loose = parts
     .filter((part) => (worstDoubt(part) ?? 0) > 0)
-    .map((part) => ({ part, roll: random(hash(part.recordingId)), ...part.placement.uncertainty }))
+    .map((part) => {
+      const path = placementLinks(home, parts, part) ?? []
+      const { metresAtPivot, degrees } = path[0]?.fit.uncertainty ?? part.placement.uncertainty
+      const parents = path.map((link) => link.parent)
+      return {
+        part,
+        parents,
+        roll: random(hash(part.recordingId)),
+        metresAtPivot,
+        degrees,
+        pivot: part.placement.uncertainty.pivot,
+      }
+    })
   const shift = (pivot: number[], x: number, z: number, degrees: number): Shift => {
     const turn = (degrees * Math.PI) / 180
     const at: Flat = [pivot[0], pivot[2]]
     const [px, pz] = turned(at, turn)
     return { turn, by: [at[0] - px + x, at[1] - pz + z] }
   }
-  const make = (count: number, one: (own: (typeof loose)[number], n: number) => Shift): Moves[] =>
-    loose.length ? Array.from({ length: count }, (_, n) => new Map(loose.map((own) => [own.part, one(own, n)]))) : []
+  function make(count: number, one: (own: (typeof loose)[number], n: number) => Shift): Moves[] {
+    if (!loose.length) return []
+    return Array.from({ length: count }, (_, n) => {
+      const direct = new Map(loose.map((own) => [own.part, one(own, n)]))
+      const combined: Moves = new Map()
+      for (const { part, parents } of loose) {
+        let shift = direct.get(part) as Shift
+        for (const parent of parents) {
+          const outer = direct.get(parent)
+          if (outer) shift = { turn: shift.turn + outer.turn, by: moved(shift.by, outer) }
+        }
+        combined.set(part, shift)
+      }
+      return combined
+    })
+  }
   return {
     drawn: make(settings.shifts, ({ roll, metresAtPivot, degrees, pivot }) => {
       const spread = (metresAtPivot ?? 0) / 2.45
-      return shift(pivot, spread * roll.normal(), spread * roll.normal(), ((degrees ?? 0) / 1.96) * roll.normal())
+      return shift(
+        pivot,
+        spread * roll.normal(),
+        spread * roll.normal(),
+        ((degrees ?? 0) / 1.96) * roll.normal(),
+      )
     }),
     edges: make(settings.edges, ({ roll, metresAtPivot, degrees, pivot }, n) => {
       const angle = 2 * Math.PI * roll.next()
       const metres = metresAtPivot ?? 0
-      return shift(pivot, metres * Math.cos(angle), metres * Math.sin(angle), (n % 2 ? 1 : -1) * (degrees ?? 0))
+      return shift(
+        pivot,
+        metres * Math.cos(angle),
+        metres * Math.sin(angle),
+        (n % 2 ? 1 : -1) * (degrees ?? 0),
+      )
     }),
   }
 }
 
 type Choice = { name: string; weight: number; loss: (band: Band, share: number) => number }
 type Factor = { key: string; kind: 'wall' | 'door' | 'glass' | 'floor' | 'unseen'; id: string; choices: Choice[]; solid?: Solid; because?: string }
-type Hit = { factor: number; at: Flat }
+type Hit = { factor: number; at: Flat; face?: HomeWall }
 type Ray = { metres: number; hits: Hit[] }
 
 const samples = 5
@@ -743,12 +785,16 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
     return made
   }
   const trace = (start: End, end: End, moves?: Moves, drawn?: Ray): Ray => {
-    const [from, to] = [start, end].map((p) => ({ ...p, at: moved(p.at, moves?.get(p.part)) }))
-    const level = gap(from.at, to.at)
+    const a = moves?.get(start.part)
+    const b = moves?.get(end.part)
+    const shared = a && sameShift(a, b) ? a : null
+    const from = a ? { ...start, at: moved(start.at, a) } : start
+    const to = b ? { ...end, at: moved(end.at, b) } : end
+    const level = shared ? gap(start.at, end.at) : gap(from.at, to.at)
     const metres = Math.hypot(level, to.y - from.y)
     const hits: Hit[] = []
-    const add = (factor: number, at: Flat) => {
-      if (factor >= 0 && !hits.some((h) => h.factor === factor)) hits.push({ factor, at })
+    const add = (factor: number, at: Flat, face?: HomeWall) => {
+      if (factor >= 0 && !hits.some((h) => h.factor === factor)) hits.push({ factor, at, face })
     }
     const [one, two] = [storeys.indexOf(from.storey), storeys.indexOf(to.storey)]
     const walled = placed(moves)
@@ -756,26 +802,32 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
       const heightAt = (t: number) => from.y + (to.y - from.y) * t
       const within = (t: number) => one === two || ((s === 0 || heightAt(t) >= floors[s]) && (s === storeys.length - 1 || heightAt(t) < floors[s + 1]))
       const run: Flat = [to.at[0] - from.at[0], to.at[1] - from.at[1]]
+      const original: Flat = shared ? [end.at[0] - start.at[0], end.at[1] - start.at[1]] : run
       const spotAt = (t: number): Flat => [from.at[0] + run[0] * t, from.at[1] + run[1] * t]
       const crossed: number[] = []
       for (const { solid, faces } of walled[s]) {
-        let found: { t: number; opening: HomeOpening | null } | null = null
-        for (const { normal, offset, along, low, high, openings } of faces) {
-          const slope = dot(run, normal)
+        let found: { t: number; opening: HomeOpening | null; face: HomeWall } | null = null
+        for (let i = 0; i < faces.length; i++) {
+          const local = shared && sameShift(shared, moves?.get(faces[i].readings[0].part))
+          const face = local ? solid.faces[i] : faces[i]
+          const { normal, offset, along, low, high, openings } = face
+          const origin = local ? start.at : from.at
+          const path = local ? original : run
+          const slope = dot(path, normal)
           if (Math.abs(slope) < 1e-6) continue
-          const t = (offset - dot(from.at, normal)) / slope
+          const t = (offset - dot(origin, normal)) / slope
           if (t <= 0 || t >= 1 || !within(t)) continue
-          const at = dot(spotAt(t), along)
+          const at = dot([origin[0] + path[0] * t, origin[1] + path[1] * t], along)
           const spare = (end: typeof low) => (end.is === 'corner' ? settings.cornerSpare : 0.03)
           if (at < low.at - spare(low) || at > high.at + spare(high)) continue
           const opening = openings.find((o) => at > o.from && at < o.to) ?? null
-          if (!found || (opening && !found.opening)) found = { t, opening }
+          if (!found || (opening && !found.opening)) found = { t, opening, face }
         }
         if (!found) continue
         crossed.push(found.t)
         const above = heightAt(found.t) - floors[s]
         const through = found.opening && above < settings.doorTop ? found.opening : null
-        add(through ? openingFactor(through, solid) : wallFactor(solid), spotAt(found.t))
+        add(through ? openingFactor(through, solid) : wallFactor(solid), spotAt(found.t), found.face)
       }
       if (drawn) continue
       const count = Math.ceil(level / settings.step)
@@ -1128,6 +1180,90 @@ function wiredFirst(home: Home, layout: string, given: Asked[], entry: Place | n
   return [first, ...routers.filter((r) => r !== first)]
 }
 
+function changedWall(factors: Factor[], before: Ray[], after: Ray[]) {
+  const counts = (lines: Ray[]) => {
+    const walls = new Map<number, number>()
+    for (const { hits } of lines)
+      for (const { factor } of hits)
+        if (factors[factor].kind === 'wall') walls.set(factor, (walls.get(factor) ?? 0) + 1)
+    return walls
+  }
+  const a = counts(before)
+  const b = counts(after)
+  const samples = before.length
+  let best: { factor: number; before: number; after: number; samples: number; share: number } | undefined
+  for (const f of new Set([...a.keys(), ...b.keys()])) {
+    const first = a.get(f) ?? 0
+    const last = b.get(f) ?? 0
+    const share = Math.abs(last - first) / samples
+    if (share > (best?.share ?? settings.crossing))
+      best = { factor: f, before: first, after: last, samples, share }
+  }
+  if (!best) return null
+  const { factor } = best
+  const solid = factors[factor].solid
+  if (!solid) return null
+  const crossed = (line: Ray) => line.hits.some((hit) => hit.factor === factor)
+  const wasThrough = best.before > best.after
+  const sample = before.findIndex((r, n) => crossed(r) === wasThrough && crossed(after[n]) !== wasThrough)
+  const hit = (wasThrough ? before : after)[sample].hits.find((h) => h.factor === factor)
+  return hit?.face ? { ...best, solid, sample, face: hit.face, point: hit.at, wasThrough } : null
+}
+
+function placementCheck(
+  change: NonNullable<ReturnType<typeof changedWall>>,
+  step: number,
+  moves: Moves,
+  layout: Layout,
+  router: Router,
+  target?: Target,
+) {
+  const { solid, sample, before, after, samples, face, point, wasThrough } = change
+  const { part, id } = face.readings[0]
+  const shift = moves.get(part)
+  const at =
+    !wasThrough && shift ? turned([point[0] - shift.by[0], point[1] - shift.by[1]], -shift.turn) : point
+  const endpoint = (name: string, at: Flat, part: Part | null) => ({
+    name,
+    recordingId: part?.recordingId ?? null,
+    at: flat(at),
+    shifted: flat(moved(at, moves.get(part))),
+  })
+  const source = target ? router : layout.routers[0]
+  return {
+    path: target ? ('target' as const) : ('wireless' as const),
+    layout: layout.name,
+    wall: solid.id,
+    crossing: {
+      through: wasThrough ? ('original' as const) : ('shifted' as const),
+      at: flat(at),
+      shifted: flat(moved(at, shift)),
+      recordingId: part.recordingId,
+      wall: id,
+    },
+    seenIn: wallEvidenceAt(face, at),
+    before,
+    after,
+    samples,
+    trial: step + 1,
+    from: endpoint(source.name, source.place.at, source.place.part),
+    to: target
+      ? endpoint(target.name, target.cells[sample], target.parts[sample])
+      : endpoint(router.name, router.place.at, router.place.part),
+  }
+}
+
+type PlacementCheck = ReturnType<typeof placementCheck>
+
+function crossingNote({ layout, path, wall, from, to, before, after, samples, seenIn }: PlacementCheck) {
+  const route =
+    path === 'wireless'
+      ? `the wireless link from ${from.name} to ${to.name} crosses ${wall} in only one placement`
+      : `moving the scans changes how often the path from ${from.name} to ${to.name} crosses ${wall}, from ${before} to ${after} of ${samples} sampled points`
+  const conflict = seenIn.some((s) => s.plan === 'opening') && seenIn.some((s) => s.plan === 'observed')
+  return `In “${layout}”, ${route}.${conflict ? ' One recording shows an opening where another suggests a wall.' : ''}`
+}
+
 export function compareNetworks(home: Home, request: NetworkRequest) {
   const { equipment, given: ownEquipment, ...same } = sameAcross(request)
   const { band, powerDbm, antennaDbi } = equipment
@@ -1160,7 +1296,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
     const own = wiredFirst(home, name, routers, entry)
     return { name, own, errorAt: errorPlaces(own.map((r) => r.place)) }
   })
-  const siteKey = (site: Site) => `${keyOf(site)} ${site.errorAt.join()}`
+  const siteKey = (site: Site) => `${keyOf(site)} ${site.errorAt.join()} ${site.part?.recordingId ?? ''}`
   const sites: Site[] = orderBy(
     [...new Map(wired.flatMap((l) => l.own.map((r, n) => ({ ...r.place, errorAt: l.errorAt[n] }))).map((s) => [siteKey(s), s] as const)).values()],
     siteKey,
@@ -1177,7 +1313,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const parts = storeys.length > 1 || storeys[0].parts.length > 1 ? storeys.flatMap((s) => s.parts) : []
   const unchecked = parts.filter((part) => worstDoubt(part) === null).map((p) => p.name)
   const { factors, told, trace } = tracer(storeys, request.walls, request.floors)
-  const { drawn: shifts, edges } = movesOf(parts)
+  const { drawn: shifts, edges } = movesOf(home, parts)
   const phone = (storey: Storey, at: Flat, part: Part | null): End => ({ at, storey, part, y: mainFloor(storey) + receiver })
   const rays = targets.map(({ storey, cells, parts }) => sites.map((site) => cells.map((at, c) => trace(site, phone(storey, at, parts[c])))))
   const links = layouts.map(({ routers }) =>
@@ -1194,25 +1330,36 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
         return ray && trace(routers[0].place, r.place, moves, ray)
       }),
     )
-  const wallsOn = (cells: Ray[]) => {
-    const counts = new Map<number, number>()
-    for (const { hits } of cells)
-      for (const { factor } of hits) if (factors[factor].kind === 'wall') counts.set(factor, (counts.get(factor) ?? 0) + 1 / cells.length)
-    return counts
+  let targetCheck: PlacementCheck | undefined
+  let linkCheck: PlacementCheck | undefined
+  const hasWireless = links.some((own) => own.some(Boolean))
+  for (const [step, moves] of edges.entries()) {
+    if (!targetCheck) {
+      let largest = settings.crossing
+      for (const [t, bySite] of raysIn(moves).entries()) {
+        for (const [s, after] of bySite.entries()) {
+          const change = changedWall(factors, rays[t][s], after)
+          if (!change || change.share <= largest) continue
+          const layout = layouts.find((l) => l.routers.some((r) => r.site === s)) as Layout
+          const router = layout.routers.find((r) => r.site === s) as Router
+          targetCheck = placementCheck(change, step, moves, layout, router, targets[t])
+          largest = change.share
+        }
+      }
+    }
+    if (hasWireless && !linkCheck) {
+      for (const [l, own] of linksIn(moves).entries()) {
+        for (const [n, after] of own.entries()) {
+          const before = links[l][n]
+          if (!before || !after || linkCheck) continue
+          const change = changedWall(factors, [before], [after])
+          if (change) linkCheck = placementCheck(change, step, moves, layouts[l], layouts[l].routers[n])
+        }
+      }
+    }
+    if (targetCheck && (!hasWireless || linkCheck)) break
   }
-  const differs = (before: Ray[], after: Ray[]) => {
-    const [a, b] = [wallsOn(before), wallsOn(after)]
-    return [...new Set([...a.keys(), ...b.keys()])].some((f) => Math.abs((a.get(f) ?? 0) - (b.get(f) ?? 0)) > settings.crossing)
-  }
-  const crossesOther = edges.some((moves) => {
-    const [cells, own] = [raysIn(moves), linksIn(moves)]
-    return (
-      cells.some((bySite, t) => bySite.some((after, s) => differs(rays[t][s], after))) ||
-      own.some((byRouter, l) => byRouter.some((after, n) => after && differs([links[l][n] as Ray], [after])))
-    )
-  })
-  const farthest = Math.max(0, ...parts.map((part) => worstDoubt(part) ?? 0))
-  const loose = crossesOther ? parts.filter((part) => (worstDoubt(part) ?? 0) > farthest / 2) : []
+  const placementChecks = [linkCheck, targetCheck].filter((check): check is PlacementCheck => !!check)
   const atEntry = layouts.map(({ routers }) => !!entry && isBeside(entry, routers[0].place, trace))
   const cables = layouts.map(({ routers }, l) => {
     const out: Cable[] = []
@@ -1317,10 +1464,10 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const named = oftenCrossed(rays, single)
   const ranking = rank({
     layouts, scores, factors, draws, crossed, general, band, readings: compared, unchecked,
-    loose: loose.map((part) => ({ name: part.name, metres: worstDoubt(part) ?? 0 })),
+    check: placementChecks[0],
     shifted: shifts.length > 0,
   })
-  const stands = !unchecked.length && !loose.length && !(compared && ['contradicts', 'offset'].includes(compared.verdict))
+  const stands = !unchecked.length && !placementChecks.length && !(compared && ['contradicts', 'offset'].includes(compared.verdict))
   const met = factors.filter((_, f) => named.has(f))
   const undecided = met.filter((f) => f.kind === 'wall' && f.choices.length > 1)
   const untold = met.filter((f) => f.solid && !f.because)
@@ -1437,6 +1584,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
       missing,
       ...(compared ? { readings: { ...compared, say: undefined } } : { readings: { count: 0, say: 'No readings were given, so nothing here was checked against a real signal and the layouts cannot be ranked by one.' } }),
       ...(joins.length ? { joins } : {}),
+      ...(placementChecks.length ? { placementChecks } : {}),
       assumptions: {
         equipment: { ...equipment, from: Object.fromEntries((['band', 'powerDbm', 'antennaDbi'] as const).map((k) => [k, k in ownEquipment ? 'given' : 'assumed'])), antenna: 'the same in every direction' },
         phone: `Held ${receiver} m above the floor, facing any way, with nobody in between`,
@@ -1456,7 +1604,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
             ...(f.because ? { because: f.because } : {}),
           })),
         ...(floors.length ? { floors: floors.map((f) => ({ id: f.id, triedAs: lossOf(f), ...(f.because ? { because: f.because } : {}) })) } : {}),
-        trials: `${settings.trials}. In half, every unknown wall is of one material. In the others each has its own. Each trial draws one error for each router and room, in half of them shared by routers near each other and in half not, and moves each recording within the error of its join`,
+        trials: `${settings.trials}. In half, every unknown wall is of one material. In the others each has its own. Each trial draws one error for each router and room, in half of them shared by routers near each other and in half not, and moves each computed fit with its parent. Saved placements vary independently`,
       },
       model: networkModel,
     },
@@ -1681,7 +1829,7 @@ function rank({
   band,
   readings,
   unchecked,
-  loose,
+  check,
   shifted,
 }: {
   layouts: Layout[]
@@ -1693,7 +1841,7 @@ function rank({
   band: Band
   readings: ReturnType<typeof compareReadings> | null
   unchecked: string[]
-  loose: { name: string; metres: number }[]
+  check: PlacementCheck | undefined
   shifted: boolean
 }) {
   const names = layouts.map((l) => `"${l.name}"`)
@@ -1726,7 +1874,7 @@ function rank({
   const kinds = new Set(tests.map((t) => t.factor.kind))
   const alike = kinds.has('wall') ? unknownWall.map((is) => ({ is, wins: sharesOf((draw) => draw.alike === is) })) : []
   const least = (held: { wins: number[] }[]) => Math.min(...held.map((h) => h.wins[best]))
-  const most = (held: { wins: number[] }[]) => Math.max(...held.map((h) => h.wins[best]))
+
   const spreadOf = ({ held }: (typeof tests)[number]) => Math.max(...layouts.map((_, l) => Math.max(...held.map((h) => h.wins[l])) - Math.min(...held.map((h) => h.wins[l]))))
   const [top] = tests.sort((a, b) => spreadOf(b) - spreadOf(a) || (a.factor.key < b.factor.key ? -1 : 1))
   const floor = Math.min(1, ...tests.map((t) => least(t.held)), ...(alike.length ? [least(alike)] : []))
@@ -1735,7 +1883,7 @@ function rank({
   const close = lead < settings.alike
   const often = wins[best] >= settings.needed && floor >= settings.held
   const against = readings?.verdict === 'contradicts' ? 'readings_contradict' : readings?.verdict === 'offset' ? 'equipment_differs' : null
-  const blocked = against ?? (unchecked.length ? 'join_unknown' : loose.length ? 'join_loose' : null)
+  const blocked = against ?? (unchecked.length ? 'join_unknown' : check ? 'join_loose' : null)
   const ranked = !blocked && often && !close && (agrees || !open)
   const spread = top ? spreadOf(top) : 0
   const leaderOf = (shares: number[]) => shares.indexOf(Math.max(...shares))
@@ -1753,7 +1901,7 @@ function rank({
     readings_contradict: 'To settle it, check the power, band and place of the router that was read, and what stands between it and the readings that differ most. Then read again.',
     equipment_differs: 'To settle it, find the real power and band of the router that was read, give them as equipment and compare again.',
     join_unknown: `To settle it, let Kumo work out where ${list(unchecked)} ${unchecked.length > 1 ? 'go' : 'goes'} with ./kumo places align PLACE RECORDING --to RECORDING --save, or leave ${unchecked.length > 1 ? 'them' : 'it'} out. Then compare again.`,
-    join_loose: `To settle it, fit ${list(loose.map((l) => l.name))} more closely with ./kumo places align PLACE RECORDING --to RECORDING --save. If Kumo refuses, record from one room to the other in one go. Then compare again.`,
+    join_loose: check ? `Check the marked part of ${check.wall} between ${check.from.name} and ${check.to.name}. Verify the positions in one recording or fit the recordings more closely, then compare again.` : '',
   }
   const settle = ranked
     ? null
@@ -1779,7 +1927,7 @@ function rank({
     readings_contradict: 'Kumo cannot rank these layouts by estimated coverage, because the readings contradict the estimate.',
     equipment_differs: 'Kumo cannot rank these layouts by estimated coverage, because the readings show that the equipment is not as assumed.',
     join_unknown: `Kumo cannot rank these layouts by estimated coverage, because ${list(unchecked)} ${unchecked.length > 1 ? 'are' : 'is'} joined with an unknown error, so the walls and places all of this rests on may be off by any amount.`,
-    join_loose: `Kumo cannot rank these layouts by estimated coverage, because ${list(loose.map((l) => `${l.name} is joined only to within ${l.metres.toFixed(2)} m`))}, and that is enough to change which walls stand between a router and a target.`,
+    join_loose: `Kumo cannot rank these layouts by estimated coverage because the placement error changes which walls a signal crosses. ${check ? crossingNote(check) : ''}`,
     walls_decide: decides ? `It turns on ${nameOf(decides.factor)}. Estimated by what it is: ${told(decides.held)}.` : '',
     walls_matter: decides ? `It depends most on ${nameOf(decides.factor)}. Estimated by what it is: ${told(decides.held)}.` : '',
     methods_differ: `The general office formula of ITU-R P.1238, which does not count walls, puts ${names[general.indexOf(Math.max(...general))]} first by estimated signal.`,

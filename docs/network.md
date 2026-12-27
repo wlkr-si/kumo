@@ -61,7 +61,7 @@ The formulas were checked against their sources. Concrete 0.5 m thick at 1 GHz c
 
 ## What it does not know
 
-**A scan does not show what a wall is made of.** Kumo runs 4,000 trials. Each trial picks plasterboard, brick or concrete for every wall, open or shut for every doorway up to 1.2 m wide, and an error for each router and room. It also moves and turns each recording within the error of its join, with everything that recording shows. In half of them every wall is of the same material. The materials count equally, because Kumo knows nothing about them.
+**A scan does not show what a wall is made of.** Kumo runs 4,000 trials. Each trial picks plasterboard, brick or concrete for every wall, open or shut for every doorway up to 1.2 m wide, and an error for each router and room. It also moves and turns each recording with the walls, routers and sampled points it supplies. If B fits against A and C against B, a change at the first join carries B and C together. The second join adds only the movement of C relative to B. Saved placements vary independently. A fit that cannot be traced to a parent uses the full placement error. An unknown error still prevents ranking. In half of them every wall is of the same material. The materials count equally, because Kumo knows nothing about them.
 
 Left out are reflections, signal bending round a doorway, metal, mirrors, foil, pipes, people and furniture beyond the general error. So the signal behind a heavy wall can be better than estimated, and behind metal much worse. A half wall counts as a whole one. Neighbouring networks, speed and the weaker transmitter in a phone are not estimated. Levels below -90 dBm are given as -90.
 
@@ -95,7 +95,16 @@ Otherwise it is `cannot_rank`, with a `reason`:
 | `readings_contradict` | Readings do not fit the estimate |
 | `equipment_differs` | Readings are all weaker or stronger by about the same, so the power, phone or band is not as assumed |
 | `join_unknown` | A recording is joined to the others with an unknown error, whether or not a router or target was named in it |
-| `join_loose` | Moving a recording within the error of its join changes which walls stand between a router and a target |
+| `join_loose` | A change within the placement error changes a wall crossing on a path to a target or between two wirelessly linked routers |
+
+### Where to check a join
+
+The question mark on a layout marks a wall to check. `placementChecks` gives up to two examples, one for a wireless link and one for a target. These are checks of the plan. They cannot say how strong the signal is.
+
+- Kumo tries 16 placements at the edges of the join errors. `trial` counts from 1 in this separate check. One changed wall on a wireless link is enough to stop a ranking. For a target, the share of points reached through the same wall must change by **more than 20 percentage points**. Kumo keeps the first trial that qualifies for each kind of path and the largest change for a target in that trial.
+- `before` and `after` count crossings among the same `samples`. `from`, `to` and `crossing` include the original `at` and the `shifted` plan coordinates in metres, in X, Z order. For a target, the example shows one point that changed. `crossing.through` names the placement where that path went through the wall. The marker is on the original plan.
+- `wall` identifies the combined wall. `crossing.recordingId` and `crossing.wall` identify the face used for that crossing. `seenIn` gives the recordings that cover this part of the wall. Their plans can disagree. One may show an opening. `outside` means the crossing falls just beyond a recorded section.
+- When available, pass `seenIn[].lookCloser` to `look_closer`. `depth` counts up to 12 samples near that point in the chosen frame. `near` is within 11 cm of the wall plane and `beyond` is farther behind it. A sample can be missing, in front of the wall or too oblique. Several samples can share a depth pixel. Use the photo to inspect the area before changing the plan.
 
 **Expect `cannot_rank` more often than a ranking.** On generated homes about 1 comparison in 8 was ranked. The walls usually matter more than the places compared, and telling Kumo what they are helps most.
 
