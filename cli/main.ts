@@ -110,7 +110,7 @@ const usage = [
   '          See docs/home.md.',
   '  ./kumo network PLACE|ROOM... --file NETWORK.json [NEW.svg|NEW.png] [--proposal NAME] [--json]  Compare layouts of',
   '          routers by estimated coverage and cable. For uncertain joins see placementChecks for the wall, path and',
-  '          source frames. See docs/network.md.',
+  '          source frames. targetSamples counts the floor points that move with each recording. See docs/network.md.',
   '  ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@N]]...',
   '          [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER [--station N]] [--page NEW.html] [--open]  Walk through a',
   '          home as it is and as proposed, drawn from the scan and simplified, from the same cameras.',

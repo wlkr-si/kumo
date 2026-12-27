@@ -99,6 +99,10 @@ Otherwise it is `cannot_rank`, with a `reason`:
 
 ### Where to check a join
 
+If you know the location in a particular recording, give the target as `{"name":"Desk","at":{"recording":"home-1","at":[1.2,0.8,0.4]},"within":1}`. During placement trials the sampled points follow that recording wherever it saw the floor. A point seen only in another walk still follows that walk. For a whole room, a target without recording coordinates or a point outside the named walk's floor, Kumo uses the recording with the smallest placement uncertainty among those that saw the point.
+
+Check `targetSamples` to see the effect. Each target gives its name in `target`, the number of sampled points in `samples` and the full `requestedRecordingId`, which is null without recording coordinates. The counts in `byRecording` add up to `samples`. A shared point counts once. A null `recordingId` means the point could not be attributed to a recording. These are floor samples used for the estimate. No signal was measured there by Kumo.
+
 The question mark on a layout marks a wall to check. `placementChecks` gives up to two examples, one for a wireless link and one for a target. These are checks of the plan. They cannot say how strong the signal is.
 
 - Kumo tries 16 placements at the edges of the join errors. `trial` counts from 1 in this separate check. One changed wall on a wireless link is enough to stop a ranking. For a target, the share of points reached through the same wall must change by **more than 20 percentage points**. Kumo keeps the first trial that qualifies for each kind of path and the largest change for a target in that trial.

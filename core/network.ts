@@ -215,7 +215,18 @@ export type Place = {
   thing: string | null
   part: Part | null
 }
-type Target = { name: string; storey: Storey; cells: Flat[]; parts: (Part | null)[]; floor: number; unseen: number; spot: Spot; key: string; reach: number | null }
+type Target = {
+  name: string
+  storey: Storey
+  cells: Flat[]
+  parts: (Part | null)[]
+  requestedRecordingId: string | null
+  floor: number
+  unseen: number
+  spot: Spot
+  key: string
+  reach: number | null
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -492,6 +503,9 @@ function targetOf(home: Home, find: Find, input: TargetInput): Target {
       { target: own, nextView: 'Film that floor with the phone tipped down.' },
     )
   const stride = Math.max(1, Math.ceil(cells.length / settings.targetCells))
+  const samples = cells.filter((_, n) => n % stride === 0)
+  const named = typeof at === 'string' || !place.part ? -1 : storey.parts.indexOf(place.part)
+  const ownBit = named < 0 ? 0 : 1 << named
   return {
     name: own,
     storey,
@@ -499,9 +513,24 @@ function targetOf(home: Home, find: Find, input: TargetInput): Target {
     reach: whole ? null : reach,
     floor,
     unseen: whole ? (rooms[spot.room]?.unseen ?? 0) : hidden * planCell ** 2,
-    cells: cells.filter((_, n) => n % stride === 0).map((c) => c.at),
-    parts: cells.filter((_, n) => n % stride === 0).map((c) => surest(storey, c.mask)),
+    cells: samples.map((c) => c.at),
+    parts: samples.map(({ mask }) => (mask & ownBit ? place.part : surest(storey, mask))),
+    requestedRecordingId: named < 0 ? null : storey.parts[named].recordingId,
     key: `${groupOf(home, storey)}:${storey.levels[0]?.key}:${spot.room}`,
+  }
+}
+
+function targetSamples({ name, cells, parts, requestedRecordingId }: Target) {
+  const counts = new Map<string | null, number>()
+  for (const part of parts) {
+    const id = part?.recordingId ?? null
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return {
+    target: name,
+    requestedRecordingId,
+    samples: cells.length,
+    byRecording: Array.from(counts, ([recordingId, samples]) => ({ recordingId, samples })),
   }
 }
 
@@ -1666,6 +1695,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
       missing,
       ...(compared ? { readings: { ...compared, say: undefined } } : { readings: { count: 0, say: 'No readings were given, so nothing here was checked against a real signal and the layouts cannot be ranked by one.' } }),
       ...(joins.length ? { joins } : {}),
+      targetSamples: targets.map(targetSamples),
       ...(placementChecks.length ? { placementChecks } : {}),
       assumptions: {
         equipment: { ...equipment, from: Object.fromEntries((['band', 'powerDbm', 'antennaDbi'] as const).map((k) => [k, k in ownEquipment ? 'given' : 'assumed'])), antenna: 'the same in every direction' },
