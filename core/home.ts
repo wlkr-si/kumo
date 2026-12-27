@@ -1425,7 +1425,12 @@ function settleOpenings(openings: HomeOpening[], parts: Part[]) {
 
 const turn = (a: Flat, b: Flat, c: Flat) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 const crosses = (a: Flat, b: Flat, c: Flat, d: Flat) =>
-  turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0
+  turn(a, b, c) * turn(a, b, d) <= 0 &&
+  turn(c, d, a) * turn(c, d, b) <= 0 &&
+  Math.min(a[0], b[0]) <= Math.max(c[0], d[0]) &&
+  Math.max(a[0], b[0]) >= Math.min(c[0], d[0]) &&
+  Math.min(a[1], b[1]) <= Math.max(c[1], d[1]) &&
+  Math.max(a[1], b[1]) >= Math.min(c[1], d[1])
 
 function pathOf(part: Part) {
   return part.source.eyes.map(({ at: [x, y, z] }) => onto(part, [x, z], y))
@@ -1524,8 +1529,10 @@ const hasLintel = (parts: Part[], [x, z]: Flat) =>
     [2.1, 2.2, 2.3, 2.4].some((y) => throughAt(part, [x, floorOf(part) + y, z], 0.1) === 'met'),
   )
 
-function isPassage(walls: HomeWall[], parts: Part[], { kind, wall, ends, from, to }: HomeOpening) {
-  if (kind !== 'opening') return false
+function isPassage(walls: HomeWall[], parts: Part[], opening: HomeOpening) {
+  const { kind, wall, ends, from, to, walked } = opening
+  if (kind !== 'opening' || opening.closed || opening.shut.length) return false
+  if (opening.readings.some((r) => r.kind === 'door')) return false
   const solid = wall.seen.reduce((sum, span) => sum + span.to - span.from, 0)
   const framed = hasLintel(parts, between(...ends))
   if (!framed && (to - from > settings.widestDoor || solid < to - from)) return true
@@ -1536,15 +1543,36 @@ function isPassage(walls: HomeWall[], parts: Part[], { kind, wall, ends, from, t
     return below && seen.some(({ through }) => through > 1) && !seen.some(({ met }) => met)
   }
   if (!framed && (isLow(from - 0.12) || isLow(to + 0.12))) return true
-  return ends.every((end, n) => {
-    const way = n ? -1 : 1
-    return walls.some((other) => {
-      if (dot(other.normal, wall.along) * way < 0.9) return false
-      if (Math.abs(dot(end, other.normal) - other.offset) > 0.15) return false
-      const at = dot(end, other.along)
-      return other.low.at < at - 0.4 && other.high.at > at + 0.4
+  const acrossTop = (part: Part, t: number) =>
+    sight(part, between(...ends, t), [2.05, 2.15, 2.25, 2.35], wall.normal)
+  const samples = [0.3, 0.5, 0.7]
+  const hasClearHeight = () =>
+    walked.length > 1 &&
+    !opening.other &&
+    samples.every((t) =>
+      walked.every((part) => {
+        const seen = acrossTop(part, t)
+        return !seen.met && seen.through >= 3
+      }),
+    )
+  const runsBetween = (spare: number) =>
+    ends.every((end, n) => {
+      const way = n ? -1 : 1
+      return walls.some((other) => {
+        if (dot(other.normal, wall.along) * way < 0.9) return false
+        const away = dot(end, other.normal) - other.offset
+        if (Math.abs(away) > spare) return false
+        const at = dot(end, other.along)
+        if (other.low.at >= at - 0.4 || other.high.at <= at + 0.4) return false
+        if (away <= 0.15) return true
+        const edge = n ? to : from
+        const span = spanOf(edge, edge - way * away)
+        return !wall.seen.some((piece) => shared(piece, span) > 0.15)
+      })
     })
-  })
+  if (runsBetween(0.15))
+    return !framed || !parts.some((part) => samples.every((t) => acrossTop(part, t).met >= 2))
+  return runsBetween(0.35) && hasClearHeight()
 }
 
 export function layOut(parts: Part[]): Space {
@@ -1612,9 +1640,14 @@ export function layOut(parts: Part[]): Space {
   const right = new Int16Array(size)
   const down = new Int16Array(size)
   const { closed, longer } = closeEnds(walls, openings, parts)
+  const lines: [Flat, Flat][] = []
+  const divide = (a: Flat, b: Flat, mark: number) => {
+    lines.push([a, b])
+    fence(grid, right, down, a, b, mark)
+  }
   for (const [n, opening] of openings.entries()) {
     const span = longer.get(opening)
-    if (span) fence(grid, right, down, point(opening.wall, span.from), point(opening.wall, span.to), n + 1)
+    if (span) divide(point(opening.wall, span.from), point(opening.wall, span.to), n + 1)
   }
   for (const wall of walls) {
     const ends = [wall.low, wall.high]
@@ -1623,18 +1656,15 @@ export function layOut(parts: Part[]): Space {
         const spare = ends[n].is === 'corner' && Math.abs(ends[n].at - at) < 0.01 ? 0.03 : 0
         return at + (n ? spare : -spare)
       })
-      fence(grid, right, down, point(wall, stretch[0]), point(wall, stretch[1]), wallMark)
+      divide(point(wall, stretch[0]), point(wall, stretch[1]), wallMark)
     }
   }
   const solid = openings.flatMap(({ wall, solid: spans }) =>
     spans.map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]),
   )
   const jambs = [...jambsOf(openings), ...closed, ...solid]
-  for (const jamb of jambs) fence(grid, right, down, ...jamb, wallMark)
+  for (const jamb of jambs) divide(...jamb, wallMark)
   fillWalls(grid, walls, blocked)
-  const lines = walls
-    .flatMap((wall) => wallPieces(wall).map(({ from, to }): [Flat, Flat] => [point(wall, from), point(wall, to)]))
-    .concat(openings.filter((o) => o.kind !== 'window').map((o) => o.ends))
   const { room, sizes } = splitRooms({ grid, right, down }, parts.map(pathOf), lines)
   clearOutside({ grid, right, down }, room, floorBy)
   return { parts, grid, floorBy, blocked, right, down, walls, openings, jambs, leaves, maybeDoors, room, sizes }
@@ -1860,7 +1890,9 @@ function walkedOver(grid: Grid, owner: Int32Array, paths: Flat[][], lines: [Flat
       if (before && (gap(at, before) > 4 || lines.some((ends) => crosses(at, before, ...ends)))) last = -1
       const k = cellAt(grid, at)
       const here = k < 0 ? -1 : owner[k]
-      if (here < 0) continue
+      if (here < 0 || (grid.state[k] !== cellState.floor && grid.state[k] !== cellState.covered)) continue
+      const cell = centreOf(grid, k)
+      if (lines.some((ends) => crosses(at, cell, ...ends))) continue
       if (last >= 0 && here !== last) joined.push([last, here])
       last = here
     }

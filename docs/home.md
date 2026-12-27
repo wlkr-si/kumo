@@ -96,6 +96,8 @@ A saved join that stands on a mapping you later corrected is [stale](places.md#c
 
 The floor is split where a wall has a doorway or an opening, and at a gap at the end of a wall when a camera walked through it or there is a lintel above it. A wide passage with no wall end beside it stays one room.
 
+A walk can connect two patches of floor across a gap in the scan. Kumo checks the camera path against the same wall ends, door frames and openings it drew on the floor grid. A camera at a threshold can be on the opposite side from the centre of its 5 cm cell. Kumo skips that sample when deciding whether the patches belong together. It also skips samples where the floor grid has only an estimate. The walk can still show that somebody went through the door.
+
 Each room and floor level has an `id`, such as `room-844485`. It comes from the first recording that shows the room, in the order they were linked, or by date when you name rooms. It stays the same when you open the home again or add a later recording, for the same version of Kumo. If a later recording shows that one room is really two, the larger part keeps the ID. The number in “Room 1” follows the same order.
 
 Each room gives the floor that was seen, its walls and things with the recordings that show them, `drawPlan` for [`draw_plan`](plan.md) and `viewRoom` for [`view_room`](view.md). Those two use the coordinates of that one recording. Everything else is in the shared frame of its group.
@@ -116,7 +118,8 @@ Each opening says which rooms it joins, its width, and whether a camera went thr
 - An opening is drawn closed (`drawnClosed`) only when one recording saw a surface across all of it and none saw clear floor through it.
 - A piece of wall that another recording looked through lower down, such as the wall above a doorway, does not close the way below it.
 - Where the scan stops partway along a wall and nobody saw past that place, a route does not cross the line of the wall.
-- A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it, one beside a half wall or a cupboard, or a gap from one side of a hall to the other.
+- A gap over 1.2 m wide with nothing above it does not split a room. Neither does a gap wider than the wall beside it or one beside a half wall or a cupboard. Kumo keeps a doorway when a recording shows a door or a surface closing it.
+- Two continuous side walls suggest one hall. A frame seen across the top can still divide it. Where the sides line up poorly, Kumo requires two walks through the gap with clear views above head height before treating it as one hall. A narrow gap in the depth readings alone cannot establish that.
 
 A long wall can face several rooms. It is described in full in the first of them, and `inThisRoom` is the part each room has.
 
