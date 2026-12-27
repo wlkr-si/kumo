@@ -1,0 +1,395 @@
+import { transform as apply, type XYZ } from './capture.ts'
+import { gravityFit, type LocalGap, type Match } from './landmarks.ts'
+import { apart, compare, patches, rotate } from './overlap.ts'
+import { invert, rigid } from './places.ts'
+import type { Walk, WalkFrame } from './walkframes.ts'
+
+type Section = { firstFrame: number; lastFrame: number; frame: number; centre: XYZ }
+
+type Side = Section & {
+  heldFrames: number[]
+  supportingFrames: number[]
+  uprightSamples: number
+  agreedBefore: number
+  agreedAfter: number
+  freeBefore: number
+  freeAfter: number
+}
+
+export type LocalView = {
+  id: string
+  pictures: { from: number; to: number }[]
+  transform: number[]
+  radiusMetres: number
+  landmarks: number
+  crossCheck: { count: number; beforeMetres: number; afterMetres: number; p90Metres: number }
+  from: Side
+  to: Side
+}
+
+export type LocalComparison = {
+  use: 'comparison-only'
+  gapView: string | null
+  views: LocalView[]
+  declined: { from: number; to: number; reason: string }[]
+}
+
+export function reversedLocal(local: LocalComparison): LocalComparison {
+  return {
+    use: local.use,
+    gapView: local.gapView,
+    views: local.views.map(({ from, to, transform, pictures, ...rest }) => ({
+      ...rest,
+      from: to,
+      to: from,
+      transform: invert(transform),
+      pictures: pictures.map(({ from, to }) => ({ from: to, to: from })),
+    })),
+    declined: local.declined.map(({ from, to, reason }) => ({ from: to, to: from, reason })),
+  }
+}
+
+const round = (n: number) => Number(n.toFixed(4))
+const distance = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+const across = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[2] - b[2])
+const error = (m: number[], p: Match) => distance(apply(m, ...p.a), p.b)
+const quantile = (values: number[], q = 0.5) => values.sort((a, b) => a - b)[Math.floor(values.length * q)]
+const mean = (points: XYZ[]) =>
+  [0, 1, 2].map((k) => points.reduce((s, p) => s + p[k], 0) / points.length) as XYZ
+
+function path(fit: WalkFrame[]) {
+  const positions = new Map<number, number>()
+  let length = 0
+  for (const [i, f] of fit.entries()) {
+    const a = f.pose,
+      b = fit[Math.max(0, i - 1)].pose
+    length += Math.hypot(a[12] - b[12], a[13] - b[13], a[14] - b[14])
+    positions.set(f.index, length)
+  }
+  const at = (frame: number) => positions.get(frame) as number
+  const section = (indices: number[], frame: number, centre: XYZ): Section | null => {
+    const seen = new Set(indices)
+    const cameras = fit.filter((f) => seen.has(f.index))
+    if (cameras.length < 4 || !cameras.some((a) => cameras.some((b) => apart(a, b)))) return null
+    const start = Math.min(...indices.map(at)) - 0.8,
+      end = Math.max(...indices.map(at)) + 0.8
+    const nearby = fit.filter((f) => at(f.index) >= start && at(f.index) <= end)
+    return { firstFrame: nearby[0].index, lastFrame: nearby[nearby.length - 1].index, frame, centre }
+  }
+  return { at, section }
+}
+
+function coherent(group: Match[], global: number[]) {
+  if (group.length < 3) return []
+  const delta = group.map(({ a, b }) => {
+    const [x, y, z] = apply(global, ...a)
+    return [b[0] - x, b[1] - y, b[2] - z] as XYZ
+  })
+  const shift = mean(delta)
+  if (Math.hypot(...shift) > 0.5) return []
+  const kept = group.filter((_, i) => distance(delta[i], shift) < 0.11)
+  return kept.length >= Math.max(3, group.length * 0.6) ? kept : []
+}
+
+function fitLocal(matches: Match[]) {
+  if (matches.length < 6) return null
+  let m = gravityFit(matches)
+  for (const radius of [0.16, 0.1]) {
+    const kept = matches.filter((p) => error(m, p) < radius)
+    if (kept.length < Math.max(6, matches.length * 0.6)) return null
+    m = gravityFit(kept)
+  }
+  return m
+}
+
+function crossCheck(matches: Match[], global: number[]) {
+  const before: number[] = []
+  const after: number[] = []
+  const others = new Map<string, number[] | null>()
+  for (const p of matches) {
+    const key = `${p.from}/${p.to}`
+    if (!others.has(key)) others.set(key, fitLocal(matches.filter((q) => q.from !== p.from && q.to !== p.to)))
+    const m = others.get(key)
+    if (!m) continue
+    before.push(error(global, p))
+    after.push(error(m, p))
+  }
+  if (after.length < matches.length * 0.85) return null
+  const a = quantile(before),
+    b = quantile(after),
+    p90 = quantile(after, 0.9)
+  if (a - b < 0.018 || b > 0.75 * a || b > 0.07 || p90 > 0.14 || p90 > quantile(before, 0.9) + 0.02)
+    return null
+  return { count: after.length, beforeMetres: round(a), afterMetres: round(b), p90Metres: round(p90) }
+}
+
+type Proposal = Pick<LocalView, 'transform' | 'crossCheck' | 'radiusMetres'> & {
+  matches: Set<Match>
+  score: number
+  from: Section
+  to: Section
+}
+
+function propose(groups: Match[][], source: Walk, target: Walk, global: number[]) {
+  const a = path(source.fit),
+    b = path(target.fit)
+  const links = groups
+    .slice(0, 128)
+    .map((g) => coherent(g, global))
+    .filter((g) => g.length)
+  const results: Proposal[] = []
+  const tried = new Set<string>()
+  for (const reach of [4, 8, 12])
+    for (const [start] of links) {
+      const near = links.filter(
+        ([p]) =>
+          Math.abs(a.at(start.from) - a.at(p.from)) <= reach &&
+          Math.abs(b.at(start.to) - b.at(p.to)) <= reach,
+      )
+      const key = near.map(([p]) => `${p.from}/${p.to}`).join(' ')
+      if (tried.has(key)) continue
+      tried.add(key)
+      const matches: Match[] = []
+      for (const g of near) {
+        for (const p of g) {
+          if (matches.length >= 96) break
+          if (matches.every((q) => distance(q.a, p.a) >= 0.16 && distance(q.b, p.b) >= 0.16)) matches.push(p)
+        }
+      }
+      if (matches.length < 12) continue
+      const centre = mean(matches.map((p) => p.b))
+      const heights = matches.map((p) => p.b[1])
+      if (
+        Math.max(...heights) - Math.min(...heights) < 0.6 ||
+        !matches.some((p) => matches.some((q) => across(p.b, q.b) >= 1.5))
+      )
+        continue
+      const m = fitLocal(matches)
+      if (
+        !m ||
+        m.some((v) => !Number.isFinite(v) || Math.abs(v) >= 1e7) ||
+        Math.abs(m[13] - global[13]) > 0.05 ||
+        Math.hypot(m[0] - global[0], m[8] - global[8]) > 0.0524
+      )
+        continue
+      const before = quantile(matches.map((p) => error(global, p)))
+      const after = quantile(matches.map((p) => error(m, p)))
+      if (before < 0.055 || before - after < 0.018 || after > 0.06) continue
+      const support = matches.filter((p) => error(m, p) <= Math.min(0.1, error(global, p) + 0.02))
+      if (support.length < 8) continue
+      const anchor = support.reduce((best, p) => (error(m, p) < error(m, best) ? p : best))
+      const from = a.section(
+        support.map((p) => p.from),
+        anchor.from,
+        apply(invert(m), ...centre),
+      )
+      const to = b.section(
+        support.map((p) => p.to),
+        anchor.to,
+        centre,
+      )
+      if (
+        !from ||
+        !to ||
+        source.held.filter((f) => inSection(f, from)).length < 3 ||
+        target.held.filter((f) => inSection(f, to)).length < 3
+      )
+        continue
+      const check = crossCheck(matches, global)
+      if (!check) continue
+      const radiusMetres = Math.min(
+        4,
+        round(
+          quantile(
+            matches.map((p) => across(p.b, centre)),
+            0.95,
+          ) + 0.9,
+        ),
+      )
+      const score = (check.beforeMetres - check.afterMetres) * Math.sqrt(check.count)
+      results.push({
+        matches: new Set(matches),
+        from,
+        to,
+        score,
+        transform: rigid(m),
+        radiusMetres,
+        crossCheck: check,
+      })
+    }
+  const selected: Proposal[] = []
+  for (const p of results.sort((a, b) => b.score - a.score)) {
+    if (
+      selected.some(
+        (q) =>
+          [...p.matches].filter((link) => q.matches.has(link)).length >
+          Math.min(q.matches.size, p.matches.size) * 0.25,
+      )
+    )
+      continue
+    selected.push(p)
+    if (selected.length === 6) break
+  }
+  return selected
+}
+
+function inSection(f: WalkFrame, section: Section) {
+  return f.index >= section.firstFrame && f.index <= section.lastFrame
+}
+
+export function withinView(point: XYZ, section: Section, radius: number) {
+  return Math.abs(point[1] - section.centre[1]) <= 2 && across(point, section.centre) <= radius
+}
+
+function checkSide(
+  source: WalkFrame[],
+  target: WalkFrame[],
+  section: Section,
+  radius: number,
+  global: number[],
+  local: number[],
+) {
+  const free = new Set<WalkFrame>()
+  const cameras: WalkFrame[] = []
+  const shared = new Map<number, Map<number, number>>()
+  let uprightSamples = 0,
+    agreedBefore = 0,
+    agreedAfter = 0,
+    freeBefore = 0,
+    freeAfter = 0
+  let cos = 0,
+    sin = 0
+  const gained: XYZ[] = []
+  for (const f of source) {
+    const initial = agreedAfter
+    for (const { point, n } of patches(f, source.length)) {
+      if (Math.abs(n[1]) > 0.25 || !withinView(point, section, radius)) continue
+      uprightSamples++
+      const a = compare(target, apply(global, ...point), rotate(global, n), free)
+      const b = compare(target, apply(local, ...point), rotate(local, n), free)
+      if (a.past) freeBefore++
+      if (b.past) freeAfter++
+      const before = a.met && a.met >= a.past && a.error <= 0.045
+      if (before) agreedBefore++
+      if (!b.met || b.met < b.past || b.error > 0.045) continue
+      agreedAfter++
+      if (b.offset && Math.abs(b.offset.gap) <= 0.045) {
+        const votes = shared.get(f.index) ?? new Map<number, number>()
+        const id = b.offset.view.index
+        votes.set(id, (votes.get(id) ?? 0) + 1)
+        shared.set(f.index, votes)
+      }
+      if (!before) gained.push(point)
+      const [x, , z] = n
+      cos += (x * x - z * z) / (x * x + z * z)
+      sin += (2 * x * z) / (x * x + z * z)
+    }
+    if (agreedAfter - initial >= 5) cameras.push(f)
+  }
+  const side: Side = {
+    ...section,
+    heldFrames: source.map((f) => f.index),
+    supportingFrames: cameras.map((f) => f.index),
+    uprightSamples,
+    agreedBefore,
+    agreedAfter,
+    freeBefore,
+    freeAfter,
+  }
+  const heights = gained.map((p) => p[1])
+  const constrained = (1 - Math.hypot(cos, sin) / Math.max(1, agreedAfter)) / 2
+  const enough =
+    cameras.length >= 3 &&
+    cameras.some((a) => cameras.some((b) => apart(a, b))) &&
+    agreedAfter >= 40 &&
+    constrained >= 0.08 &&
+    Math.max(...heights) - Math.min(...heights) >= 0.8 &&
+    gained.some((p) => across(gained[0], p) >= 1.2)
+  const better = agreedAfter >= agreedBefore + Math.max(12, 0.1 * agreedBefore)
+  const clear = freeAfter <= 0.25 * agreedAfter && freeAfter <= freeBefore + Math.max(3, 0.015 * agreedAfter)
+  return { side, enough, better, clear, shared }
+}
+
+function covers(view: LocalView, gap: LocalGap) {
+  return (['from', 'to'] as const).every((key) => {
+    const { frame, at } = gap[key]
+    const side = view[key]
+    return side.firstFrame <= frame && frame <= side.lastFrame && withinView(at, side, view.radiusMetres)
+  })
+}
+
+function disagree(a: LocalView, b: LocalView) {
+  if (a === b) return false
+  for (const side of ['from', 'to'] as const) {
+    const first = a[side].supportingFrames,
+      second = b[side].supportingFrames
+    if (first.filter((f) => second.includes(f)).length * 2 < Math.min(first.length, second.length))
+      return false
+    if (!withinView(a[side].centre, b[side], Math.max(a.radiusMetres, b.radiusMetres))) return false
+  }
+  return [a.from.centre, b.from.centre].some(
+    (p) => distance(apply(a.transform, ...p), apply(b.transform, ...p)) > 0.12,
+  )
+}
+
+export function compareLocally(
+  groups: Match[][],
+  source: Walk,
+  target: Walk,
+  global: number[],
+  gap: LocalGap | null,
+) {
+  const local: LocalComparison = { use: 'comparison-only', gapView: null, views: [], declined: [] }
+  for (const p of propose(groups, source, target, global)) {
+    const a = source.held.filter((f) => inSection(f, p.from))
+    const b = target.held.filter((f) => inSection(f, p.to))
+    const left = checkSide(a, b, p.from, p.radiusMetres, global, p.transform)
+    const right = checkSide(b, a, p.to, p.radiusMetres, invert(global), invert(p.transform))
+    const reason =
+      !left.clear || !right.clear
+        ? 'conflicting_depth'
+        : !left.enough || !right.enough
+          ? 'limited_views'
+          : !left.better || !right.better
+            ? 'weak_improvement'
+            : null
+    if (reason) {
+      local.declined.push({ from: p.from.frame, to: p.to.frame, reason })
+      continue
+    }
+    const pairs = []
+    for (const from of left.side.supportingFrames)
+      for (const to of right.side.supportingFrames) {
+        const direct = left.shared.get(from)?.get(to) ?? 0
+        const reverse = right.shared.get(to)?.get(from) ?? 0
+        if (direct + reverse < 12) continue
+        pairs.push({ from, to, score: Math.sqrt(direct * reverse) + (direct + reverse) / 8 })
+      }
+    const pictures: LocalView['pictures'] = []
+    for (const { from, to, score } of pairs.sort((a, b) => b.score - a.score)) {
+      if (pictures.length === 2 || score < pairs[0].score * 0.12) break
+      if (!pictures.some((p) => p.from === from || p.to === to)) pictures.push({ from, to })
+    }
+    if (!pictures.length) {
+      local.declined.push({ from: p.from.frame, to: p.to.frame, reason: 'limited_views' })
+      continue
+    }
+    local.views.push({
+      id: `local-${local.views.length + 1}`,
+      pictures,
+      from: left.side,
+      to: right.side,
+      transform: p.transform,
+      radiusMetres: p.radiusMetres,
+      landmarks: p.matches.size,
+      crossCheck: p.crossCheck,
+    })
+  }
+  local.views = local.views.filter((view) => {
+    if (!local.views.some((other) => disagree(view, other))) return true
+    local.declined.push({ from: view.from.frame, to: view.to.frame, reason: 'competing_views' })
+    return false
+  })
+  if (gap) local.gapView = local.views.find((view) => covers(view, gap))?.id ?? null
+  return local
+}

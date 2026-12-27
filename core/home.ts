@@ -1,5 +1,6 @@
 import { type Alignment, type Candidate, inPlace } from './align.ts'
 import type { Overlap } from './overlap.ts'
+import { reversedLocal } from './local.ts'
 import { reversedGap, reversedViews } from './registration.ts'
 import { storeySeparation } from './walkframes.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
@@ -360,7 +361,7 @@ export async function joinRecordings(
   return { groups, joins: members.map((_, index) => joins.get(index) as Join) }
 }
 
-function turnedRound(found: Alignment): Alignment {
+export function turnedRound(found: Alignment): Alignment {
   const { transform, uncertainty, from, to, overlap, frames, sampled, runnerUp } = found
   const into = invert(transform)
   return {
@@ -373,7 +374,14 @@ function turnedRound(found: Alignment): Alignment {
     overlap: { ofFrom: overlap.ofTo, ofTo: overlap.ofFrom },
     frames: { from: frames.to, to: frames.from },
     ...(found.walk
-      ? { walk: { ...found.walk, ...reversedViews(found.walk, into), localGap: reversedGap(found.walk.localGap) } }
+      ? {
+          walk: {
+            ...found.walk,
+            ...reversedViews(found.walk, into),
+            localGap: reversedGap(found.walk.localGap),
+            local: reversedLocal(found.walk.local),
+          },
+        }
       : {}),
     sampled: { from: sampled.to, to: sampled.from },
     disagreeing: found.disagreeing.map(({ at, seenIn }) => ({
@@ -3935,7 +3943,10 @@ function checkedSay({ residual: { heldOut }, walls, walk }: Alignment) {
     const nearby = gap
       ? ` A cluster of ${gap.landmarks} features differs by about ${Math.round(100 * gap.metres)} cm. Check frame ${gap.from.frame} here and ${gap.to.frame} in the other walk before relying on this area.`
       : ''
-    return `Held-out depth agrees in ${walk.regions} regions. The median gap on matching surfaces is ${Math.round(medianMetres * 1000)} mm, with 90% within ${Math.ceil(walk.p90Metres * 1000)} mm.${nearby}`
+    const review = walk.local.gapView
+      ? ` Compare the same area in ${walk.local.gapView}. The home keeps its whole-walk placement.`
+      : ''
+    return `Held-out depth agrees in ${walk.regions} regions. The median gap on matching surfaces is ${Math.round(medianMetres * 1000)} mm, with 90% within ${Math.ceil(walk.p90Metres * 1000)} mm.${nearby}${review}`
   }
   const checked =
     medianMetres === null || worstMetres === null
@@ -3984,6 +3995,13 @@ export function describeHome(home: Home) {
               frames: found.frames,
               walls: found.walls,
               ...(found.walk ? { walk: found.walk, conflictShare: found.conflictShare, runnerUp: found.runnerUp } : {}),
+              ...(found.walk?.local.views.length ? {
+                showOverlap: {
+                  from: found.from,
+                  to: found.to,
+                  view: found.walk.local.gapView ?? found.walk.local.views[0].id,
+                },
+              } : {}),
               say: `${checkedSay(found)} Estimated error at the shared part is ${doubt.metresAtPivot.toFixed(2)} m and ${doubt.degrees.toFixed(1)} degrees.`,
             }
           : {}),

@@ -38,6 +38,7 @@ import { quality } from '../core/quality.ts'
 import { decodeFrame, decodeImage } from './decode.ts'
 import { exists, fileRefusal, fileSource, requireInput, requireOutputFolder, save } from './files.ts'
 import { open as openRoom } from './open.ts'
+import { overlap } from './overlap.ts'
 import { overlay } from './overlay.ts'
 import { picture } from './picture.ts'
 import { align } from './align.ts'
@@ -90,6 +91,8 @@ const usage = [
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
+  '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
+  '          Give two long scans or their room IDs. Omit the output to list views. No mapping changes. See docs/align.md.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--json]  Several recordings on one',
   '          plan with rooms, openings, gaps and a route along the floor. SPOT is a room, a thing ID or X,Z.',
   '          JSON cost reports plans built, plans reused and pairs compared. Exit 1 no_route or rooms_not_joined.',
@@ -826,6 +829,7 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   home,
+  overlap,
   network,
   overlay,
   picture,

@@ -2,7 +2,7 @@ import { type Frame, observations, type Scan, transform, type XYZ } from './capt
 import { rotationError } from './places.ts'
 import { Refusal } from './recording.ts'
 
-type Sample = {
+export type DepthFrame = {
   index: number
   pose: number[]
   lens: [number, number, number, number]
@@ -12,8 +12,8 @@ type Sample = {
   held: boolean
 }
 
-export type WalkFrame = Sample & { grey: Uint8Array }
-export type ColourFrame = Sample & { rgba: Uint8Array }
+export type WalkFrame = DepthFrame & { grey: Uint8Array }
+export type ColourFrame = DepthFrame & { rgba: Uint8Array }
 
 export type LandmarkFit = {
   transform: number[]
@@ -25,7 +25,7 @@ export type FlightFit = {
   treads: { a: XYZ; b: XYZ }[]
 }
 
-export function worldPoint({ lens, pose, width, depth }: WalkFrame, x: number, y: number): XYZ {
+export function worldPoint({ lens, pose, width, depth }: DepthFrame, x: number, y: number): XYZ {
   const [fx, fy, cx, cy] = lens
   const d = depth[y * width + x]
   return transform(pose, ((x - cx) * d) / fx, ((cy - y) * d) / fy, -d)

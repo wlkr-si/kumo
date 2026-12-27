@@ -66,6 +66,28 @@ Check for conflicting heights even when the floors line up. For example, the sam
 - `walk.localGap` calls out a cluster of image details that consistently land apart, even when nearby walls match. It gives the median gap in metres, a count of separated landmarks and a representative pair of `from` and `to` observations. Each has a zero-based `frame` and a 3D point `at` in **its own recording**. Look at those frames before using that part of the plan. Drift, a moved object or repeating details can all cause a gap. A null field means no cluster was detected. Other parts can still be off.
 - `uncertainty` estimates error around the shared part from the spread of the matches and depth residuals. It grows with distance from the pivot. A single placement cannot undo a changing tilt or drift along a walk. Check local disagreements and measure critical distances independently.
 
+## Compare one part of a walk
+
+Ask “Do these two recordings agree around this doorway?” A pair of long walks can line up well at one end and still show a double wall at the other. Start with the join from [a home](home.md). Give its `showOverlap` to the `show_overlap` tool, or give the same two scan paths or room IDs to the command.
+
+```sh
+./kumo overlap first.kumo second.kumo --json
+./kumo overlap first.kumo second.kumo comparison.png
+./kumo overlap first.kumo second.kumo detail.svg --view local-1
+```
+
+Omit the output to list available views. The default is the view that covers both observations of `walk.localGap`, then the first available view. `walk.local.gapView` is null when no view covers that gap. Each ID belongs to this pair of recordings. Reversing their order exchanges the two sides. An existing output is never overwritten.
+
+**Read the picture.** Left and right show the same samples. Each photo pair uses a depth reading from the second walk to locate an image pixel in the first. Red and cyan separate where brightness differs. A change in light, a hidden surface or something that moved can leave a fringe even with a good fit. Pale areas lack usable pixels for the two projections. Below, orange and teal show upright surfaces from the two walks at the same scale. Dark areas overlap. The count is how many sampled upright points match within 4.5 cm in the two directions combined. It can include repeated views of one wall.
+
+**Read the numbers.** Kumo first checks the whole join as above. It then looks for groups of image details along short stretches of both paths. It tries a rigid fit over each stretch. For each checked landmark, it removes matches involving either of that landmark's frames and refits. `crossCheck` compares the original placement with those local estimates on the same points. The two numbers in the headings are median gaps. They describe agreement on the selected details, not the accuracy of a measurement.
+
+The depth check uses frames kept out of fitting. In both directions Kumo needs separated cameras, upright surfaces facing different ways and more matching samples without excessive conflicts. Read `agreedBefore` and `agreedAfter` alongside `freeBefore` and `freeAfter`, which count points seen through from the other walk. `declined` identifies trials with limited views, weak improvement, competing placements or conflicting depth. Missing candidates can also mean too few distinctive details or no appreciable drift.
+
+**Keep the scope small.** Each `walk.local.views` entry gives a comparison transform from the first recording to the second, the frame ranges and the centre of the crop in each recording. The crop extends `radiusMetres` horizontally and two metres above and below each centre. `heldFrames` and `pictures` identify the actual checks and image pairs. The `pairs` in the command result include sample IDs and times. The command returns the original placement separately in `transform`. Local estimates never change a scan, a saved mapping, a route, a plan or its uncertainty. For a tight fit, measure in one scan and check with a tape.
+
+A refused whole join keeps its original error. `not_walks` needs two long scans. `no_local_view` means no local estimate passed. Look at the original frames around the gap. `unknown_view` returns the available IDs. The pictures contain camera images and belong with the private recordings.
+
 ## When Kumo refuses
 
 An unproven join exits with status 1 and gives a code and a suggested `nextView`. Walks can include `candidates` with their problems and a `check` with the held-out evidence. The wall, height and furniture thresholds below apply to rooms.

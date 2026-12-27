@@ -3,6 +3,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderChanges } from '../cli/changes.ts'
+import { renderOverlap } from '../cli/overlap.ts'
 import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
@@ -47,6 +48,7 @@ const instructions = [
   '- Where everything is, and what is connected to what: list_things, name each thing you recognise with correct_things, then trace_cable from the thing asked about.',
   '- One thing on its own, such as which desk, what belongs to it or its size: read_objects.',
   '- One exact size, or will it fit: look_over, look_closer with grid, then measure.',
+  '- To check a local gap in joined walks, pass a join’s showOverlap from draw_home to show_overlap. Keep measurements in one recording.',
   '- How rooms connect, a route or distance across them, and where a better view is needed: draw_home with every room, or a place.',
   '- What changed since the last scan, and which plans are stale: what_changed with the place, or an earlier and a later room, and with landmarks you mark yourself if it cannot fit them. Say what was not looked at before what did not change.',
   '- Last seen: look_over page by page, then look_closer with box. Check every later frame. Cite frame and time. Never claim absence from unseen frames or infer where it is now.',
@@ -823,10 +825,24 @@ function createServer() {
       }),
   )
   server.registerTool(
+    'show_overlap',
+    {
+      description:
+        'Compare how two long walks line up in one small area. Give the two recording IDs from a draw_home join, in the order of the join. Choose view from walk.local.views or pass a join’s showOverlap directly. Returns the same camera views and upright surfaces under the whole placement and the local estimate. Show the image and say line. Red and cyan can reflect a change in light, an occlusion, motion or drift. Never use a local comparison to place the home or to measure across walks.',
+      annotations,
+      inputSchema: z.strictObject({ from: room, to: room, view: z.string().optional() }),
+    },
+    ({from, to, view}) =>
+      attempt(async () => {
+        const {jpeg, path: _, ...details} = await renderOverlap(await scanOf(from), await scanOf(to), view)
+        return show('overlap', 'rendered', jpeg, details)
+      }),
+  )
+  server.registerTool(
     'draw_home',
     {
       description:
-        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo computes the joins without saving place mappings. Each placement maps into its own group. Report any walk.localGap and its two frames before relying on that area. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. join_in_doubt means a route or distance would rest on such a join: say so and pass on nextView. A door seen shut or partly open in one recording does not block a route when another recording looked or walked past it: mention it. door_in_the_way means no recording did: name the recordings and pass on nextView. A route with narrowest is too narrow for a person there. Say sizes and errors as say words them; seenOnlyInPartIn means that recording did not see the whole thing. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. If it refuses with still_comparing, call it again the same way. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
+        'Draw several recordings of one home on a single plan to scale, with rooms, openings, furniture and floor nobody saw. Kumo computes the joins without saving place mappings. Each placement maps into its own group. Report any walk.localGap and its two frames before relying on that area. Pass showOverlap to show_overlap for a local comparison. Only walk.local.gapView covers that gap. Give place, or rooms with every recording to join. from and to add a route along floor that was seen, and between two things a straight distance: each is a room such as "Room 1", a thing or opening ID from the answer, or "x,z". Recordings it cannot join are drawn apart: say so, never guess where they go, and pass on refused.nextView. Report contradictions and disagreements; if a wall was looked through, the join may be wrong. join_in_doubt means a route or distance would rest on such a join: say so and pass on nextView. A door seen shut or partly open in one recording does not block a route when another recording looked or walked past it: mention it. door_in_the_way means no recording did: name the recordings and pass on nextView. A route with narrowest is too narrow for a person there. Say sizes and errors as say words them; seenOnlyInPartIn means that recording did not see the whole thing. betterViews says what to film next, numbered as in the picture. A route is not a promise that it is clear at every height. If it refuses with still_comparing, call it again the same way. For one room pass its drawPlan to draw_plan and its viewRoom to view_room; those use that recording own coordinates, not the home ones.',
       annotations,
       inputSchema: z.strictObject({
         place: z.string().optional().describe('Place name or ID from list_places.'),

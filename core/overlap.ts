@@ -1,6 +1,6 @@
 import { transform as apply, type XYZ } from './capture.ts'
 import { invert } from './places.ts'
-import { storeySeparation, type WalkFrame, worldPoint } from './walkframes.ts'
+import { type DepthFrame, storeySeparation, type WalkFrame, worldPoint } from './walkframes.ts'
 
 export type Overlap = {
   plausible: boolean
@@ -47,13 +47,13 @@ type Direction = {
   overlapShare: number
 }
 
-const rotate = (m: number[], [x, y, z]: XYZ): XYZ => [
+export const rotate = (m: number[], [x, y, z]: XYZ): XYZ => [
   m[0] * x + m[4] * y + m[8] * z,
   m[1] * x + m[5] * y + m[9] * z,
   m[2] * x + m[6] * y + m[10] * z,
 ]
 
-function normal({ width, height, depth, pose, lens }: WalkFrame, x: number, y: number): XYZ | null {
+export function normal({ width, height, depth, pose, lens }: DepthFrame, x: number, y: number): XYZ | null {
   const [fx, fy, cx, cy] = lens
   const i = x + y * width
   const d = depth[i]
@@ -75,7 +75,7 @@ function normal({ width, height, depth, pose, lens }: WalkFrame, x: number, y: n
 type Patch = { point: XYZ; n: XYZ }
 const cached = new WeakMap<WalkFrame, { step: number; result: Patch[] }>()
 
-function patches(f: WalkFrame, count: number) {
+export function patches(f: WalkFrame, count: number) {
   const budget = Math.min(1024, (60 * 256) / count)
   const step = Math.max(1, Math.round(Math.sqrt((f.width * f.height) / budget)))
   const existing = cached.get(f)
@@ -90,14 +90,14 @@ function patches(f: WalkFrame, count: number) {
   return result
 }
 
-const apart = (a: WalkFrame, b: WalkFrame) =>
+export const apart = (a: WalkFrame, b: WalkFrame) =>
   Math.hypot(a.pose[12] - b.pose[12], a.pose[13] - b.pose[13], a.pose[14] - b.pose[14]) >= 0.4
 
 const multiple = (frames: WalkFrame[]) => frames.some((a) => frames.some((b) => apart(a, b)))
 const wallTolerance = 0.08
 export const levelTolerance = 0.08
 
-function compare(views: WalkFrame[], [x, y, z]: XYZ, [nx, ny, nz]: XYZ, free: Set<WalkFrame>) {
+export function compare(views: WalkFrame[], [x, y, z]: XYZ, [nx, ny, nz]: XYZ, free: Set<WalkFrame>) {
   let met = 0,
     past = 0,
     error = 0,
