@@ -430,6 +430,7 @@ type OpeningReading = Span & {
   part: Part
   id: string
   kind: 'window' | 'door' | 'opening'
+  fromWalk?: true
   width?: PlanMeasurement
   how: string
 }
@@ -496,6 +497,7 @@ export type HomeRoom = {
 }
 export type Doorway = {
   id: string
+  sameCrossing?: { main: HomeOpening; others: { id: string; lookCloser: { room: string; frame: number } }[] }
   openings: HomeOpening[]
   rooms: [number, number]
   walked: Part[]
@@ -1143,7 +1145,7 @@ function openWalked(walls: HomeWall[], parts: Part[]) {
           : walkedSpan(wall, walls, part, parts, at)
         const how = `The camera of ${part.name} went through here.`
         const id = `walked-${++count}`
-        const opening = openingOf(wall, [{ part, id, kind: 'opening', ...span, how }])
+        const opening = openingOf(wall, [{ part, id, kind: 'opening', fromWalk: true, ...span, how }])
         opening.walked.push(part)
         wall.openings.push(opening)
       }
@@ -1317,10 +1319,11 @@ function clearOpenings(walls: HomeWall[], openings: HomeOpening[], parts: Part[]
     opening.best = near && apart(near) < 0.06 ? { ...near, from, to } : { ...best, from, to, width: undefined }
   }
   for (const opening of openings.filter(isOpen)) {
+    if (opening.kind !== 'opening') continue
     if (!opening.clear.length && !opening.walked.length) continue
     const { wall } = opening
     for (const inner of wall.openings.filter((o) => o !== opening && o.kind === 'door')) {
-      if (shared(inner, opening) < 0.7 * (inner.to - inner.from)) continue
+      if (inner.walked.length || shared(inner, opening) < 0.7 * (inner.to - inner.from)) continue
       wall.openings.splice(wall.openings.indexOf(inner), 1)
       openings.splice(openings.indexOf(inner), 1)
       opening.readings.push(...inner.readings)
@@ -1366,7 +1369,8 @@ const looseness = ({ width, kind }: OpeningReading) =>
   (width?.atLeast ? 10 : 0) +
   (width?.atMost ? 5 - width.low : (width?.high ?? 9) - (width?.low ?? 0))
 
-export function bestReading({ openings }: Doorway) {
+export function bestReading({ openings, sameCrossing }: Doorway) {
+  if (sameCrossing) return sameCrossing.main
   const rough = ({ best }: HomeOpening) => Number(!!best.width?.atMost || !!best.width?.atLeast || !best.width)
   return openings.reduce((a, b) => (rough(b) < rough(a) ? b : a))
 }
@@ -2719,6 +2723,94 @@ function roomBeside(space: Space, { ends }: HomeOpening, way: Flat, from: number
   return [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1
 }
 
+function oneCrossing(wide: HomeOpening, piece: HomeOpening, parts: Part[]) {
+  if (wide.wall !== piece.wall || wide.kind !== 'opening') return null
+  const span = wide.to - wide.from
+  const width = piece.to - piece.from
+  const over = shared(wide, piece)
+  if (span < 0.45 || span > settings.widestDoor || over < 2 * planCell) return null
+  const clipped =
+    width <= 0.75 * span &&
+    width < 0.45 &&
+    (piece.kind === 'door'
+      ? piece.best.width?.atLeast && over >= 0.6 * width && width - over < 0.15
+      : over >= 0.9 * width)
+  const copy =
+    piece.readings.every((r) => r.fromWalk) &&
+    over >= 0.68 * Math.max(span, width) &&
+    Math.max(width, span) - over <= 0.2
+  if (!clipped && !copy) return null
+  for (const part of wide.walked) {
+    if (!piece.walked.includes(part)) continue
+    const path = pathOf(part)
+    for (let i = 1; i < path.length; i++) {
+      const at = crossingOf(wide.wall, path[i - 1], path[i])
+      if (at === null || at <= Math.max(wide.from, piece.from) || at >= Math.min(wide.to, piece.to)) continue
+      if (gap(path[i - 1], path[i]) >= settings.stride || !bodyThrough(wide.wall, path, i, part, parts))
+        continue
+      return { room: part.recordingId, frame: part.source.eyes[i].frame }
+    }
+  }
+  return null
+}
+
+function groupCrossings(doors: Doorway[], parts: Part[]) {
+  if (parts.length < 2) return doors
+  const eligible = doors.filter(
+    ({ openings, rooms: [a, b], walked }) =>
+      a >= 0 &&
+      b >= 0 &&
+      a !== b &&
+      walked.length &&
+      openings.every((o) => isOpen(o) && !o.frame && !o.shut.some((s) => s.whole)),
+  )
+  const hasGap = ({ openings }: Doorway) =>
+    openings.some((o) => o.readings.some((r) => r.kind === 'opening' && !r.fromWalk && r.to - r.from >= 0.45))
+  const wide = eligible.filter((d) => hasGap(d) && new Set(d.walked.map((p) => p.recordingId)).size >= 2)
+  if (!wide.length) return doors
+  const groups = new Map<Doorway, { small: Doorway; lookCloser: { room: string; frame: number } }[]>()
+  for (const small of eligible) {
+    if (hasGap(small)) continue
+    const matches = wide.flatMap((door) => {
+      if (!door.rooms.every((r) => small.rooms.includes(r))) return []
+      for (const a of door.openings)
+        for (const b of small.openings) {
+          const lookCloser = oneCrossing(a, b, parts)
+          if (lookCloser) return [{ door, lookCloser }]
+        }
+      return []
+    })
+    if (matches.length !== 1) continue
+    const [{ door, lookCloser }] = matches
+    const group = groups.get(door) ?? []
+    group.push({ small, lookCloser })
+    groups.set(door, group)
+  }
+  const included = new Set<Doorway>()
+  for (const [door, group] of groups) {
+    const main = bestReading(door)
+    const openings = [...door.openings, ...group.flatMap((m) => m.small.openings)]
+    const { along, normal, offset } = main.wall
+    if (
+      openings.some(
+        (o) =>
+          Math.abs(dot(normal, o.wall.normal)) < 0.95 ||
+          o.ends.some((p) => Math.abs(dot(p, normal) - offset) > settings.wallThickness),
+      )
+    )
+      continue
+    const spans = openings.map(({ ends: [a, b] }) => spanOf(dot(a, along), dot(b, along)))
+    const common = Math.min(...spans.map((s) => s.to)) - Math.max(...spans.map((s) => s.from))
+    const least = Math.min(...spans.map((s) => s.to - s.from))
+    if (common < Math.max(2 * planCell, 0.5 * least)) continue
+    for (const { small } of group) included.add(small)
+    door.openings = openings
+    door.walked = parts.filter((p) => door.openings.some((o) => o.walked.includes(p)))
+    door.sameCrossing = { main, others: group.map(({ small, lookCloser }) => ({ id: small.id, lookCloser })) }
+  }
+  return doors.filter((door) => !included.has(door))
+}
+
 function findDoorways(space: Space): Doorway[] {
   const taken = new Set<HomeOpening>()
   const out: Doorway[] = []
@@ -2739,7 +2831,7 @@ function findDoorways(space: Space): Doorway[] {
       walked: space.parts.filter((part) => openings.some((o) => o.walked.includes(part))),
     })
   }
-  return out
+  return groupCrossings(out, space.parts)
 }
 
 function nearestRoom({ grid, room }: Space, spots: Flat[]) {
@@ -4381,6 +4473,15 @@ function contradictionsOf(
   }
 }
 
+function crossingReadings({ openings }: Doorway) {
+  return openings.flatMap((o) =>
+    o.readings.flatMap(({ id, part, width, kind }) => {
+      if (!width || id !== width.of) return []
+      return [{ id: nameOf(part, id), recordingId: part.recordingId, kind, say: say(width), how: width.how }]
+    }),
+  )
+}
+
 function describeStorey(storey: Storey) {
   const { rooms, things, walls, doorways, levels, disagreements, parts } = storey
   const names = (list: Part[]) => list.map((p) => p.name)
@@ -4431,11 +4532,16 @@ function describeStorey(storey: Storey) {
         id: door.id,
         kind: main.kind,
         joins: door.rooms.map(roomId),
-        say: main.frame
-          ? best.how
-          : best.width
-            ? `${say(best.width)} wide`
-            : `about ${(best.to - best.from).toFixed(2)} m wide`,
+        say: door.sameCrossing
+          ? 'Several readings cover the same crossing. The clear width is unknown.'
+          : main.frame
+            ? best.how
+            : best.width
+              ? `${say(best.width)} wide`
+              : `about ${(best.to - best.from).toFixed(2)} m wide`,
+        ...(door.sameCrossing
+          ? { sameCrossing: door.sameCrossing.others, readings: crossingReadings(door) }
+          : {}),
         ...(main.frame
           ? {
               inferredFrame: {

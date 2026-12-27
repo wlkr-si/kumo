@@ -378,7 +378,9 @@ function drawStorey(
       wallSlabs.push(lineSlab([a, b], 2 * page.wall))
     }
   }
+  const partial = new Set(doorways.flatMap((d) => d.sameCrossing?.others.map((o) => o.id) ?? []))
   for (const { kind, wall, ends, id, frame } of openings) {
+    if (partial.has(id) && !differing.has(id)) continue
     const [a, b] = ends.map(at)
     if (kind === 'opening') {
       if (frame) {
@@ -512,7 +514,7 @@ function drawStorey(
   for (const door of doorways) {
     const opening = bestReading(door)
     const [a, b] = opening.ends.map(at)
-    const text = opening.frame ? 'Frame' : `${openingMetres(opening.best).toFixed(2)} m`
+    const text = opening.frame ? 'Frame' : door.sameCrossing ? 'Opening' : `${openingMetres(opening.best).toFixed(2)} m`
     const options = [1, -1].flatMap((sign) =>
       [30, 44].map((d) => {
         const [mx, my] = mix(a, b, 0.5)

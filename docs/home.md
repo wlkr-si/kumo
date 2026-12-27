@@ -104,6 +104,12 @@ Each room gives the floor that was seen, its walls and things with the recording
 
 Each opening says which rooms it joins, how much is known about its width and whether a camera went through it. An opening nobody walked through may be glass.
 
+### One crossing with several readings
+
+A label may cover only part of an opening. A walk may also pick up the same opening from its other side. Kumo counts a crossing once when two recordings crossed the wider gap and a camera step crosses both readings on the same wall. The openings must link the same two rooms. A closed door, a conflicting back face or a choice between two wider openings keeps them separate.
+
+For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `lookCloser` request for the step they share. `readings` keeps the sizes and limits reported by the source recordings. They describe what each camera saw. The clear width stays unknown. The plan, route and walkthrough use a single doorway. The other IDs still work as endpoints.
+
 ### A door near the end of a hall
 
 A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. If the hall turns just inside the door, clear views through the turn can keep the entrance with its room.
