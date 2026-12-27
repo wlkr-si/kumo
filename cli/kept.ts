@@ -77,11 +77,17 @@ function forget(path: string, entry: Entry) {
   if (kept.get(path) === entry) drop(path)
 }
 
+export function scanIdleMs() {
+  if (!keeping.scans) return 0
+  const { heapUsed, arrayBuffers } = process.memoryUsage()
+  return heapUsed + arrayBuffers > keeping.bytes ? 0 : keeping.idleMs
+}
+
 function settle(path: string, entry: Entry) {
   if (kept.get(path) !== entry) return
-  const { heapUsed, arrayBuffers } = process.memoryUsage()
-  if (heapUsed + arrayBuffers > keeping.bytes) for (const one of kept.keys()) drop(one)
-  else entry.idle = setTimeout(() => forget(path, entry), keeping.idleMs).unref()
+  const ms = scanIdleMs()
+  if (!ms) for (const one of kept.keys()) drop(one)
+  else entry.idle = setTimeout(() => forget(path, entry), ms).unref()
 }
 
 export async function withOpened<T>(input: string, use: (held: Held) => Promise<T>): Promise<T> {
