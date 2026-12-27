@@ -12,8 +12,10 @@ import { damagedNote, damagedSections, roomSurface } from '../core/geometry.ts'
 import { conflictMessage, recordingMark } from '../core/places.ts'
 import { describeRecording, type OpenedScan, Refusal } from '../core/recording.ts'
 import { assemble, sighting } from '../core/rooms.ts'
-import { answerFrames, packPoints, roomCloud, type RoomPage, roomPicture, roomView } from '../core/view.ts'
+import { answerFrames, packPoints, type RoomPage, roomPicture, roomView } from '../core/view.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
+import { cachedPoints } from './homecache.ts'
+import { requireCurrent } from './kept.ts'
 import { placesHolding } from './places.ts'
 import { listRooms, settingsFolder } from './rooms.ts'
 
@@ -54,13 +56,14 @@ async function roomName(opened: OpenedScan, path: string) {
   return assemble([await sighting(opened, path, mtimeMs)], [])[0].room.name
 }
 
-async function buildPage({ path, opened, scan }: ScanFile, saved: unknown[]) {
+async function buildPage(file: ScanFile, saved: unknown[]) {
+  const { path, opened, scan } = file
   const answers: SizeAnswer[] = []
   for (const reference of saved) {
     const answer = await reopenSize(opened, scan, reference)
     if (!answers.some((other) => sameSizeReference(other.reference, answer.reference))) answers.push(answer)
   }
-  const cloud = scan.frames.length ? await roomCloud(scan) : null
+  const cloud = scan.frames.length ? await cachedPoints(file) : null
   if (!cloud?.radii.length)
     throw new Refusal(
       'missing_depth',
@@ -175,6 +178,7 @@ export async function open(argv: string[]) {
   for (const answer of values.answer ?? []) saved.push(await readReference(answer, 'a size answer'))
   return withScan(positionals[0], async (scanFile) => {
     const { page, places, placesError, html } = await buildPage(scanFile, saved)
+    await requireCurrent(scanFile)
     const path = wanted === undefined
       ? await cachedPage(scanFile.opened.recordingId.replace(/^kumo1-/, '').slice(0, 8), false)
       : resolve(wanted)

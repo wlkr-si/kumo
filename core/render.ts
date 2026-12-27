@@ -805,8 +805,8 @@ function modelFor(scan: Scan) {
   return model
 }
 
-export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
-  const cloud = (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan) : null
+export async function load(scan: Scan, look: Look | undefined, whole: boolean, pointsFor = roomCloud) {
+  const cloud = (whole || look !== 'surface') && scan.frames.length ? await pointsFor(scan) : null
   const points = cloud?.radii.length ? cloud : null
   const wantsMesh = (whole || look !== 'colour') && scan.meshes.length > 0
   const surfaces = wantsMesh ? await modelFor(scan) : null
@@ -921,7 +921,7 @@ function farEdge(eye: XYZ, boxes: Box[]) {
   return Math.ceil(Math.max(...reach)) + 1
 }
 
-async function plan(opened: OpenedScan, scan: Scan, request: ViewRequest) {
+async function plan(opened: OpenedScan, scan: Scan, request: ViewRequest, pointsFor: typeof roomCloud) {
   const { eye, target, preset, cut } = request
   if ((eye === undefined) !== (target === undefined))
     throw new Refusal('invalid_camera', 'Give both an eye and a target, or a preset.', 'request')
@@ -937,7 +937,7 @@ async function plan(opened: OpenedScan, scan: Scan, request: ViewRequest) {
   const [width, height] = [request.width ?? settings.size[0], request.height ?? settings.size[1]]
   const lens = { fov: request.fov ?? settings.fov[name], width, height }
   lookAt(eye ?? [0, 0, 0], target ?? [0, 0, -1], lens)
-  const { points, mesh, geometry } = await load(scan, request.look, true)
+  const { points, mesh, geometry } = await load(scan, request.look, true, pointsFor)
   let view = framing.get(scan)
   if (!view) {
     view = points ? roomView(points, mesh) : meshView(mesh as Surface)
@@ -1032,6 +1032,7 @@ export async function openView(
   scan: Scan,
   request: ViewRequest | SavedView,
   ready?: Geometry,
+  pointsFor = roomCloud,
 ) {
   const points = request.points ?? []
   if (points.length > settings.points)
@@ -1043,9 +1044,9 @@ export async function openView(
   if ('saved' in request) {
     view = readView(opened, scan, request.saved)
     view.look = request.look ?? view.look
-    geometry = ready?.look === view.look ? ready : (await load(scan, view.look, false)).geometry
+    geometry = ready?.look === view.look ? ready : (await load(scan, view.look, false, pointsFor)).geometry
   } else {
-    planned = await plan(opened, scan, request)
+    planned = await plan(opened, scan, request, pointsFor)
     view = planned.reference
     geometry = planned.geometry
   }

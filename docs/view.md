@@ -112,6 +112,12 @@ This is about the picture. Walls facing away and anything above the cut are not 
 
 For several angles on the same room, send those requests together in one session. Kumo can reuse the prepared surfaces and camera framing while the same recording is open. Each view still checks the points from the requested eye. If the file changes while Kumo is working, `recording_changed` means to retry with the current recording.
 
+### Reusing room points
+
+`view`, `open` and `walk` can share a room's reconstructed points across processes. Kumo still needs the original recording. A new build or a change in file identity, size, modification time or status change time makes Kumo rebuild the points. Choosing a different camera or cut works from the same points.
+
+The private `room-points` folder under `~/Library/Caches/Kumo` or `KUMO_HOME` holds up to 24 reconstructions totalling at most 128 MiB after cleanup. They include colours and surface positions and reveal what a room looks like. Keep them local. They contain no camera images or raw depth frames. Kumo ignores entries over seven days old and trims expired and excess entries on a new write. If space is low or a saved copy is damaged, Kumo can always draw from the recording.
+
 ### When it cannot draw
 
 | Code | What to do |

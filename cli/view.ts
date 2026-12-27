@@ -14,6 +14,7 @@ import {
   type ViewRequest,
 } from '../core/render.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
+import { cachedPoints } from './homecache.ts'
 import { requireCurrent } from './kept.ts'
 
 const help =
@@ -122,7 +123,7 @@ export function png({ width, height, rgba }: Pick<Render, 'width' | 'height' | '
 export function renderView(input: string, request: ViewRequest | SavedView, most = Infinity) {
   return withScan(input, async (file) => {
     const { opened, scan } = file
-    const view = await openView(opened, scan, request)
+    const view = await openView(opened, scan, request, undefined, () => cachedPoints(file))
     let { picture, result } = view.draw()
     let image = png(picture)
     const asked = { width: result.width, height: result.height }
