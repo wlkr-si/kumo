@@ -9,6 +9,7 @@ type DoorPhoto = {
   lookCloser: { room: string; frame: number }
   crossedAtFrame: number
   pathOffsetMetres?: number
+  sampleTopMetres?: number
 }
 
 export type Approach = DoorPhoto & { reverse?: DoorPhoto }
@@ -128,7 +129,8 @@ async function choose(scan: Scan, part: Part, crossing: Crossing, alongPath = fa
   if (alongPath && (width < 0.45 || offset < 0.045)) return
   const heights = [0.55, 0.85, 1.1, 1.4, 1.65]
   const at = (h: number, t: number) => transform(part.into, x + (u - x) * t, ground + h, z + (v - z) * t)
-  const grid = heights.map((h) => [0.3, 0.4, 0.5, 0.6, 0.7].map((t) => at(h, t + shift)))
+  const row = (h: number) => [0.3, 0.4, 0.5, 0.6, 0.7].map((t) => at(h, t + shift))
+  const grid = heights.map(row)
   const middle = alongPath ? heights.map((h) => at(h, 0.5)) : undefined
   const frames = before
     .flatMap((shot) => {
@@ -140,11 +142,15 @@ async function choose(scan: Scan, part: Part, crossing: Crossing, alongPath = fa
   let best: Picked | undefined
   for (const candidate of frames.slice(0, 8)) {
     if (best && candidate.score + 1 <= best.score) break
-    const past = await support(scan, candidate, grid, middle)
+    const visible = (p: XYZ) => project(candidate.camera, p)?.inside
+    const cropped = !grid[4].some(visible) && grid[3].every(visible)
+    const samples = cropped ? [grid[0], grid[1], grid[2], row(1.25), grid[3]] : grid
+    const past = await support(scan, candidate, samples, middle)
     const score = candidate.score + past / 25 - Math.abs(shift)
     if (!past || (best && score <= best.score)) continue
     const lookCloser = { room: part.recordingId, frame: candidate.frame }
     const photo: DoorPhoto = { from, to, lookCloser, crossedAtFrame }
+    if (cropped) photo.sampleTopMetres = 1.4
     if (alongPath) photo.pathOffsetMetres = +offset.toFixed(3)
     best = { score, photo }
   }

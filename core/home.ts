@@ -919,7 +919,7 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-type FrameHits = { votes: Map<number, number>; offsets: number[]; past?: Map<number, number> }
+type FrameHits = { votes: Map<number, number>; offsets: number[]; step?: number; past?: Map<number, number> }
 
 function depthVotes(
   part: Part,
@@ -963,7 +963,7 @@ function depthVotes(
         met++
         if (support) {
           support.votes.set(frame, (support.votes.get(frame) ?? 0) + 1)
-          support.offsets.push(beyond)
+          support.offsets.push(support.step ? beyond + Math.sign(dx * nx + dz * nz) * support.step : beyond)
         }
       }
     } else if (seen > k + spare) past++
@@ -1162,13 +1162,18 @@ function crossingOf(wall: Line, a: Flat, b: Flat) {
   return dot(between(a, b, from / (from - to)), wall.along)
 }
 
-function wentPast(wall: Line, path: Flat[], n: number, spare: number) {
+function levelStep(eyes: HomeSource['eyes'], i: number) {
+  return continuous(eyes, i) && Math.abs(eyes[i].at[1] - eyes[i - 1].at[1]) <= settings.body
+}
+
+function wentPast(wall: Line, path: Flat[], n: number, spare: number, eyes?: HomeSource['eyes']) {
   const side = (at: Flat) => dot(at, wall.normal) - wall.offset
   const farthest = (from: number, step: 1 | -1) => {
     const sign = Math.sign(side(path[from]))
     let most = 0
     for (let k = from, walked = 0; k >= 0 && k < path.length && walked < 2; k += step) {
       if (Math.sign(side(path[k])) !== sign) break
+      if (eyes && k !== from && !levelStep(eyes, step === 1 ? k : k + 1)) break
       most = Math.max(most, Math.abs(side(path[k])))
       if (path[k + step]) walked += gap(path[k], path[k + step])
     }
@@ -1192,23 +1197,62 @@ function barred(wall: Line, at: number, part: Part, parts: Part[]) {
   )
 }
 
-function floorBeside(parts: Part[], wall: Line, at: number) {
+function floorBeside(parts: Part[], wall: Line, at: number, level = false) {
   const [x, z] = point(wall, at)
-  return [1, -1].every((side) =>
-    [0.1, 0.2, 0.3, 0.45, 0.6, 0.75].some((d) =>
-      parts.some((part) => {
-        const { grid } = part.source.plan
+  return [1, -1].every((side) => {
+    for (const d of [0.1, 0.2, 0.3, 0.45, 0.6, 0.75])
+      for (const part of parts) {
+        const { grid, floors } = part.source.plan
         const k = cellIn(part, grid, [x + wall.normal[0] * d * side, z + wall.normal[1] * d * side])
-        return k >= 0 && grid.state[k] === cellState.floor
-      }),
-    ),
-  )
+        if (k < 0 || grid.state[k] !== cellState.floor) continue
+        return !level || !floors?.length || Math.abs(heightOf(part, k) - part.ground) <= settings.sameLevel
+      }
+    return false
+  })
 }
 
 function bodyThrough(wall: Line, path: Flat[], n: number, part: Part, parts: Part[]) {
   const at = crossingOf(wall, path[n - 1], path[n])
   if (at === null || !wentPast(wall, path, n, settings.body)) return false
   return floorBeside(parts, wall, at) && !barred(wall, at, part, parts)
+}
+
+type Gate = { wall: Line; ends: [Flat, Flat] }
+
+function sharedStep(a: Gate, b: Gate, part: Part, path: Flat[], parts: Part[]) {
+  const { eyes } = part.source
+  const along = a.wall.along
+  const span = (o: Gate) => spanOf(dot(o.ends[0], along), dot(o.ends[1], along))
+  const left = span(a)
+  const right = span(b)
+  const low = Math.max(left.from, right.from)
+  const high = Math.min(left.to, right.to)
+  const visits = ({ wall }: Gate) =>
+    path.flatMap((p, i) => {
+      if (!i) return []
+      const t = crossingOf(wall, path[i - 1], p)
+      if (t === null || !levelStep(eyes, i)) return []
+      const at = point(wall, t)
+      const u = dot(at, along)
+      if (u <= low || u >= high || !floorBeside([part], wall, t, true)) return []
+      if (!wentPast(wall, path, i, settings.body, eyes) || barred(wall, t, part, parts)) return []
+      return [{ i, at, forward: dot(p, wall.normal) > wall.offset }]
+    })
+  const first = visits(a)
+  if (!first.length) return
+  for (const y of visits(b))
+    for (const x of first) {
+      if (x.forward !== y.forward) continue
+      const [start, end] = x.i < y.i ? [x, y] : [y, x]
+      let p = start.at,
+        travel = 0
+      for (let j = start.i; j <= end.i && travel <= settings.body; j++) {
+        const q = j === end.i ? end.at : path[j]
+        travel += levelStep(eyes, j) ? gap(p, q) : Infinity
+        p = q
+      }
+      if (travel <= settings.body) return eyes[y.i].frame
+    }
 }
 
 function openWalked(walls: HomeWall[], parts: Part[]) {
@@ -1646,12 +1690,12 @@ const hasLintel = (parts: Part[], [x, z]: Flat) =>
 type FrameSupport = {
   corner: Flat
   sides: string[]
-  observations: { room: string; frame: number; crossedAtFrame: number }[]
+  observations: { room: string; frame: number; crossedAtFrame: number; alongHallMetres?: number }[]
 }
 
-function frameAt(part: Part, ends: [Flat, Flat], normal: Flat) {
+function frameAt(part: Part, ends: [Flat, Flat], normal: Flat, walls: [HomeWall, HomeWall], step = 0) {
   const across = gap(...ends)
-  const hits: FrameHits = { votes: new Map(), offsets: [] }
+  const hits: FrameHits = { votes: new Map(), offsets: [], step }
   const sample = (t: number, heights: number[], support?: FrameHits) => {
     const [x, z] = between(...ends, t)
     return heights.map((y) => depthVotes(part, [x, floorOf(part) + y, z], 0.11, 'surface', normal, support))
@@ -1665,16 +1709,35 @@ function frameAt(part: Part, ends: [Flat, Flat], normal: Flat) {
   const below = middle.map((t) => sample(t, lower))
   if (below.some((col) => col.filter(clear).length < 3 || col.filter(solid).length > 1)) return null
   if (below.filter((col) => clear(col[4])).length < 2) return null
-  const sides = [false, true].filter((back) =>
-    [0.13, 0.16, 0.2, 0.24].some(
-      (d) => sample(back ? 1 - d / across : d / across, lower).filter(solid).length >= 3,
-    ),
-  )
+  const edge = (back: boolean) => {
+    const own = walls[back ? 1 : 0].readings.find((r) => r.part === part)
+    let wall = false
+    for (const d of [0.13, 0.16, 0.2, 0.24]) {
+      const t = back ? 1 - d / across : d / across
+      if (sample(t, lower).filter(solid).length < 3) continue
+      if (own) {
+        const p = between(...ends, t)
+        const at = dot(p, own.along)
+        if (at >= own.low.at && at <= own.high.at && dot(p, own.normal) - own.offset < 0.08) {
+          wall = true
+          continue
+        }
+      }
+      return 'jamb'
+    }
+    return wall ? 'wall' : null
+  }
+  const sides = [edge(false), edge(true)]
   const { votes, offsets } = hits
   const best = [...votes].sort((a, b) => b[1] - a[1])[0]
-  if (!sides.length || !best || best[1] < 4) return null
+  if (!sides.some(Boolean) || !best || best[1] < 4) return null
   const behind = offsets.sort((a, b) => a - b)[offsets.length >> 1]
-  return { frame: best[0], behind, both: sides.length === 2, score: top.flat().filter(solid).length }
+  return {
+    frame: best[0],
+    behind,
+    both: sides.every((s) => s === 'jamb'),
+    score: top.flat().filter(solid).length,
+  }
 }
 
 function frameInPass(
@@ -1706,6 +1769,29 @@ function frameInPass(
   return [adjusted[0], adjusted[1]]
 }
 
+function frameBeside(part: Part, ends: [Flat, Flat], line: Line, sides: [HomeWall, HomeWall]) {
+  const { normal } = line
+  for (let n = 1; n <= 4; n++)
+    for (const step of [(n * planCell) / 2, (-n * planCell) / 2]) {
+      const shift = ([x, z]: Flat): Flat => [x + step * normal[0], z + step * normal[1]]
+      const points: [Flat, Flat] = [shift(ends[0]), shift(ends[1])]
+      if (
+        points.some((p, i) => {
+          const wall = sides[i]
+          const at = dot(p, wall.along)
+          return (
+            at < wall.low.at ||
+            at > wall.high.at ||
+            wall.openings.some((o) => o.from - 0.1 <= at && o.to + 0.1 >= at)
+          )
+        })
+      )
+        continue
+      const overhead = frameAt(part, points, normal, sides, step)
+      if (overhead) return { points, overhead, step }
+    }
+}
+
 function crossedFrame(
   line: Line,
   ends: [Flat, Flat],
@@ -1714,25 +1800,49 @@ function crossedFrame(
   sides: [HomeWall, HomeWall],
 ) {
   const { normal } = line
-  const direct = parts.map((part) => frameAt(part, ends, normal))
+  const direct = parts.map((part) => frameAt(part, ends, normal, sides))
   if (!direct.some((hit) => hit?.both)) return null
   const evidence = parts.flatMap((part, n) => {
     const points = direct[n] ? ends : frameInPass(part, ends, sides, line.along)
-    if (!points) return []
-    const overhead = direct[n] ?? frameAt(part, points, normal)
-    if (!overhead) return []
+    const overhead = direct[n] ?? (points && frameAt(part, points, normal, sides))
     const path = paths[n]
+    if (!points || !overhead) {
+      const close = frameBeside(part, ends, line, sides)
+      if (!close) return []
+      const wall = { ...line, offset: line.offset + close.step }
+      const crossedAtFrame = sharedStep({ wall: line, ends }, { wall, ends: close.points }, part, path, parts)
+      if (crossedAtFrame === undefined) return []
+      return [
+        {
+          part,
+          points: close.points,
+          adjusted: true,
+          offset: Math.abs(close.step),
+          crossedAtFrame,
+          ...close.overhead,
+        },
+      ]
+    }
     const at = path.findIndex(
       (p, i) =>
         i > 0 &&
-        gap(p, path[i - 1]) < settings.stride &&
+        continuous(part.source.eyes, i) &&
         crosses(p, path[i - 1], ...ends) &&
         (points === ends || crosses(p, path[i - 1], ...points)) &&
         bodyThrough(line, path, i, part, parts),
     )
     return at < 0
       ? []
-      : [{ part, points, adjusted: points !== ends, crossedAtFrame: part.source.eyes[at].frame, ...overhead }]
+      : [
+          {
+            part,
+            points,
+            adjusted: points !== ends,
+            offset: 0,
+            crossedAtFrame: part.source.eyes[at].frame,
+            ...overhead,
+          },
+        ]
   })
   if (
     !evidence.some((e) => !e.adjusted && e.both) ||
@@ -1746,6 +1856,7 @@ function crossedFrame(
     const points = match?.points ?? ends
     const samples = [0.35, 0.5, 0.65].map((t) => between(...points, t))
     if (points !== ends) samples.push(between(...ends))
+    if (!match) for (const e of evidence) if (e.offset) samples.push(between(...e.points))
     for (const sample of samples) {
       const seen = lookAcross(part, sample, spare, [0.5, 1, 1.5, 1.7, 1.82], normal)
       if (seen.filter(({ met, past }) => met && met >= past).length >= 2) return null
@@ -1789,7 +1900,8 @@ function frameOpening(
   opening.frame = {
     corner: point(side, end.at),
     sides: [side.id, other.id],
-    observations: evidence.map(({ part, frame, crossedAtFrame }) => ({
+    observations: evidence.map(({ part, frame, crossedAtFrame, offset }) => ({
+      ...(offset ? { alongHallMetres: round(offset) } : {}),
       room: part.recordingId,
       frame,
       crossedAtFrame,
@@ -1798,6 +1910,7 @@ function frameOpening(
   return {
     opening,
     adjusted: evidence.some((e) => e.adjusted),
+    distance: Math.max(...evidence.map((e) => e.offset)),
     score: evidence.reduce((total, e) => total + e.score, 0),
   }
 }
@@ -1851,8 +1964,9 @@ function hallFrames(walls: HomeWall[], parts: Part[]) {
           if (evidence) candidates.push(frameOpening(side, other, end, line, { from, to }, evidence))
         }
       }
-      const best = candidates.sort((a, b) => Number(a.adjusted) - Number(b.adjusted) || b.score - a.score)[0]
-        ?.opening
+      const best = candidates.sort(
+        (a, b) => a.distance - b.distance || Number(a.adjusted) - Number(b.adjusted) || b.score - a.score,
+      )[0]?.opening
       if (!best) continue
       const centre = between(...best.ends)
       if (candidates.some((c) => gap(centre, between(...c.opening.ends)) > 0.4)) continue
@@ -1889,31 +2003,55 @@ function insideTurn(walls: HomeWall[], opening: HomeOpening, frames: HomeOpening
     }
     if (Math.abs(dot(across.normal, wall.along)) < 0.95) return false
     const side = dot(between(...gate), wall.normal) - wall.offset
-    return ends.every((end, i) =>
-      walls.some((w) => {
+    return ends.every((end, i) => {
+      const fits = (w: Pick<HomeWall, 'normal' | 'along' | 'offset' | 'high' | 'low'>) => {
         if (
           dot(w.normal, wall.along) * (i ? -1 : 1) < 0.95 ||
           Math.abs(dot(end, w.normal) - w.offset) > 0.25 ||
-          w.high.at - w.low.at < 0.6 ||
-          w.maybeDoor
+          w.high.at - w.low.at < 0.6
         )
           return false
         const direction = dot(wall.normal, w.along) * (near[i] < near[1 - i] ? -side : side)
         const corner = direction > 0 ? w.low : w.high
         return corner.is === 'corner' && Math.abs(dot(end, w.along) - corner.at) < 0.3
-      }),
-    )
+      }
+      return walls.some(
+        (w) => !w.maybeDoor && (fits(w) || w.readings?.some((r) => r.part === opening.best?.part && fits(r))),
+      )
+    })
   })
-  return (
-    turns &&
-    [0.35, 0.5, 0.65].every((t) =>
+  if (!turns) return false
+  const through = (p: Part, ends: [Flat, Flat], normal: Flat) =>
+    [0.35, 0.5, 0.65].every((t) => {
+      const spot = between(...ends, t)
+      const head = sight(p, spot, [2.05, 2.15, 2.25, 2.35], normal)
+      const below = sight(p, spot, [0.5, 0.8, 1.1, 1.4, 1.7], normal)
+      return head.through >= 3 && !below.met && below.through >= 3
+    })
+  if (walked.every((p) => through(p, ends, wall.normal))) return true
+  return [opening, other].some(
+    (face) =>
+      face &&
       walked.every((p) => {
-        const spot = between(...ends, t)
-        const head = sight(p, spot, [2.05, 2.15, 2.25, 2.35], wall.normal)
-        const below = sight(p, spot, [0.5, 0.8, 1.1, 1.4, 1.7], wall.normal)
-        return head.through >= 3 && !below.met && below.through >= 3
+        const own = face.wall.readings?.find((r) => r.part === p)
+        if (!own) return false
+        const g = own.openings.find(
+          (r) => r.kind === 'opening' && face.readings.some((x) => x.part === p && x.id === r.id),
+        )
+        if (!g) return false
+        const gate: [Flat, Flat] = [point(own, g.from), point(own, g.to)]
+        if (gate.some((s) => gap(s, nearestOn(ends, s)) > 0.3)) return false
+        const path = pathOf(p)
+        return (
+          path.some(
+            (q, i) =>
+              i > 0 &&
+              continuous(p.source.eyes, i) &&
+              crosses(q, path[i - 1], ...gate) &&
+              bodyThrough(own, path, i, p, [p]),
+          ) && through(p, gate, own.normal)
+        )
       }),
-    )
   )
 }
 
@@ -3078,6 +3216,64 @@ function oneCrossing(wide: HomeOpening, piece: HomeOpening, parts: Part[]) {
   return null
 }
 
+function crossedTogether(a: HomeOpening, b: HomeOpening, parts: Part[]) {
+  if (a.kind !== 'opening' || b.kind !== 'opening' || dot(a.wall.normal, b.wall.normal) < 0.994) return
+  if (b.ends.some((p) => Math.abs(dot(p, a.wall.normal) - a.wall.offset) > settings.coveredWall)) return
+  const over = spanOf(dot(b.ends[0], a.wall.along), dot(b.ends[1], a.wall.along))
+  const longer = Math.max(a.to - a.from, b.to - b.from)
+  if (longer > settings.widestDoor || shared(a, over) < Math.max(0.3, 0.6 * longer)) return
+  const witnesses = new Set<string>()
+  for (const part of a.walked) {
+    const room = part.recordingId
+    if (witnesses.has(room) || !b.walked.includes(part)) continue
+    const frame = sharedStep(a, b, part, pathOf(part), parts)
+    if (frame === undefined) continue
+    witnesses.add(room)
+    if (witnesses.size === 2) return { room, frame }
+  }
+}
+
+type CrossingMatch = { small: Doorway; lookCloser: { room: string; frame: number } }
+
+function mergeCrossings(door: Doorway, group: CrossingMatch[], parts: Part[]) {
+  const main = bestReading(door)
+  const openings = [...door.openings, ...group.flatMap(({ small }) => small.openings)]
+  const { along, normal, offset } = main.wall
+  if (
+    openings.some(
+      (o) =>
+        Math.abs(dot(normal, o.wall.normal)) < 0.95 ||
+        o.ends.some((p) => Math.abs(dot(p, normal) - offset) > settings.wallThickness),
+    )
+  )
+    return false
+  const spans = openings.map(({ ends: [a, b] }) => spanOf(dot(a, along), dot(b, along)))
+  const common = Math.min(...spans.map((s) => s.to)) - Math.max(...spans.map((s) => s.from))
+  const least = Math.min(...spans.map((s) => s.to - s.from))
+  if (common < Math.max(2 * planCell, 0.5 * least)) return false
+  const others = [...(door.sameCrossing?.others ?? [])]
+  for (const { small, lookCloser } of group)
+    others.push({ id: small.id, lookCloser }, ...(small.sameCrossing?.others ?? []))
+  door.openings = openings
+  door.walked = parts.filter((p) => openings.some((o) => o.walked.includes(p)))
+  door.sameCrossing = { main, others }
+  return true
+}
+
+function matchingFaces(door: Doorway, other: Doorway, parts: Part[]) {
+  const recordings = (d: Doorway) =>
+    d.openings.flatMap((o) => o.readings.filter((r) => !r.fromWalk).map((r) => r.part.recordingId))
+  const seen = recordings(door)
+  const separate = !recordings(other).some((id) => seen.includes(id))
+  const copied = (o: HomeOpening) => o.readings.every((r) => r.fromWalk)
+  for (const a of door.openings)
+    for (const b of other.openings) {
+      if (a.wall === b.wall ? copied(a) === copied(b) : !separate) continue
+      const step = crossedTogether(a, b, parts)
+      if (step) return step
+    }
+}
+
 function groupCrossings(doors: Doorway[], parts: Part[]) {
   if (parts.length < 2) return doors
   const eligible = doors.filter(
@@ -3089,17 +3285,28 @@ function groupCrossings(doors: Doorway[], parts: Part[]) {
       openings.every((o) => isOpen(o) && !o.frame && !o.shut.some((s) => s.whole)),
   )
   const hasGap = ({ openings }: Doorway) =>
-    openings.some((o) => o.readings.some((r) => r.kind === 'opening' && !r.fromWalk && r.to - r.from >= 0.45))
+    openings.some((o) =>
+      o.readings.some(
+        (r) =>
+          r.kind === 'opening' &&
+          !r.fromWalk &&
+          r.to - r.from >= (o.walked.length >= 2 ? settings.leaf[0] : 0.45),
+      ),
+    )
   const wide = eligible.filter((d) => hasGap(d) && new Set(d.walked.map((p) => p.recordingId)).size >= 2)
   if (!wide.length) return doors
-  const groups = new Map<Doorway, { small: Doorway; lookCloser: { room: string; frame: number } }[]>()
+  const groups = new Map<Doorway, CrossingMatch[]>()
   for (const small of eligible) {
     if (hasGap(small)) continue
     const matches = wide.flatMap((door) => {
       if (!door.rooms.every((r) => small.rooms.includes(r))) return []
       for (const a of door.openings)
         for (const b of small.openings) {
-          const lookCloser = oneCrossing(a, b, parts)
+          const lookCloser =
+            oneCrossing(a, b, parts) ??
+            (a.wall === b.wall && b.readings.every((r) => r.fromWalk)
+              ? crossedTogether(a, b, parts)
+              : undefined)
           if (lookCloser) return [{ door, lookCloser }]
         }
       return []
@@ -3112,25 +3319,19 @@ function groupCrossings(doors: Doorway[], parts: Part[]) {
   }
   const included = new Set<Doorway>()
   for (const [door, group] of groups) {
-    const main = bestReading(door)
-    const openings = [...door.openings, ...group.flatMap((m) => m.small.openings)]
-    const { along, normal, offset } = main.wall
-    if (
-      openings.some(
-        (o) =>
-          Math.abs(dot(normal, o.wall.normal)) < 0.95 ||
-          o.ends.some((p) => Math.abs(dot(p, normal) - offset) > settings.wallThickness),
-      )
-    )
-      continue
-    const spans = openings.map(({ ends: [a, b] }) => spanOf(dot(a, along), dot(b, along)))
-    const common = Math.min(...spans.map((s) => s.to)) - Math.max(...spans.map((s) => s.from))
-    const least = Math.min(...spans.map((s) => s.to - s.from))
-    if (common < Math.max(2 * planCell, 0.5 * least)) continue
-    for (const { small } of group) included.add(small)
-    door.openings = openings
-    door.walked = parts.filter((p) => door.openings.some((o) => o.walked.includes(p)))
-    door.sameCrossing = { main, others: group.map(({ small, lookCloser }) => ({ id: small.id, lookCloser })) }
+    if (mergeCrossings(door, group, parts)) for (const { small } of group) included.add(small)
+  }
+  const pairs: (CrossingMatch & { door: Doorway })[] = []
+  for (const [i, door] of wide.entries())
+    for (const small of wide.slice(i + 1)) {
+      if (!door.rooms.every((r) => small.rooms.includes(r))) continue
+      const lookCloser = matchingFaces(door, small, parts)
+      if (lookCloser) pairs.push({ door, small, lookCloser })
+    }
+  for (const pair of pairs) {
+    const { door, small } = pair
+    if (pairs.some((p) => p !== pair && [p.door, p.small].some((d) => d === door || d === small))) continue
+    if (mergeCrossings(door, [pair], parts)) included.add(small)
   }
   return doors.filter((door) => !included.has(door))
 }
@@ -5102,10 +5303,13 @@ function describeStorey(storey: Storey, photos: Map<Doorway, Approach>) {
           ? {
               inferredFrame: {
                 sides: main.frame.sides,
-                observations: main.frame.observations.map(({ room, frame, crossedAtFrame }) => ({
-                  lookCloser: { room, frame },
-                  crossedAtFrame,
-                })),
+                observations: main.frame.observations.map(
+                  ({ room, frame, crossedAtFrame, alongHallMetres }) => ({
+                    ...(alongHallMetres ? { alongHallMetres } : {}),
+                    lookCloser: { room, frame },
+                    crossedAtFrame,
+                  }),
+                ),
               },
             }
           : {}),

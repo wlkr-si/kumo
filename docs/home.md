@@ -126,11 +126,15 @@ Kumo checks the camera path on both sides, which way the lens points and depth a
 
 A photo is optional. An unwalked opening, an unknown room on either side or a poor view gets no suggestion. The photo shows what was visible then. It cannot tell you the clear width or whether the way is open now.
 
+Sometimes the camera tilts down as the person approaches a door. If the entire row of samples at 1.65 m is outside the picture, Kumo can take five rows between 0.55 and 1.4 m instead. Look for `sampleTopMetres` on the photo. The number of clear depth samples required stays the same. A photo cannot establish headroom.
+
 ### One crossing with several readings
 
 A label may cover only part of an opening. A walk may also pick up the same opening from its other side. Kumo counts a crossing once when two recordings crossed the wider gap and a camera step crosses both readings on the same wall. The openings must link the same two rooms. A closed door, a conflicting back face or a choice between two wider openings keeps them separate.
 
 A shorter recording can end partway down a long wall. If the wall readings would diverge beyond the part both cameras saw, Kumo can use the shared part when both paths cross two distinct matching gaps. A single crossing cannot justify that match. When both cameras cross an opening, the far side can show a lintel that the near side missed. Kumo checks for depth below the lintel and for conflicting views before using it to separate rooms.
+
+Two walks can also put the same gap on slightly different lines. To group them, Kumo checks that both walks cross both lines in the shared part of the opening. It checks the floor on both sides and follows the camera through the gap without a break. This check can also link a gap drawn from the path to an overlapping reading on the same wall. Competing matches stay separate.
 
 For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `lookCloser` request for the step they share. `readings` keeps the sizes and limits reported by the source recordings. They describe what each camera saw. The clear width stays unknown. The plan, route and walkthrough use a single doorway. The other IDs still work as endpoints.
 
@@ -138,7 +142,9 @@ For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `loo
 
 A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. At least one walk must see both sides of the frame at its position in the plan. If the other walk is slightly offset, Kumo can check the same crossing against the two side walls as that camera saw them. Both paths must cross the opening in the plan.
 
-If the hall turns just inside the door, clear views through the turn can keep the entrance with its room. A short wall fragment can suggest another opening at the turn. Kumo skips that extra opening only when it lines up with the frame, the same walks passed through both, and their depth readings see through it at body height and overhead.
+If one camera sees the frame a little farther along the hall, Kumo can check up to 10 cm in either direction. The camera must pass both positions in one continuous crossing. Kumo compares the depths at the original position and reports the size of the shift in `inferredFrame.observations[].alongHallMetres`. The placement of the recording stays the same.
+
+If the hall turns just inside the door, clear views through the turn can keep the entrance with its room. A short wall fragment can suggest another opening at the turn. Kumo skips that extra opening only when it lines up with the frame, the same walks passed through both, and their depth readings see through it at body height and overhead. Where the two recordings disagree about a corner, Kumo can check the opening in each recording at the original wall position. Each walk must cross its own opening and see through it.
 
 Two orange ticks mark an inferred frame. They locate the crossing. The distance between the side walls does not give the clear width of the doorway. The plan leaves it unknown.
 
