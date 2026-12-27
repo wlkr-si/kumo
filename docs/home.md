@@ -106,6 +106,12 @@ Each room gives the floor that was seen, its walls and things with the recording
 
 Each opening says which rooms it joins, how much is known about its width and whether a camera went through it. An opening nobody walked through may be glass.
 
+### See through a doorway
+
+When a camera walked between two rooms, the opening can include an `approach`. Pass `approach.lookCloser` to `look_closer` for a photo from a few steps back. Its `from` and `to` are the room IDs in the direction the camera walked, which can be the reverse of your route. In the same recording, `crossedAtFrame` is the first frame on the far side. The camera may have turned by then.
+
+Kumo checks the camera path on both sides, framing and depth through the middle of the opening at several heights. A photo is optional. An unwalked opening, an unknown room on either side or a poor view gets no suggestion. The photo shows what was visible then. It cannot tell you the clear width or whether the way is open now.
+
 ### One crossing with several readings
 
 A label may cover only part of an opening. A walk may also pick up the same opening from its other side. Kumo counts a crossing once when two recordings crossed the wider gap and a camera step crosses both readings on the same wall. The openings must link the same two rooms. A closed door, a conflicting back face or a choice between two wider openings keeps them separate.
