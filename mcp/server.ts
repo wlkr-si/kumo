@@ -508,7 +508,7 @@ function walkTool(server: McpServer) {
           .array(z.strictObject({ room: room.optional(), proposal: z.string(), layout: z.string().describe('Layout or alternative name, or name@revision.') }))
           .max(4)
           .optional(),
-        reference: z.record(z.string(), z.unknown()).optional().describe('reference from an earlier walk, instead of a path, cameras and layouts.'),
+        reference: z.record(z.string(), z.unknown()).optional().describe('Pass the whole reference from walk_home, including any anchors for other floors. Kumo looks up the recordings. Omit the route, cameras and layouts.'),
         station: z.int().optional().describe('One stop, larger, instead of the strip.'),
         looks: z.array(z.enum(stationPictures)).min(1).optional(),
         states: z.array(z.enum(walkStates)).min(1).optional(),

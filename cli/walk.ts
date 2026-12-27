@@ -44,6 +44,7 @@ import {
   thingsMissed,
   thingWords,
   stationsOf,
+  walkFrame,
   type WalkLook,
   walkLooks,
   type WalkReference,
@@ -60,7 +61,7 @@ import { findScan } from './rooms.ts'
 import { png } from './view.ts'
 
 const help =
-  'Use ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@REVISION]]... [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER] [--page NEW.html] [--open] [--station N] [--look LOOK] [--state STATE], or --ref JSON_OR_FILE in place of the route and cameras. See docs/walk.md.'
+  'Use ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@REVISION]]... [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER] [--page NEW.html] [--open] [--station N] [--look LOOK] [--state STATE], or --ref JSON_OR_FILE to find the original recordings and draw the same cameras. See docs/walk.md.'
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 export const stationPictures = [...walkLooks, 'photograph'] as const
 export type StationPicture = (typeof stationPictures)[number]
@@ -261,7 +262,11 @@ async function linkedFile(recordingId: string) {
   return null
 }
 
-async function savedSources({ place, recordings }: WalkReference, given: string[]): Promise<{ place?: string; rooms?: string[] }> {
+async function savedSources(saved: WalkReference, given: string[], query?: string): Promise<{ place?: string; rooms?: string[] }> {
+  const { place, anchors = [] } = saved
+  const recordings = [...saved.recordings, ...anchors]
+  if (query !== undefined && (!place || (query !== place.id && query.trim().toLowerCase() !== place.name.toLowerCase())))
+    throw invalid('Give the place of this saved walk, or leave it out to use the place in the reference.')
   const files = new Map<string, string>()
   for (const room of given) {
     const { recordingId, path } = await withScan(room, async ({ opened, path }) => ({ recordingId: opened.recordingId, path }))
@@ -321,7 +326,7 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
   if (proposed.length > 4) throw invalid('Give at most 4 proposed layouts.')
   const saved = ask.reference === undefined ? null : readWalkReference(ask.reference)
   if (saved && (from !== undefined || through || cameras || proposed.length)) throw invalid('Give a saved walk without a route, cameras or layouts.')
-  const { home, place, members } = await loadHome(saved ? await savedSources(saved, rooms ?? []) : { place: query, rooms }, seconds)
+  const { home, place, members } = await loadHome(saved ? await savedSources(saved, rooms ?? [], query) : { place: query, rooms }, seconds)
   const stops = through ?? (from !== undefined && to !== undefined ? [from, to] : undefined)
   const path = saved ? null : findRoutes(home, cameras ? undefined : stops)
   const storey = saved
@@ -329,7 +334,8 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
     : path?.storey
   if (!storey) throw new Refusal('rooms_not_joined', 'The recordings of this walk are not joined any more, so it cannot be drawn again. Ask for a new walk.', 'request')
   const marks = new Map(members.map((m) => [m.recordingId, m.mark ?? '']))
-  if (saved) sameJoin(saved, storey.parts, marks)
+  const frame = walkFrame(home, storey, marks)
+  if (saved) sameJoin(saved, frame)
   const asks: ProposedAsk[] = saved ? saved.proposed.map((p) => ({ room: p.recordingId, proposal: p.proposal, layout: `${p.alternative}@${p.revision}` })) : proposed
   const layouts: Layout[] = []
   for (const one of asks) layouts.push(await readLayout(members, storey, one))
@@ -342,10 +348,9 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
         throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
       return { ...file, part }
     })
-    const recordings = storey.parts.map((p) => ({ recordingId: p.recordingId, name: p.name, mark: marks.get(p.recordingId) ?? '', transform: p.placement.transform }))
     const made = layouts.map((l) => ({ recordingId: l.part.recordingId, proposal: l.proposal.id, alternative: l.alternative.id, revision: l.revision }))
     const inputs = sources.map(({ stamp, part }) => [stamp, part.placement])
-    const key = sceneKey([recordings, inputs, storey.rooms.map((room) => [room.id, room.number])])
+    const key = sceneKey([frame.recordings, inputs, storey.rooms.map((room) => [room.id, room.number])])
     const scenes = await scenesFor(key, storey, sources, layouts)
     await Promise.all(members.map(requireCurrent))
     const along = () => {
@@ -363,7 +368,7 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
       version: 1,
       title: saved?.title ?? (place ? `${place.name}, ${titled}` : titled),
       place: saved ? saved.place : place,
-      recordings,
+      ...frame,
       metres: saved ? saved.metres : routes.length ? Number(routes.reduce((sum, { route }) => sum + route.metres, 0).toFixed(2)) : null,
       line: saved ? saved.line : routes.map(({ route }) => route.line.map(([x, z]): Flat => [Number(x.toFixed(2)), Number(z.toFixed(2))])),
       notes: saved ? saved.notes : notesOf(routes, path && !cameras ? path.skipped : [], storey.leaves.length > 0),
