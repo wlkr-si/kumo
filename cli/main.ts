@@ -104,6 +104,7 @@ const usage = [
   '          alongHallMetres gives a frame offset. sampleTopMetres marks a lower depth check in a photo.',
   '          A small room can include walkedEntrance with entry, exit and a lookCloser photo inside.',
   '          A route can cite the same recording in through[].recordedPassage. Check the clear width on site.',
+  '          On no_route, passageViews[].lookCloser can point to photos at a blocked turn.',
   '          For a route or distance, relativeJoins lists the fits used in the estimate at each change of recording.',
   '          JSON cost reports plans built, plans reused, pairs compared and homeReused for follow-ups.',
   '          Exit 1 no_route or rooms_not_joined.',

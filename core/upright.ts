@@ -23,7 +23,7 @@ export function uprightSize(f: Frame, turn: Turn): Pixel {
   return turn % 180 ? [f.imageHeight, f.imageWidth] : [f.imageWidth, f.imageHeight]
 }
 
-export function toUpright(f: Frame, turn: Turn, [x, y]: Pixel): Pixel {
+export function toUpright(f: Pick<Frame, 'imageWidth' | 'imageHeight'>, turn: Turn, [x, y]: Pixel): Pixel {
   const right = f.imageWidth - 1,
     bottom = f.imageHeight - 1
   if (turn === 90) return [bottom - y, x]
