@@ -2,6 +2,7 @@ import { type Alignment, type Candidate, inPlace } from './align.ts'
 import type { Overlap } from './overlap.ts'
 import { reversedLocal } from './local.ts'
 import { reversedGap, reversedViews } from './registration.ts'
+import type { PassAlternative, PassConflict, PassEvidence } from './pass.ts'
 import { isWalk, storeySeparation } from './walkframes.ts'
 import { returnAlert } from './revisit.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
@@ -95,6 +96,9 @@ export type Refused = {
     to: string
     candidates?: Candidate[]
     check?: Overlap
+    pass?: PassEvidence
+    alternativePass?: PassAlternative
+    conflict?: PassConflict
     heightDifferenceMetres?: number
   }
 }
@@ -3943,13 +3947,14 @@ function checkedSay({ residual: { heldOut }, walls, walk }: Alignment) {
   const { places, found, medianMetres, worstMetres } = heldOut
   if (walk && medianMetres !== null) {
     const gap = walk.localGap
+    const pass = walk.pass ? `The room pass matches ${walk.pass.heldOut.landmarks} details on separate images. ` : ''
     const nearby = gap
       ? ` A cluster of ${gap.landmarks} features differs by about ${Math.round(100 * gap.metres)} cm. Check frame ${gap.from.frame} here and ${gap.to.frame} in the other walk before relying on this area.`
       : ''
     const review = walk.local.gapView
       ? ` Compare the same area in ${walk.local.gapView}. The home keeps its whole-walk placement.`
       : ''
-    return `Held-out depth agrees in ${walk.regions} regions. The median gap on matching surfaces is ${Math.round(medianMetres * 1000)} mm, with 90% within ${Math.ceil(walk.p90Metres * 1000)} mm.${nearby}${review}`
+    return `${pass}Held-out depth agrees in ${walk.regions} regions. The median gap on matching surfaces is ${Math.round(medianMetres * 1000)} mm, with 90% within ${Math.ceil(walk.p90Metres * 1000)} mm.${nearby}${review}`
   }
   const checked =
     medianMetres === null || worstMetres === null

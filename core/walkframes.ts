@@ -144,19 +144,26 @@ export function walkSelection(scan: Scan) {
 
 export async function walkFrames(
   scan: Scan,
-  fallback?: { choose: (frames: Pick<Frame, 'pose'>[]) => number[]; columns: number },
+  fallback?: { choose: (frames: Pick<Frame, 'pose'>[]) => number[]; columns: number; pass?: number[] },
 ) {
-  const { indices, extra } = walkSelection(scan)
+  const { indices, extra } = fallback?.pass ? { indices: fallback.pass, extra: [] } : walkSelection(scan)
   const chosen = fallback?.choose(indices.map((i) => scan.frames[i])) ?? []
   const frames: WalkFrame[] = []
   const room: ColourFrame[] = []
   for (const [i, index] of indices.entries()) {
     const held = i % 4 === 2
-    const colour = await depthFrame(scan, index, { held, colour: !held || chosen[room.length] === i })
+    const colour = await depthFrame(scan, index, { held, colour: !held || !!fallback })
     const { rgba: _, ...frame } = colour
-    const grey = held ? new Uint8Array() : greyscale(colour)
+    const grey = colour.rgba.length ? greyscale(colour) : new Uint8Array()
     frames.push({ ...frame, depth: exactDepth(frame.depth), grey })
-    if (fallback) while (chosen[room.length] === i) room.push(smaller(colour, fallback.columns))
+    if (fallback)
+      while (chosen[room.length] === i) {
+        const source = scan.frames[index]
+        if (fallback.pass && colour.width !== source.width) {
+          const step = Math.max(1, Math.round(source.width / fallback.columns))
+          room.push(await depthFrame(scan, index, { held: false, step }))
+        } else room.push(smaller(colour, fallback.columns))
+      }
   }
   for (const index of extra) {
     const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })

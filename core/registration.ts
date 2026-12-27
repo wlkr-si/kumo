@@ -4,6 +4,7 @@ import { flightFits } from './flights.ts'
 import { landmarkFits, landmarkRadius, type LocalGap } from './landmarks.ts'
 import { compareLocally, type LocalComparison, reversedLocal } from './local.ts'
 import { checkOverlap, levelTolerance, type Overlap } from './overlap.ts'
+import type { PassEvidence } from './pass.ts'
 import { invert, rigid } from './places.ts'
 import { Refusal } from './recording.ts'
 import type { FlightFit, LandmarkFit, Walk } from './walkframes.ts'
@@ -12,6 +13,7 @@ export const walkMethod = 'kumo-walk/1'
 type Fit = LandmarkFit | FlightFit
 type Views = Pick<Overlap, 'from' | 'to' | 'contradictions'>
 export type WalkEvidence = Views & {
+  pass?: PassEvidence
   localGap: LocalGap | null
   local: LocalComparison
   basis: 'landmarks' | 'stairs'
