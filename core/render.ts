@@ -512,7 +512,59 @@ export function onTriangle(corners: XYZ[], normal: XYZ, p: XYZ) {
 
 type Hit = { reach: number; world: XYZ; source: number }
 
-function castRay(camera: PerspectiveCamera, geometry: Geometry, cut: number, point: XYZ) {
+const batchSize = 64
+const nearOrigin = (v: number) => Math.abs(v) < 10000
+
+function triangleRadius(p: Float32Array, indices: Uint32Array, i: number) {
+  const a = 3 * indices[i],
+    b = 3 * indices[i + 1],
+    c = 3 * indices[i + 2]
+  return Math.sqrt(
+    Math.max(
+      (p[a] - p[b]) ** 2 + (p[a + 1] - p[b + 1]) ** 2 + (p[a + 2] - p[b + 2]) ** 2,
+      (p[a] - p[c]) ** 2 + (p[a + 1] - p[c + 1]) ** 2 + (p[a + 2] - p[c + 2]) ** 2,
+    ),
+  )
+}
+
+function rayBounds(shape: Surface | RoomCloud) {
+  const p = shape.positions
+  const count = 'radii' in shape ? shape.radii.length : shape.indices.length / 3
+  const bounds = new Float64Array(4 * Math.ceil(count / batchSize))
+  for (let start = 0, k = 0; start < count; start += batchSize, k += 4) {
+    const end = Math.min(count, start + batchSize)
+    let x0 = Infinity,
+      y0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity,
+      z1 = -Infinity,
+      radius = 0
+    for (let i = start; i < end; i++) {
+      const a = 'radii' in shape ? 3 * i : 3 * shape.indices[3 * i]
+      x0 = Math.min(x0, p[a])
+      x1 = Math.max(x1, p[a])
+      y0 = Math.min(y0, p[a + 1])
+      y1 = Math.max(y1, p[a + 1])
+      z0 = Math.min(z0, p[a + 2])
+      z1 = Math.max(z1, p[a + 2])
+      radius = Math.max(radius, 'radii' in shape ? shape.radii[i] : triangleRadius(p, shape.indices, 3 * i))
+    }
+    bounds[k] = (x0 + x1) / 2
+    bounds[k + 1] = (y0 + y1) / 2
+    bounds[k + 2] = (z0 + z1) / 2
+    bounds[k + 3] = radius + Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 0.001
+  }
+  return bounds
+}
+
+function castRay(
+  camera: PerspectiveCamera,
+  geometry: Geometry,
+  cut: number,
+  point: XYZ,
+  bounds?: Float64Array,
+) {
   const m = camera.pose
   const eye: XYZ = [m[12], m[13], m[14]]
   const sight = minus(point, eye)
@@ -569,51 +621,57 @@ function castRay(camera: PerspectiveCamera, geometry: Geometry, cut: number, poi
   if (geometry.look === 'surface') {
     const { mesh, normals } = geometry
     const { positions: p, indices } = mesh
-    const edge = (a: number, b: number) =>
-      (p[a] - p[b]) ** 2 + (p[a + 1] - p[b + 1]) ** 2 + (p[a + 2] - p[b + 2]) ** 2
-    for (let i = 0; i < indices.length; i += 3) {
-      const a = 3 * indices[i]
-      const size = Math.sqrt(Math.max(edge(a, 3 * indices[i + 1]), edge(a, 3 * indices[i + 2])))
-      if (misses(p[a], p[a + 1], p[a + 2], size)) continue
-      const normal: XYZ = [normals[i], normals[i + 1], normals[i + 2]]
-      const from: XYZ = [p[a], p[a + 1], p[a + 2]]
-      if (!normal[0] && !normal[1] && !normal[2]) continue
-      const corners = () =>
-        [0, 1, 2].map((k): XYZ => {
-          const at = 3 * indices[i + k]
-          return [p[at], p[at + 1], p[at + 2]]
-        })
-      visit(
-        i / 3,
-        normal,
-        from,
-        dot(normal, minus(eye, from)) > 0,
-        (at) => within(corners(), at),
-        () => onTriangle(corners(), normal, point),
-      )
+    for (let start = 0, b = 0; start < indices.length; start += 3 * batchSize, b += 4) {
+      if (bounds && misses(bounds[b], bounds[b + 1], bounds[b + 2], bounds[b + 3])) continue
+      const end = Math.min(indices.length, start + 3 * batchSize)
+      for (let i = start; i < end; i += 3) {
+        const a = 3 * indices[i]
+        const size = triangleRadius(p, indices, i)
+        if (misses(p[a], p[a + 1], p[a + 2], size)) continue
+        const normal: XYZ = [normals[i], normals[i + 1], normals[i + 2]]
+        const from: XYZ = [p[a], p[a + 1], p[a + 2]]
+        if (!normal[0] && !normal[1] && !normal[2]) continue
+        const corners = () =>
+          [0, 1, 2].map((k): XYZ => {
+            const at = 3 * indices[i + k]
+            return [p[at], p[at + 1], p[at + 2]]
+          })
+        visit(
+          i / 3,
+          normal,
+          from,
+          dot(normal, minus(eye, from)) > 0,
+          (at) => within(corners(), at),
+          () => onTriangle(corners(), normal, point),
+        )
+      }
     }
   } else {
     const { positions: p, normals: n, radii } = geometry.cloud
-    for (let i = 0; i < radii.length; i++) {
-      const at = 3 * i
-      if (misses(p[at], p[at + 1], p[at + 2], radii[i])) continue
-      const size = Math.hypot(n[at], n[at + 1], n[at + 2])
-      if (!size) continue
-      const normal: XYZ = [n[at] / size, n[at + 1] / size, n[at + 2] / size]
-      const from: XYZ = [p[at], p[at + 1], p[at + 2]]
-      const back = minus(eye, from)
-      visit(
-        i,
-        normal,
-        from,
-        dot(normal, back) >= settings.hiddenFacing * Math.hypot(...back),
-        (world) => Math.hypot(...minus(world, from)) <= radii[i],
-        () => {
-          const flat = along(point, normal, -dot(minus(point, from), normal))
-          const off = minus(flat, from)
-          return along(from, off, Math.min(1, radii[i] / (Math.hypot(...off) || 1)))
-        },
-      )
+    for (let start = 0, b = 0; start < radii.length; start += batchSize, b += 4) {
+      if (bounds && misses(bounds[b], bounds[b + 1], bounds[b + 2], bounds[b + 3])) continue
+      const end = Math.min(radii.length, start + batchSize)
+      for (let i = start; i < end; i++) {
+        const at = 3 * i
+        if (misses(p[at], p[at + 1], p[at + 2], radii[i])) continue
+        const size = Math.hypot(n[at], n[at + 1], n[at + 2])
+        if (!size) continue
+        const normal: XYZ = [n[at] / size, n[at + 1] / size, n[at + 2] / size]
+        const from: XYZ = [p[at], p[at + 1], p[at + 2]]
+        const back = minus(eye, from)
+        visit(
+          i,
+          normal,
+          from,
+          dot(normal, back) >= settings.hiddenFacing * Math.hypot(...back),
+          (world) => Math.hypot(...minus(world, from)) <= radii[i],
+          () => {
+            const flat = along(point, normal, -dot(minus(point, from), normal))
+            const off = minus(flat, from)
+            return along(from, off, Math.min(1, radii[i] / (Math.hypot(...off) || 1)))
+          },
+        )
+      }
     }
   }
   const state =
@@ -628,13 +686,19 @@ function describeSource(geometry: Geometry, source: number) {
     : { from: 'depth', confidence: geometry.cloud.confidence[source] }
 }
 
-export function locate(camera: PerspectiveCamera, geometry: Geometry, cutY: number | null, point: XYZ) {
+export function locate(
+  camera: PerspectiveCamera,
+  geometry: Geometry,
+  cutY: number | null,
+  point: XYZ,
+  bounds?: Float64Array,
+) {
   const at = project({ ...camera, near: 0, far: Infinity }, point)
   if (!at) return { point, x: null, y: null, inside: false, state: 'behind_camera' as const }
   const place = { point, x: round(at.x), y: round(at.y), depthMetres: round(at.depth), inside: at.inside }
   if (!at.inside) return { ...place, state: 'outside' as const }
   if (cutY !== null && point[1] > cutY) return { ...place, state: 'cut_away' as const }
-  const { state, shown, pastLeftOut } = castRay(camera, geometry, cutY ?? Infinity, point)
+  const { state, shown, pastLeftOut } = castRay(camera, geometry, cutY ?? Infinity, point, bounds)
   const drawn =
     shown.source < 0
       ? null
@@ -728,18 +792,31 @@ function unusable(look: Look | undefined, scan: Scan): never {
   )
 }
 
+const prepared = new WeakMap<Scan, Promise<ReturnType<typeof readyMesh> | null>>()
+const framing = new WeakMap<Scan, RoomView>()
+
+function modelFor(scan: Scan) {
+  let model = prepared.get(scan)
+  if (!model) {
+    model = roomSurface(scan).then((stored) => (stored.indices.length ? readyMesh(scan, stored) : null))
+    prepared.set(scan, model)
+    model.catch(() => prepared.delete(scan))
+  }
+  return model
+}
+
 export async function load(scan: Scan, look: Look | undefined, whole: boolean) {
   const cloud = (whole || look !== 'surface') && scan.frames.length ? await roomCloud(scan) : null
   const points = cloud?.radii.length ? cloud : null
-  const model = (whole || look !== 'colour') && scan.meshes.length ? await roomSurface(scan) : null
-  const surfaces = model?.indices.length ? readyMesh(scan, model) : null
+  const wantsMesh = (whole || look !== 'colour') && scan.meshes.length > 0
+  const surfaces = wantsMesh ? await modelFor(scan) : null
   const mesh = surfaces?.mesh ?? null
   const chosen = look ?? (points ? 'colour' : 'surface')
   if (chosen === 'colour' && points)
     return { points, mesh, geometry: { look: chosen, cloud: points } as Geometry }
   if (chosen === 'surface' && surfaces)
     return { points, mesh, geometry: { look: chosen, ...surfaces } as Geometry }
-  const damaged = model && !surfaces ? await damagedSections(scan) : 0
+  const damaged = wantsMesh && !surfaces ? await damagedSections(scan) : 0
   if (damaged)
     throw new Refusal(
       'damaged_mesh',
@@ -861,7 +938,11 @@ async function plan(opened: OpenedScan, scan: Scan, request: ViewRequest) {
   const lens = { fov: request.fov ?? settings.fov[name], width, height }
   lookAt(eye ?? [0, 0, 0], target ?? [0, 0, -1], lens)
   const { points, mesh, geometry } = await load(scan, request.look, true)
-  const view = points ? roomView(points, mesh) : meshView(mesh as Surface)
+  let view = framing.get(scan)
+  if (!view) {
+    view = points ? roomView(points, mesh) : meshView(mesh as Surface)
+    framing.set(scan, view)
+  }
   let from: { eye: XYZ; target: XYZ }
   let chosen: Record<string, unknown> = {}
   if (eye && target) from = { eye, target }
@@ -969,6 +1050,11 @@ export async function openView(
     geometry = planned.geometry
   }
   const damaged = await damagedSections(scan)
+  const shape = geometry.look === 'surface' ? geometry.mesh : geometry.cloud
+  const bounds =
+    points.length > 3 && shape.bounds.every(nearOrigin) && view.camera.pose.slice(12, 15).every(nearOrigin)
+      ? rayBounds(shape)
+      : undefined
   return {
     view,
     geometry,
@@ -1031,7 +1117,7 @@ export async function openView(
           surfaces: { drawn: 'observed' as const, leftOut: 'observed' as const, empty: 'unseen' as const },
           emptyFraction: round(picture.emptyFraction),
           leftOutFraction: round(picture.leftOutFraction),
-          points: points.map((point) => locate(camera, geometry, view.cutY, point)),
+          points: points.map((point) => locate(camera, geometry, view.cutY, point, bounds)),
           notes,
           reference: { ...view, camera },
         },

@@ -14,6 +14,7 @@ import {
   type ViewRequest,
 } from '../core/render.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, save, withScan } from './files.ts'
+import { requireCurrent } from './kept.ts'
 
 const help =
   'Use ./kumo view ROOM NEW.png [--preset overview|top|inside | --eye x,y,z --target x,y,z] [--fov DEGREES] [--look colour|surface] [--cut METRES|none] [--size WxH] [--point x,y,z]..., or --ref JSON_OR_FILE in place of the camera.'
@@ -119,7 +120,8 @@ export function png({ width, height, rgba }: Pick<Render, 'width' | 'height' | '
 }
 
 export function renderView(input: string, request: ViewRequest | SavedView, most = Infinity) {
-  return withScan(input, async ({ opened, scan }) => {
+  return withScan(input, async (file) => {
+    const { opened, scan } = file
     const view = await openView(opened, scan, request)
     let { picture, result } = view.draw()
     let image = png(picture)
@@ -134,6 +136,7 @@ export function renderView(input: string, request: ViewRequest | SavedView, most
       result.notes.push(
         `Made smaller than ${asked.width}x${asked.height} to keep the picture under ${most} bytes. The camera and points match the returned size.`,
       )
+    await requireCurrent(file)
     return { image, result: { ...result, bytes: image.length } }
   })
 }
