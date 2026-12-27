@@ -17,7 +17,7 @@ import { sizedTo, uprightCamera } from '../core/overlay.ts'
 import { recordingMark } from '../core/places.ts'
 import type { Document } from '../core/proposal.ts'
 import { sampleReference, Refusal } from '../core/recording.ts'
-import { roomCloud, type RoomCloud, sharedCloud } from '../core/view.ts'
+import { roomCloud, type RoomCloud } from '../core/view.ts'
 import {
   buildScene,
   withAdditions,
@@ -56,7 +56,7 @@ import {
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 import { loadHome, requireCurrent } from './home.ts'
-import { walkDigest } from './homecache.ts'
+import { cachedPoints, walkDigest } from './homecache.ts'
 import { digestOf } from './kept.ts'
 import { cachedPage, data, inert, place as placeFile, show } from './open.ts'
 import { listPlaces, places } from './places.ts'
@@ -165,8 +165,9 @@ function readApart(request: CloudRequest) {
   })
 }
 
-function cloudApart({ path, stamp, part, scan }: WalkSource) {
-  return sharedCloud(scan, async () => {
+function cloudApart(file: WalkSource) {
+  const { path, stamp, part, scan } = file
+  return cachedPoints(file, async () => {
     try {
       return await readApart({ path, stamp, recordingId: part.recordingId })
     } catch {
@@ -187,10 +188,10 @@ async function readClouds(sources: WalkSource[]) {
     const first = sources[i],
       second = sources[i + 1]
     if (!together || !second || first.scan.frames.length < 120 || second.scan.frames.length < 120) {
-      ready.push({ ...first, cloud: await roomCloud(first.scan) })
+      ready.push({ ...first, cloud: await cachedPoints(first) })
       continue
     }
-    const [a, b] = await Promise.allSettled([cloudApart(first), roomCloud(second.scan)])
+    const [a, b] = await Promise.allSettled([cloudApart(first), cachedPoints(second)])
     if (a.status === 'rejected') throw a.reason
     if (b.status === 'rejected') throw b.reason
     ready.push({ ...first, cloud: a.value }, { ...second, cloud: b.value })

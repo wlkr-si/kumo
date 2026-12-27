@@ -70,7 +70,7 @@ Pass the whole answer or its `reference` to `./kumo walk --ref FILE`. The agent 
 
 The first walk reads the complete files. Copies with identical bytes work, including renamed copies. A change to a picture, depth sample or other content makes a new walk necessary. The [local home cache](home.md) keeps up to 24 checksums in `walk-sums` for up to 90 days. Changing the file identity, size, modification time, status change time or Kumo build starts a fresh check.
 
-When you ask `walk_home` for another stop, the agent server can reuse the most recent floor in memory. It checks the files, room identities and placements again. Adding equipment or a path uses the same recorded surfaces. Moving or removing a scanned object makes Kumo check those surfaces again for that layout. No extra copy of the scene is written to disk.
+When you ask `walk_home` for another stop, the agent server can reuse the most recent floor in memory. It checks the files, room identities and placements again. Adding equipment or a path uses the same recorded surfaces. Moving or removing a scanned object makes Kumo check those surfaces again for that layout. The [room points](view.md#reusing-room-points) can also be reused after restarting. Kumo builds the combined scene and any proposals from the current sources each time a new process opens the walk.
 
 ## How far to trust it
 

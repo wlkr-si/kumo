@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { deserialize, serialize } from 'node:v8'
@@ -8,14 +8,18 @@ import type { Compared, HomePlan } from '../core/home.ts'
 import type { landmarks } from '../core/landmark.ts'
 import { recordingMark } from '../core/places.ts'
 import type { PreparedPlan } from '../core/plan.ts'
+import { type RoomCloud, roomCloud, sharedCloud } from '../core/view.ts'
 import type { ScanFile } from './files.ts'
+import { requireCurrent } from './kept.ts'
 import { settingsFolder } from './rooms.ts'
 
-const lifetime = 90 * 86_400_000
+const lifetime = (folder: Folder) => (folder === 'room-points' ? 7 : 90) * 86_400_000
+const maxCloud = 72 * 1024 * 1024
+const pointsBudget = 128 * 1024 * 1024
 const maxPlans = 24
 const maxPacked = 4 * 1024 * 1024
 const maxRaw = 96 * 1024 * 1024
-type Folder = 'alignments' | 'home-plans' | 'walk-sums'
+type Folder = 'alignments' | 'home-plans' | 'walk-sums' | 'room-points'
 const folderOf = (folder: Folder) =>
   join(process.env.KUMO_HOME ? settingsFolder() : join(homedir(), 'Library', 'Caches', 'Kumo'), folder)
 const nameOf = (folder: Folder, key: string) => `${key}.${folder === 'alignments' ? 'json' : 'bin'}`
@@ -38,18 +42,26 @@ export async function planKey({ opened, scan, stamp }: ScanFile) {
 
 async function trim(folder: Folder) {
   const root = folderOf(folder)
-  const oldest = Date.now() - lifetime
-  const plans: { path: string; time: number }[] = []
+  const oldest = Date.now() - lifetime(folder)
+  const plans: { path: string; time: number; size: number }[] = []
   const pattern = folder === 'alignments' ? /^[0-9a-f]{32}\.json$/ : /^[0-9a-f]{32}\.bin$/
   for (const name of await readdir(root)) {
-    if (!pattern.test(name)) continue
+    const temporary =
+      folder === 'room-points' && /^\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.part$/.test(name)
+    if (!pattern.test(name) && !temporary) continue
     const path = join(root, name)
-    const time = (await stat(path)).mtimeMs
+    const info = await stat(path).catch(() => null)
+    if (!info?.isFile()) continue
+    const time = info.mtimeMs
     if (time < oldest) await rm(path, { force: true })
-    else if (folder !== 'alignments') plans.push({ path, time })
+    else if (!temporary && folder !== 'alignments') plans.push({ path, time, size: info.size })
   }
   plans.sort((a, b) => b.time - a.time)
-  for (const { path } of plans.slice(maxPlans)) await rm(path, { force: true })
+  let used = 0
+  for (const [i, { path, size }] of plans.entries()) {
+    used += size
+    if (i >= maxPlans || (folder === 'room-points' && used > pointsBudget)) await rm(path, { force: true })
+  }
 }
 
 async function keep(folder: Folder, key: string, bytes: Uint8Array | string) {
@@ -57,6 +69,10 @@ async function keep(folder: Folder, key: string, bytes: Uint8Array | string) {
   const temporary = join(root, `.${randomUUID()}.part`)
   try {
     await mkdir(root, { recursive: true, mode: 0o700 })
+    if (folder === 'room-points') {
+      const { bavail, blocks, bsize } = await statfs(root)
+      if ((bavail - blocks * 0.05) * bsize < bytes.length) return
+    }
     await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 })
     await rename(temporary, join(root, nameOf(folder, key)))
     await trim(folder)
@@ -68,11 +84,70 @@ async function keep(folder: Folder, key: string, bytes: Uint8Array | string) {
 async function read(folder: Folder, key: string) {
   const path = join(folderOf(folder), nameOf(folder, key))
   const info = await stat(path)
-  if (!info.isFile() || info.mtimeMs < Date.now() - lifetime || info.size > maxPacked) return null
+  const limit = folder === 'room-points' ? maxCloud : maxPacked
+  if (!info.isFile() || info.mtimeMs < Date.now() - lifetime(folder) || info.size > limit) return null
   return readFile(path)
 }
 
 const checksum = (key: string, bytes: Buffer | string) => createHash('sha256').update(key).update(bytes).digest()
+
+function validCloud(cloud: RoomCloud, frames: number) {
+  const { positions, normals, colors, radii, confidence, reached, bounds, stats } = cloud
+  if (!(radii instanceof Float32Array) || !radii.length) return false
+  const count = radii.length
+  return (
+    positions instanceof Float32Array &&
+    positions.length === 3 * count &&
+    normals instanceof Int8Array &&
+    normals.length === 3 * count &&
+    colors instanceof Uint8Array &&
+    colors.length === 3 * count &&
+    confidence instanceof Uint8Array &&
+    confidence.length === count &&
+    Array.isArray(reached) &&
+    reached.length === frames &&
+    reached.at(-1) === count &&
+    reached.every((end, i) => Number.isInteger(end) && end >= (reached[i - 1] ?? 0)) &&
+    Array.isArray(bounds) &&
+    bounds.length === 6 &&
+    bounds.every(Number.isFinite) &&
+    stats.voxel > 0 &&
+    Number.isFinite(stats.voxel) &&
+    Number.isInteger(stats.valid) &&
+    Number.isInteger(stats.high) &&
+    (stats.minConfidence === 0 || stats.minConfidence === 1)
+  )
+}
+
+async function readPoints(key: string, frames: number): Promise<RoomCloud | undefined> {
+  try {
+    const data = await read('room-points', key)
+    if (!data || data.length <= 32) return
+    const bytes = data.subarray(32)
+    if (!checksum(key, bytes).equals(data.subarray(0, 32))) return
+    const cloud: RoomCloud = deserialize(bytes)
+    if (validCloud(cloud, frames)) return cloud
+  } catch {}
+}
+
+export function cachedPoints(file: ScanFile, build = () => roomCloud(file.scan, {})) {
+  const { scan } = file
+  return sharedCloud(scan, async () => {
+    const { key } = await planKey(file)
+    const known = await readPoints(key, scan.frames.length)
+    if (known) return known
+    const cloud = await build()
+    await requireCurrent(file)
+    if (cloud.radii.length && process.availableMemory() > 4 * maxCloud) {
+      try {
+        const bytes = serialize(cloud)
+        if (bytes.length + 32 <= maxCloud)
+          await keep('room-points', key, Buffer.concat([checksum(key, bytes), bytes]))
+      } catch {}
+    }
+    return cloud
+  })
+}
 
 export async function walkDigest(stamp: string, calculate: () => Promise<string>) {
   const key = await cacheKey('walk', stamp)
