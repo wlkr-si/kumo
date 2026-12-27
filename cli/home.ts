@@ -611,6 +611,7 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
       [
         `${join.recording}: ${join.join}${join.to ? ` to ${join.to}` : ''}.`,
         (join.say ?? join.refused?.message ?? join.evidence ?? '').replace(/([^.])$/, '$1.'),
+        join.revisit?.say ?? '',
         join.stale?.message ?? '',
         join.warning ?? '',
         ...(join.notLoaded ?? []),

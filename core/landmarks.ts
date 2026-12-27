@@ -150,6 +150,32 @@ function similarity(a: Feature, b: Feature) {
   return score
 }
 
+export function nearbyDetails(a: WalkFrame, b: WalkFrame) {
+  const left = features(a),
+    right = features(b)
+  const best = (points: Feature[]) => points.map(() => ({ id: -1, score: minimumSimilarity }))
+  const first = best(left),
+    last = best(right)
+  for (let i = 0; i < left.length; i++)
+    for (let j = 0; j < right.length; j++) {
+      const score = similarity(left[i], right[j])
+      if (score > first[i].score) first[i] = { score, id: j }
+      else if (score === first[i].score) first[i].id = -1
+      if (score > last[j].score) last[j] = { score, id: i }
+      else if (score === last[j].score) last[j].id = -1
+    }
+  const result: { a: XYZ; b: XYZ; change: XYZ }[] = []
+  for (let i = 0; i < left.length; i++) {
+    const j = first[i].id
+    if (j < 0 || last[j].id !== i) continue
+    const a = left[i].point,
+      b = right[j].point
+    const change: XYZ = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    if (Math.hypot(...change) < 0.5) result.push({ a, b, change })
+  }
+  return result
+}
+
 function correspondences(from: Index, to: Index) {
   const seen = new Int32Array(to.features.length).fill(-1)
   const pairs: { a: Feature; b: Feature; score: number }[] = []

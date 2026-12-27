@@ -90,6 +90,32 @@ The depth check uses frames kept out of fitting. In both directions Kumo needs s
 
 A refused whole join keeps its original error. `not_walks` needs two long scans. `no_local_view` means no local estimate passed. Look at the original frames around the gap. `unknown_view` returns the available IDs. The pictures contain camera images and belong with the private recordings.
 
+## Check a return visit
+
+Ask “Did this walk agree with itself when I came back?” This works on a single scan, even if a join was refused.
+
+```sh
+./kumo revisit walk.kumo --json
+./kumo revisit walk.kumo visits.png
+./kumo revisit walk.kumo detail.svg --view ID
+```
+
+Use an ID from `views` in the first answer. With no ID, Kumo shows the largest supported area of disagreement it found. The [home drawing](home.md) includes `revisit` for each long walk with a warning. Pass that join's `showRevisit` to `show_revisit` to see the evidence. A recording can set the frame for the whole home and still disagree with itself.
+
+Read the height change as later minus earlier in metres. A negative number means the return measured lower. The chart has one dot for each patch. Matching numbers on the two photographs identify samples in the same 40 cm square. The camera looks from different directions and can sample different parts of that square. Open the original frames with the IDs in `samples`. The pictures contain private camera images.
+
+| Result | What the agent can say |
+| --- | --- |
+| `disagreement` | The median difference here reached 8 cm. Check the original views for motion, occlusion, a different surface or drift. |
+| `close_here` | The median heights here were within 4 cm in the two visits. This applies only to the area shown. |
+| `insufficient_overlap` | No broad patch met either standard. The rest of the recording could still contain a repeat visit. |
+
+Kumo looks at up to 288 camera positions. It groups nearly horizontal surfaces facing the same way, including floors and ceilings. Between visits the camera must travel at least 5 m and leave the area by over 4 m. Each square needs several depth samples in at least two frames per visit. A group needs six squares spanning at least 1.1 m by 45 cm, supported by at least three frames from positions spanning 40 cm on each visit. Nearby squares that stay level in the same views can rule out a warning, for example when an object moved. The search reports up to four disagreements, otherwise one close match. Partial coverage, midrange differences and offsets above 35 cm can go unreported.
+
+**A possible tracking jump.** On a disagreement, `revisit` checks the interval for a sudden change. `interval.tested` lists the ranges. For long gaps it checks 600 frame pairs at each end. Kumo inspects up to six large depth changes for image details that move together in 3D. The offset must help on two other frames spanning the change, with stable matches on either side. `possibleShift.change` gives that estimated movement in the walk's XYZ coordinates in metres. The check compares median gaps on the other frames before and after allowing for that movement. A null result leaves the cause open.
+
+This is a comparison only. A surface can move and a tracking error can change later in the walk. Kumo leaves the original scan, placements, levels, routes and uncertainties alone. To verify a tight fit, use one recording and a tape. Without a view, a picture request returns `no_return_view`. A missing ID returns `unknown_view` with the available choices.
+
 ## When Kumo refuses
 
 An unproven join exits with status 1 and gives a code and a suggested `nextView`. Walks can include `candidates` with their problems and a `check` with the held-out evidence. The wall, height and furniture thresholds below apply to rooms.

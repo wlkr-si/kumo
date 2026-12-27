@@ -75,13 +75,13 @@ export async function quality(scan: Scan, filter: Filter) {
   )
   const residuals = new Residuals()
   const pairs = []
-  let first = await observations(scan, scan.frames[0])
+  let first = await observations(scan, scan.frames[0], false)
   let eligible = 0,
     inView = 0
   for (let i = 1; i < scan.frames.length; i++) {
     const a = scan.frames[i - 1],
       b = scan.frames[i]
-    const second = await observations(scan, b)
+    const second = await observations(scan, b, false)
     const stats = compare(a, first, b, second, filter, residuals)
     inView += stats.inView
     eligible += stats.eligible

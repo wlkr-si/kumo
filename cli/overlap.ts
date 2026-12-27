@@ -1,18 +1,13 @@
-import { extname, resolve } from 'node:path'
-import { parseArgs } from 'node:util'
 import { photo, type Scan } from '../core/capture.ts'
-import { svg } from '../core/drawing.ts'
 import { chooseOverlap, drawOverlap, type OverlapSource } from '../core/drawoverlap.ts'
 import type { LocalView } from '../core/local.ts'
 import { Refusal } from '../core/recording.ts'
 import { uprightTurn } from '../core/upright.ts'
 import { depthFrame, type DepthFrame } from '../core/walkframes.ts'
-import { drawMarks, readPhotograph } from './draw.ts'
-import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan } from './files.ts'
+import { comparisonArgs, outputComparison } from './comparison.ts'
+import { readPhotograph } from './draw.ts'
+import { type ScanFile, withScan } from './files.ts'
 import { compareWalkFiles, requireCurrent } from './home.ts'
-import { png } from './view.ts'
-
-const help = 'Use ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]. See docs/align.md.'
 
 async function source(scan: Scan, view: LocalView, key: 'from' | 'to'): Promise<OverlapSource> {
   const frames: DepthFrame[] = []
@@ -57,18 +52,7 @@ export async function renderOverlap(from: string, to: string, id?: string, out?:
               view,
             )
       await Promise.all([requireCurrent(a), requireCurrent(b)])
-      let jpeg: string | undefined
-      if (picture) {
-        const { raster, drawing } = picture
-        drawing.backdrop = { data: png(raster), type: 'image/png', turn: 0 }
-        if (out && extname(out).toLowerCase() === '.svg') {
-          try {
-            await save(out, svg(drawing))
-          } catch (e) {
-            throw fileRefusal(e, 'output')
-          }
-        } else jpeg = (await drawMarks(drawing, out || undefined)).jpeg
-      }
+      const jpeg = await outputComparison(picture, out)
       return {
         recordingId: found.from,
         ...details,
@@ -83,32 +67,11 @@ export async function renderOverlap(from: string, to: string, id?: string, out?:
 }
 
 export async function overlap(argv: string[]) {
-  const parse = () =>
-    parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: { view: { type: 'string' }, json: { type: 'boolean' } },
-    })
-  let args: ReturnType<typeof parse>
-  try {
-    args = parse()
-  } catch {
-    throw new Refusal('invalid_argument', help, 'request')
-  }
-  const { values, positionals } = args
-  if (
-    positionals.length < 2 ||
-    positionals.length > 3 ||
-    (positionals[2] !== undefined && !/\.(svg|png)$/i.test(positionals[2]))
-  )
-    throw new Refusal('invalid_argument', help, 'request')
-  const [from, to, path] = positionals
-  const out = path ? resolve(path) : false
-  if (out) {
-    if (await exists(out))
-      throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-    await requireOutputFolder(out)
-  }
+  const {
+    values,
+    positionals: [from, to],
+    out,
+  } = await comparisonArgs(argv, 'overlap')
   const { jpeg: _, ...result } = await renderOverlap(from, to, values.view, out)
   if (values.json) return result
   const lines = result.local.views.map(
