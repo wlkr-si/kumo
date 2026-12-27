@@ -240,6 +240,16 @@ function abrupt(before: Motion, step: Motion, after: Motion, variation = 0) {
   return distance > 0.08 + spread && distance > 2 * spread
 }
 
+export function unexpectedMovement(path: readonly CameraReading[], to: number): XYZ | null {
+  if (to < 2 || to + 1 >= path.length) return null
+  const before = movement(path[to - 2], path[to - 1])
+  const step = movement(path[to - 1], path[to])
+  const after = movement(path[to], path[to + 1])
+  if (!before || !step || !after) return null
+  const expected = middle(before.velocity, after.velocity)
+  return step.velocity.map((v, k) => (v - expected[k]) * step.seconds) as XYZ
+}
+
 export function motionBreaks(path: readonly CameraReading[]) {
   const breaks: number[] = []
   let prior: Motion | null = null,

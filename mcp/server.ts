@@ -829,7 +829,7 @@ function createServer() {
     'show_revisit',
     {
       description:
-        'Check a walk for a height difference when the camera returns to the same area. Give a recording ID or pass showRevisit from a draw_home join. Choose another view by its ID. Show the image and say line. A possibleShift is an estimate between frames. Do not apply it to the walk. A close match here cannot settle other areas and insufficient_overlap means unknown.',
+        'Check for differing heights on return visits and sudden 3D shifts in a walk. Give a recording ID or pass showRevisit from a draw_home join. Pass an ID from views or steps for another comparison. Show the image and say line. A possible_shift or possibleShift is a local estimate between frames. Do not apply it to the walk. A close match here cannot settle other areas and insufficient_overlap means unknown.',
       annotations,
       inputSchema: z.strictObject({ room, view: z.string().optional() }),
     },

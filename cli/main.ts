@@ -92,7 +92,7 @@ const usage = [
   '          Points use the measure depth grid. Without a frame or time, the points select the frame.',
   '  ./kumo plan ROOM [NEW.svg|NEW.png] [--json]  Measured plan from above, drawn to scale. See docs/plan.md.',
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
-  '  ./kumo revisit WALK [NEW.png|NEW.svg] [--view ID] [--json]     Check heights on a second visit in one walk.',
+  '  ./kumo revisit WALK [NEW.png|NEW.svg] [--view ID] [--json]     Check return visits and sudden shifts in a walk.',
   '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
   '          Give two long scans or their room IDs. Omit the output to list frame ranges. No mapping changes. See docs/align.md.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--json]  Several recordings on one',
