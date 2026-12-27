@@ -110,6 +110,8 @@ This is about the picture. Walls facing away and anything above the cut are not 
 
 `view_room` takes a room name or ID, the same choices, `points` and `reference`. Its picture stays under 650,000 bytes. If the size you asked for would be larger, Kumo returns a smaller one, says so in `notes`, and gives the camera, points and reference for the size you got. `bytes`, `width` and `height` are what was sent.
 
+For several angles on the same room, send those requests together in one session. Kumo can reuse the prepared surfaces and camera framing while the same recording is open. Each view still checks the points from the requested eye. If the file changes while Kumo is working, `recording_changed` means to retry with the current recording.
+
 ### When it cannot draw
 
 | Code | What to do |
