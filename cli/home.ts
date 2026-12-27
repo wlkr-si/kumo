@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { isMainThread } from 'node:worker_threads'
-import { type Alignment, alignRecordings, type Prepared, readForAlignment, sameRecording } from '../core/align.ts'
+import { type Alignment, alignRecordings, readForAlignment, sameRecording } from '../core/align.ts'
 import { svg } from '../core/drawing.ts'
 import { drawHome } from '../core/drawhome.ts'
 import {
@@ -28,8 +28,8 @@ import {
 } from '../core/home.ts'
 import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
-import { walkMethod } from '../core/registration.ts'
-import { isWalk } from '../core/walkframes.ts'
+import { registerWalks, walkMethod } from '../core/registration.ts'
+import { isWalk, readWalk } from '../core/walkframes.ts'
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan } from './files.ts'
 import { listPlaces, places } from './places.ts'
@@ -159,7 +159,7 @@ async function buildApart({ path, recordingId, stamp }: Side) {
   }
 }
 
-async function readSource(input: Input, parallel: boolean) {
+async function readSource(input: Input, parallel: boolean, ready: () => Promise<() => void>) {
   return withScan(input.path, async ({ opened, scan, stamp }) => {
     if (opened.recordingId !== input.recordingId) throw changed()
     input.walk = isWalk(scan)
@@ -167,16 +167,21 @@ async function readSource(input: Input, parallel: boolean) {
     input.mark = await recordingMark(opened, scan.source)
     const key = await cacheKey(input.recordingId, input.mark ?? '', stamp)
     input.content = key
-    const known = sources.get(key)
-    if (known) return { source: known, built: false }
-    const kept = await readPlan(key, input.recordingId)
-    const prepared = kept ?? (parallel && input.walk ? await buildApart(input) : undefined)
-    const source = await readForHome(opened, scan, prepared)
-    await requireCurrent(input)
-    if (!kept) await keepPlan(key, source)
-    sources.set(key, source)
-    if (sources.size > mostRecordings) sources.delete(sources.keys().next().value as string)
-    return { source, built: !kept }
+    const release = await ready()
+    try {
+      const known = sources.get(key)
+      if (known) return { source: known, built: false }
+      const kept = await readPlan(key, input.recordingId)
+      const prepared = kept ?? (parallel && input.walk ? await buildApart(input) : undefined)
+      const source = await readForHome(opened, scan, prepared)
+      await requireCurrent(input)
+      if (!kept) await keepPlan(key, source)
+      sources.set(key, source)
+      if (sources.size > mostRecordings) sources.delete(sources.keys().next().value as string)
+      return { source, built: !kept }
+    } finally {
+      release()
+    }
   })
 }
 
@@ -241,21 +246,29 @@ function isCompared(value: unknown): value is Compared {
   )
 }
 
-function fitter() {
-  const readings = new Map<string, Promise<Prepared>>()
-  const read = ({ path, recordingId, stamp }: Side) => {
+function prepare<T>(load: (scan: ScanFile['scan'], id: string) => Promise<T>) {
+  const readings = new Map<string, Promise<T>>()
+  return ({ path, recordingId, stamp }: Side) => {
     const known = readings.get(recordingId)
     if (known) return known
     const reading = withScan(path, (file) => {
       if (file.stamp !== stamp || file.opened.recordingId !== recordingId) throw changed()
-      return readForAlignment(file.scan, recordingId)
+      return load(file.scan, recordingId)
     })
     readings.set(recordingId, reading)
     return reading
   }
+}
+
+function fitter(walksOnly: boolean) {
+  const read = prepare(readForAlignment)
+  const walk = prepare(readWalk)
   return async (from: Side, to: Side): Promise<Compared> => {
     try {
-      return { found: alignRecordings(await read(from), await read(to)) }
+      const found = walksOnly
+        ? registerWalks(await walk(from), await walk(to))
+        : alignRecordings(await read(from), await read(to))
+      return { found }
     } catch (e) {
       if (!(e instanceof RecordingError)) throw e
       const { nextView, look, check, candidates, heightDifferenceMetres } = (e instanceof Refusal ? e.details : {}) as
@@ -275,16 +288,21 @@ function fitter() {
   }
 }
 
-async function fitForParent() {
-  const fit = fitter()
+async function fitForParent(walksOnly: boolean) {
+  const fit = fitter(walksOnly)
   for await (const line of createInterface({ input: process.stdin })) {
     const [from, to] = JSON.parse(line) as [Side, Side]
     process.stdout.write(`${JSON.stringify(await fit(from, to))}\n`)
   }
 }
 
-function helper() {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'home', helperFlag], {
+function helper(walksOnly: boolean) {
+  const args = [fileURLToPath(import.meta.url), 'home', helperFlag]
+  if (walksOnly) {
+    args.unshift('--max-semi-space-size=4')
+    args.push('--walks')
+  }
+  const child = spawn(process.execPath, args, {
     stdio: ['pipe', 'pipe', 'ignore'],
   })
   const lines = createInterface({ input: child.stdout })
@@ -293,9 +311,14 @@ function helper() {
     waiting?.(line)
     waiting = null
   }
-  child.on('error', () => answer(null))
-  child.on('exit', () => answer(null))
-  child.stdin.on('error', () => answer(null))
+  let stopped = false
+  const stopWaiting = () => {
+    stopped = true
+    answer(null)
+  }
+  child.on('error', stopWaiting)
+  child.on('exit', stopWaiting)
+  child.stdin.on('error', stopWaiting)
   lines.on('line', answer)
   if (child.pid !== undefined)
     try {
@@ -303,7 +326,7 @@ function helper() {
     } catch {}
   return {
     fit: async (from: Side, to: Side): Promise<Compared | null> => {
-      if (child.exitCode !== null) return null
+      if (stopped || !child.stdin.writable) return null
       const line = await new Promise<string | null>((done) => {
         waiting = done
         child.stdin.write(`${JSON.stringify([from, to].map(({ path, recordingId, stamp }) => ({ path, recordingId, stamp })))}\n`)
@@ -321,7 +344,7 @@ function helper() {
 
 const settled = new Map<string, Compared>()
 
-async function compareAll(members: Input[], seconds: number | undefined) {
+async function compareAll(members: Input[], seconds: number | undefined, parallel = false) {
   const results = new Map<string, Compared>()
   const waiting: { from: Input; to: Input; key: string }[] = []
   const name = (from: Member, to: Member) => `${from.recordingId} ${to.recordingId}`
@@ -337,11 +360,13 @@ async function compareAll(members: Input[], seconds: number | undefined) {
   const fresh = waiting.length
   const pairs = results.size + fresh
   const started = performance.now()
-  const own = fitter()
+  const walksOnly = waiting.every(({ from, to }) => from.walk && to.walk)
+  const own = fitter(walksOnly)
   const count = waiting.some(({ from, to }) => from.walk || to.walk)
     ? 1
     : Math.min(fresh, Math.max(1, Math.floor(availableParallelism() / 2)))
-  const helpers = count > 1 ? Array.from({ length: count }, helper) : []
+  const helpers =
+    count > 1 || (parallel && fresh > 0) ? Array.from({ length: count }, () => helper(walksOnly)) : []
   const late = () => seconds !== undefined && performance.now() - started > seconds * 1000
   const work = async (fit: (from: Side, to: Side) => Promise<Compared | null>) => {
     for (let pair = waiting.shift(); pair; pair = late() ? undefined : waiting.shift()) {
@@ -392,7 +417,10 @@ export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
   const back = await cacheKey(to.content, from.content)
   const reverse = settled.get(back) ?? (await readKept(back, to, from))
   if (reverse && 'found' in reverse) return { found: turnedRound(reverse.found), reused: true }
-  const found = alignRecordings(await readForAlignment(a.scan, from.recordingId), await readForAlignment(b.scan, to.recordingId))
+  const found = registerWalks(
+    await readWalk(a.scan, from.recordingId),
+    await readWalk(b.scan, to.recordingId),
+  )
   await Promise.all([requireCurrent(from), requireCurrent(to)])
   await keepComparison(key, { found })
   return { found, reused: false }
@@ -436,25 +464,47 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
   const members: Input[] = []
   let plansBuilt = 0
   const parallel =
-    inputs.length > 1 && isMainThread && availableParallelism() >= 4 && process.availableMemory() >= 4 * 2 ** 30
-  const width = parallel ? 2 : 1
+    inputs.length > 1 &&
+    isMainThread &&
+    availableParallelism() >= 4 &&
+    process.availableMemory() >= 4 * 2 ** 30
+  const queue: (() => void)[] = []
+  let available = parallel ? 2 : 1
+  let indexed = 0
+  const together = parallel && availableParallelism() >= 6 && process.availableMemory() >= 6 * 2 ** 30
+  let matching: Promise<Awaited<ReturnType<typeof compareAll>> | { failed: unknown }> | undefined
+  const release = () => {
+    const run = queue.shift()
+    if (run) run()
+    else available++
+  }
+  const ready = async () => {
+    if (++indexed === inputs.length && together && inputs.every((input) => input.walk))
+      matching = compareAll(inputs, seconds, true).catch((failed) => ({ failed }))
+    if (available) available--
+    else await new Promise<void>((go) => queue.push(go))
+    return release
+  }
+  const width = together ? inputs.length : available
+  const results: PromiseSettledResult<Awaited<ReturnType<typeof readSource>>>[] = []
   for (let i = 0; i < inputs.length; i += width) {
     const batch = inputs.slice(i, i + width)
-    const results = await Promise.allSettled(batch.map((input) => readSource(input, parallel)))
-    for (const [n, result] of results.entries()) {
-      const input = batch[n]
-      if (result.status === 'rejected') {
-        const e = result.reason
-        if (!(e instanceof RecordingError) || e.issue.code === 'recording_changed') throw e
-        const { code, message } = e.issue
-        leftOut.push({ recording: input.name, recordingId: input.recordingId, code, message })
-        continue
-      }
-      const { source, built } = result.value
-      if (built) plansBuilt++
-      read.set(input.recordingId, source)
-      members.push(input)
+    results.push(...(await Promise.allSettled(batch.map((input) => readSource(input, parallel, ready)))))
+  }
+  const tried = await matching
+  for (const [n, result] of results.entries()) {
+    const input = inputs[n]
+    if (result.status === 'rejected') {
+      const e = result.reason
+      if (!(e instanceof RecordingError) || e.issue.code === 'recording_changed') throw e
+      const { code, message } = e.issue
+      leftOut.push({ recording: input.name, recordingId: input.recordingId, code, message })
+      continue
     }
+    const { source, built } = result.value
+    if (built) plansBuilt++
+    read.set(input.recordingId, source)
+    members.push(input)
   }
   if (!members.length)
     throw new Refusal(
@@ -463,7 +513,8 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
       'unavailable',
       { leftOut },
     )
-  const { compare, fresh } = await compareAll(members, seconds)
+  if (tried && 'failed' in tried) throw tried.failed
+  const { compare, fresh } = tried ?? (await compareAll(members, seconds))
   const { groups, joins } = await joinRecordings(members, compare)
   const home = await buildHome(groups, joins, read)
   await Promise.all(members.map(requireCurrent))
@@ -599,7 +650,7 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
 }
 
 export async function home(argv: string[]) {
-  if (argv[0] === helperFlag) return fitForParent()
+  if (argv[0] === helperFlag) return fitForParent(argv[1] === '--walks')
   const { values, positionals } = parse(argv)
   const last = positionals.at(-1)
   const out = last && /\.(svg|png)$/i.test(last) ? resolve(positionals.pop() as string) : undefined

@@ -7,6 +7,7 @@ import { roomCloud } from './view.ts'
 
 type Flat = [number, number]
 type Status = 'observed' | 'inferred'
+type ViewMask = { first: number; bits: Uint32Array }
 type Patches = {
   from: 'mesh' | 'depth'
   count: number
@@ -19,8 +20,8 @@ type Patches = {
   section: Int32Array
   triangle: Int32Array
   hits: Uint32Array
-  views: Uint8Array
-  stride: number
+  views: ViewMask[][]
+  row: Uint32Array
   step: number
   part?: Int32Array
   tops?: Top[]
@@ -114,7 +115,7 @@ function quantiles(pairs: [number, number][], fractions: number[]) {
 
 function patchQuantiles(
   p: Patches,
-  ids: number[],
+  ids: ArrayLike<number>,
   fractions: number[],
   read = (i: number) => p.at[3 * i + 1],
   pull = (i: number) => p.area[i],
@@ -128,67 +129,73 @@ function patchQuantiles(
   return weighted(value, weight, fractions)
 }
 
-function increasing(value: Float64Array) {
+function ordered(value: Float64Array, weight: Float64Array, fractions: number[]) {
   const order = new Int32Array(value.length)
-  let low = Infinity,
-    high = -Infinity
-  for (let i = 0; i < value.length; i++) {
-    low = Math.min(low, value[i])
-    high = Math.max(high, value[i])
-  }
-  const buckets = 1 + (value.length >> 2)
-  const start = new Int32Array(buckets + 1)
-  const scale = high > low ? (buckets - 1) / (high - low) : 0
-  const bucket = (i: number) => Math.floor((value[i] - low) * scale)
-  for (let i = 0; i < value.length; i++) start[bucket(i)]++
-  for (let b = 1; b <= buckets; b++) start[b] += start[b - 1]
-  for (let i = value.length - 1; i >= 0; i--) order[--start[bucket(i)]] = i
-  for (let b = 0; b < buckets; b++) {
-    const first = start[b],
-      end = start[b + 1]
-    if (end - first > 32) {
-      order.subarray(first, end).sort((a, b) => value[a] - value[b])
-      continue
-    }
-    for (let j = first + 1; j < end; j++) {
-      const i = order[j]
-      let k = j
-      while (k > first && value[order[k - 1]] > value[i]) {
-        order[k] = order[k - 1]
-        k--
-      }
-      order[k] = i
-    }
-  }
-  return order
-}
-
-function weighted(value: Float64Array, weight: Float64Array, fractions: number[]) {
-  const count = value.length
-  const order = increasing(value)
+  for (let i = 0; i < order.length; i++) order[i] = i
+  order.sort((a, b) => value[a] - value[b])
   let total = 0
-  for (let k = 0; k < count; k++) total += weight[order[k]]
+  for (const i of order) total += weight[i]
   return fractions.map((fraction) => {
     let left = total * fraction
-    for (let k = 0; k < count; k++) {
-      left -= weight[order[k]]
-      if (left <= 0) return value[order[k]]
+    for (const i of order) {
+      left -= weight[i]
+      if (left <= 0) return value[i]
     }
-    return count ? value[order[count - 1]] : 0
+    return order.length ? value[order[order.length - 1]] : 0
   })
 }
 
-class Floats {
-  data = new Float32Array(1 << 16)
-  size = 0
-  push(values: Float64Array, from: number, length: number) {
-    if (this.size + length > this.data.length) {
-      const grown = new Float32Array(this.data.length * 2)
-      grown.set(this.data)
-      this.data = grown
+function weighted(value: Float64Array, weight: Float64Array, fractions: number[]) {
+  const n = value.length
+  if (n < 96) return ordered(value, weight, fractions)
+  let low = Infinity,
+    high = -Infinity,
+    total = 0
+  for (let i = 0; i < n; i++) {
+    low = Math.min(low, value[i])
+    high = Math.max(high, value[i])
+    total += weight[i]
+  }
+  if (low === high && low !== 0) return fractions.map(() => low)
+  if (!(low < high) || !(total > 0)) return ordered(value, weight, fractions)
+  const last = Math.min(n >> 3, 1023)
+  const scale = last / (high - low)
+  if (!Number.isFinite(scale)) return ordered(value, weight, fractions)
+  const sums = new Float64Array(last + 1)
+  const bins = new Uint16Array(n)
+  for (let i = 0; i < n; i++) {
+    const k = Math.floor((value[i] - low) * scale)
+    bins[i] = k
+    sums[k] += weight[i]
+  }
+  const roundingLimit = Number.EPSILON * n * total * 8
+  const result: number[] = []
+  for (const fraction of fractions) {
+    let left = total * fraction
+    let k = 0
+    while (k < last && left > sums[k]) left -= sums[k++]
+    if (left <= roundingLimit || sums[k] - left <= roundingLimit) return ordered(value, weight, fractions)
+    const ids: number[] = []
+    for (let i = 0; i < n; i++) if (bins[i] === k) ids.push(i)
+    ids.sort((a, b) => value[a] - value[b])
+    for (const i of ids) {
+      left -= weight[i]
+      if (Math.abs(left) <= roundingLimit) return ordered(value, weight, fractions)
+      if (left < 0) {
+        result.push(value[i])
+        break
+      }
     }
-    for (let k = 0; k < length; k++) this.data[this.size + k] = values[from + k]
-    this.size += length
+  }
+  return result.length === fractions.length ? result : ordered(value, weight, fractions)
+}
+
+function cuts(size: number) {
+  return {
+    corners: new Float32Array(9 * size),
+    label: new Uint8Array(size),
+    section: new Int32Array(size),
+    triangle: new Int32Array(size),
   }
 }
 
@@ -273,17 +280,15 @@ async function patchSize(scan: Scan) {
       `This scan has ${faces} surface triangles, more than a plan can be drawn from. Scan one room at a time.`,
       'unsupported',
     )
-  return { patch: tries[fit < 0 ? tries.length - 1 : fit], skipped, damaged, sections }
+  return { patch: tries[fit < 0 ? tries.length - 1 : fit], faces, skipped, damaged, sections }
 }
 
 async function meshPatches(
   scan: Scan,
 ): Promise<Patches & { skipped: number; damaged: number; coarse: boolean }> {
-  const { patch, skipped, damaged, sections: read } = await patchSize(scan)
-  const cut = new Floats()
-  const labels: number[] = [],
-    sections: number[] = [],
-    triangles: number[] = []
+  const { patch, faces, skipped, damaged, sections: read } = await patchSize(scan)
+  let buffers = cuts(faces)
+  let count = 0
   const stack = new Float64Array(9 * 256),
     size = new Float64Array(3)
   let triangle = 0
@@ -321,15 +326,20 @@ async function meshPatches(
           top += 18
           continue
         }
-        cut.push(stack, top, 9)
-        labels.push(categories[i])
-        sections.push(section)
-        triangles.push(triangle)
+        if (count === buffers.label.length) {
+          const grown = cuts(2 * count)
+          for (const key of ['corners', 'label', 'section', 'triangle'] as const) grown[key].set(buffers[key])
+          buffers = grown
+        }
+        for (let k = 0; k < 9; k++) buffers.corners[count * 9 + k] = stack[top + k]
+        buffers.label[count] = categories[i]
+        buffers.section[count] = section
+        buffers.triangle[count] = triangle
+        count++
       }
     }
   }
-  const count = labels.length
-  const corners = cut.data.subarray(0, cut.size)
+  const corners = buffers.corners.subarray(0, 9 * count)
   const at = new Float32Array(3 * count),
     normal = new Float32Array(3 * count),
     area = new Float32Array(count)
@@ -364,95 +374,129 @@ async function meshPatches(
     coarse: patch > settings.patch,
     corners,
     reach: 0,
-    label: Uint8Array.from(labels),
-    section: Int32Array.from(sections),
-    triangle: Int32Array.from(triangles),
+    label: buffers.label.subarray(0, count),
+    section: buffers.section.subarray(0, count),
+    triangle: buffers.triangle.subarray(0, count),
     hits: new Uint32Array(count),
-    views: new Uint8Array(0),
-    stride: 0,
+    views: [],
+    row: new Uint32Array(0),
     step: 1,
   }
 }
 
+function voxelKey(x: number, y: number, z: number) {
+  if (x < -65536 || x >= 65536 || y < -65536 || y >= 65536 || z < -65536 || z >= 65536)
+    return [x, y, z].join()
+  return ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
+}
+
+function voxelGroups(at: Float32Array, size: number) {
+  const cells = new Map<number | string, number>()
+  const group = new Uint32Array(at.length / 3)
+  for (let i = 0; i < at.length; i += 3) {
+    const key = voxelKey(Math.floor(at[i] / size), Math.floor(at[i + 1] / size), Math.floor(at[i + 2] / size))
+    let id = cells.get(key)
+    if (id === undefined) {
+      id = cells.size
+      cells.set(key, id)
+    }
+    group[i / 3] = id
+  }
+  return { cells, group }
+}
+
 function steadyNormals(at: Float32Array, normal: Float32Array) {
   const size = 2 * settings.depthVoxel
-  const keyOf = (x: number, y: number, z: number) => ((x + 65536) * 131072 + y + 65536) * 131072 + z + 65536
-  const sums = new Map<number, Float64Array>()
-  const cell = (i: number) => [0, 1, 2].map((k) => Math.floor(at[i + k] / size))
+  const { cells, group } = voxelGroups(at, size)
+  const sums = new Float64Array(13 * cells.size)
   for (let i = 0; i < at.length; i += 3) {
-    const [x, y, z] = cell(i)
-    const key = keyOf(x, y, z)
-    let sum = sums.get(key)
-    if (!sum) {
-      sum = new Float64Array(13)
-      sums.set(key, sum)
-    }
-    const q = [at[i], at[i + 1], at[i + 2]]
-    sum[0]++
+    const s = 13 * group[i / 3]
+    sums[s]++
     for (let k = 0; k < 3; k++) {
-      sum[1 + k] += q[k]
-      sum[10 + k] += normal[i + k]
-      sum[4 + k] += q[k] * q[k]
-      sum[7 + k] += q[k] * q[(k + 1) % 3]
+      const q = at[i + k]
+      sums[s + 1 + k] += q
+      sums[s + 10 + k] += normal[i + k]
+      sums[s + 4 + k] += q * q
+      sums[s + 7 + k] += q * at[i + ((k + 1) % 3)]
     }
   }
   const total = new Float64Array(13)
+  const first = new Int32Array(cells.size)
   for (let i = 0; i < at.length; i += 3) {
-    const [x, y, z] = cell(i)
+    const g = group[i / 3]
+    if (first[g]) {
+      if (first[g] > 0) normal.copyWithin(i, first[g] - 1, first[g] + 2)
+      continue
+    }
+    first[g] = -1
+    const x = Math.floor(at[i] / size),
+      y = Math.floor(at[i + 1] / size),
+      z = Math.floor(at[i + 2] / size)
     total.fill(0)
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
         for (let dz = -1; dz <= 1; dz++) {
-          const sum = sums.get(keyOf(x + dx, y + dy, z + dz))
-          if (sum) for (let k = 0; k < 13; k++) total[k] += sum[k]
+          const id = cells.get(voxelKey(x + dx, y + dy, z + dz))
+          if (id !== undefined) for (let k = 0; k < 13; k++) total[k] += sums[13 * id + k]
         }
     const n = total[0]
     if (n < 6) continue
-    const m = [total[1] / n, total[2] / n, total[3] / n]
-    const [xx, yy, zz] = [0, 1, 2].map((k) => total[4 + k] / n - m[k] * m[k])
-    const [xy, yz, zx] = [0, 1, 2].map((k) => total[7 + k] / n - m[k] * m[(k + 1) % 3])
+    const a = total[1] / n,
+      b = total[2] / n,
+      c = total[3] / n
+    const xx = total[4] / n - a * a,
+      yy = total[5] / n - b * b,
+      zz = total[6] / n - c * c
+    const xy = total[7] / n - a * b,
+      yz = total[8] / n - b * c,
+      zx = total[9] / n - c * a
     const trace = xx + yy + zz
-    let v = [total[10], total[11], total[12]]
+    let vx = total[10],
+      vy = total[11],
+      vz = total[12]
     for (let step = 0; step < 12; step++) {
-      const next = [
-        (trace - xx) * v[0] - xy * v[1] - zx * v[2],
-        (trace - yy) * v[1] - xy * v[0] - yz * v[2],
-        (trace - zz) * v[2] - zx * v[0] - yz * v[1],
-      ]
-      const long = Math.hypot(...next)
+      const nx = (trace - xx) * vx - xy * vy - zx * vz
+      const ny = (trace - yy) * vy - xy * vx - yz * vz
+      const nz = (trace - zz) * vz - zx * vx - yz * vy
+      const long = Math.hypot(nx, ny, nz)
       if (!long) break
-      v = next.map((value) => value / long)
+      vx = nx / long
+      vy = ny / long
+      vz = nz / long
     }
-    const sign = v[0] * total[10] + v[1] * total[11] + v[2] * total[12] < 0 ? -1 : 1
-    if (Math.abs(Math.hypot(...v) - 1) < 1e-6) for (let k = 0; k < 3; k++) normal[i + k] = sign * v[k]
+    if (Math.abs(Math.hypot(vx, vy, vz) - 1) < 1e-6) {
+      const sign = vx * total[10] + vy * total[11] + vz * total[12] < 0 ? -1 : 1
+      normal[i] = sign * vx
+      normal[i + 1] = sign * vy
+      normal[i + 2] = sign * vz
+      first[g] = i + 1
+    }
   }
 }
 
 async function depthPatches(scan: Scan): Promise<Patches> {
   const { positions, normals } = await roomCloud(scan)
   const size = settings.depthVoxel
-  const cells = new Map<string, number[]>()
-  for (let i = 0; i < positions.length; i += 3) {
-    const key = [0, 1, 2].map((k) => Math.floor(positions[i + k] / size)).join()
-    const cell = cells.get(key) ?? [0, 0, 0, 0, 0, 0, 0]
-    for (let k = 0; k < 3; k++) {
-      cell[k] += positions[i + k]
-      cell[3 + k] += normals[i + k]
-    }
-    cell[6]++
-    cells.set(key, cell)
-  }
+  const { cells, group } = voxelGroups(positions, size)
   const count = cells.size
+  const sums = new Float64Array(7 * count)
+  for (let i = 0; i < positions.length; i += 3) {
+    const s = 7 * group[i / 3]
+    for (let k = 0; k < 3; k++) {
+      sums[s + k] += positions[i + k]
+      sums[s + 3 + k] += normals[i + k]
+    }
+    sums[s + 6]++
+  }
   const at = new Float32Array(3 * count),
     normal = new Float32Array(3 * count)
-  let i = 0
-  for (const cell of cells.values()) {
-    const long = Math.hypot(cell[3], cell[4], cell[5]) || 1
+  for (let j = 0; j < count; j++) {
+    const s = 7 * j
+    const long = Math.hypot(sums[s + 3], sums[s + 4], sums[s + 5]) || 1
     for (let k = 0; k < 3; k++) {
-      at[i + k] = cell[k] / cell[6]
-      normal[i + k] = cell[3 + k] / long
+      at[3 * j + k] = sums[s + k] / sums[s + 6]
+      normal[3 * j + k] = sums[s + 3 + k] / long
     }
-    i += 3
   }
   steadyNormals(at, normal)
   return {
@@ -467,8 +511,8 @@ async function depthPatches(scan: Scan): Promise<Patches> {
     section: new Int32Array(count).fill(-1),
     triangle: new Int32Array(count).fill(-1),
     hits: new Uint32Array(count),
-    views: new Uint8Array(0),
-    stride: 0,
+    views: [],
+    row: new Uint32Array(0),
     step: 1,
   }
 }
@@ -478,6 +522,7 @@ type Block = {
   half: number[]
   ids: Int32Array
   spots: Float32Array
+  masks: ViewMask[]
 }
 
 function blocksOf(p: Patches): Block[] {
@@ -507,6 +552,7 @@ function blocksOf(p: Patches): Block[] {
       half: low.map((v, k) => (high[k] - v) / 2 + 0.01),
       ids: Int32Array.from(ids),
       spots,
+      masks: [],
     }
   })
 }
@@ -530,8 +576,8 @@ function outOfView({ at, half }: Block, m: number[], planes: number[][]) {
 async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays> {
   p.step = Math.max(1, Math.ceil((p.count * scan.frames.length) / settings.mostChecks))
   const frames = scan.frames.flatMap((frame, index) => (index % p.step ? [] : [frame]))
-  p.stride = Math.ceil(frames.length / 8)
-  p.views = new Uint8Array(p.count * p.stride)
+  p.views = new Array(p.count)
+  p.row = new Uint32Array(p.count)
   p.hits.fill(0)
   const pixels = frames.reduce((n, f) => n + f.width * f.height, 0)
   const every = Math.max(1, Math.ceil(pixels / settings.rays))
@@ -570,11 +616,13 @@ async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays
       plane(4, -fy * sy, cy * sy + 0.5),
       plane(4, fy * sy, h - 0.5 - cy * sy),
     ]
-    const byte = index >> 3,
-      bit = 1 << (index & 7)
+    const first = index & ~31,
+      bit = 1 << (index & 31)
     for (const block of blocks) {
       if (outOfView(block, m, planes)) continue
-      const { ids, spots } = block
+      const { ids, spots, masks } = block
+      const last = masks[masks.length - 1]
+      let bits = last?.first === first ? last.bits : null
       for (let n = 0; n < ids.length; n++) {
         const dx = spots[6 * n] - m[12],
           dy = spots[6 * n + 1] - m[13],
@@ -596,7 +644,11 @@ async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays
         if (facing < 0.08 || gap > allowed()) continue
         const i = ids[n]
         p.hits[i]++
-        p.views[i * p.stride + byte] |= bit
+        if (!bits) {
+          bits = new Uint32Array(ids.length)
+          masks.push({ first, bits })
+        }
+        bits[n] |= bit
       }
     }
     for (let j = (index * 7) % every; j < w * h; j += every) {
@@ -609,6 +661,12 @@ async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays
         rays.end[3 * rays.count + k] = m[k] * x + m[4 + k] * y - m[8 + k] * d + m[12 + k]
       }
       rays.count++
+    }
+  }
+  for (const { ids, masks } of blocks) {
+    for (let n = 0; n < ids.length; n++) {
+      p.views[ids[n]] = masks
+      p.row[ids[n]] = n
     }
   }
   return rays
@@ -761,7 +819,7 @@ const pointOn = (line: Line, t: number): Flat => [
   line.normal[1] * line.offset + line.along[1] * t,
 ]
 
-function fitLine(p: Patches, ids: number[], weight: (i: number) => number, facing: Flat): Line | null {
+function fitLine(p: Patches, ids: Uint32Array, weight: (i: number) => number, facing: Flat): Line | null {
   let total = 0,
     mx = 0,
     mz = 0
@@ -791,8 +849,8 @@ function fitLine(p: Patches, ids: number[], weight: (i: number) => number, facin
   return { normal, along: [normal[1], -normal[0]], offset: mx * normal[0] + mz * normal[1] }
 }
 
-function passes(rays: Rays, line: Line) {
-  const list: Flat[] = []
+function passes(rays: Rays, line: Line, buffer: Float64Array) {
+  let used = 0
   for (let i = 0; i < 3 * rays.count; i += 3) {
     const from = across(line, rays.eye[i], rays.eye[i + 2]),
       to = across(line, rays.end[i], rays.end[i + 2])
@@ -801,9 +859,10 @@ function passes(rays: Rays, line: Line) {
     const x = rays.eye[i] + s * (rays.end[i] - rays.eye[i]),
       y = rays.eye[i + 1] + s * (rays.end[i + 1] - rays.eye[i + 1]),
       z = rays.eye[i + 2] + s * (rays.end[i + 2] - rays.eye[i + 2])
-    list.push([x * line.along[0] + z * line.along[1], y])
+    buffer[used++] = x * line.along[0] + z * line.along[1]
+    buffer[used++] = y
   }
-  return list
+  return buffer.subarray(0, used)
 }
 
 function meeting(line: Line, at: number, other: Wall) {
@@ -839,7 +898,7 @@ function beyondWall(walls: Wall[], x: number, z: number, reach: number, margin =
   })
 }
 
-function standingRuns(p: Patches, ids: number[], line: Line, crossings: Flat[], bottom: number) {
+function standingRuns(p: Patches, ids: number[], line: Line, crossings: Float64Array, bottom: number) {
   const weight = (i: number) => p.area[i] * (p.label[i] === label.wall ? settings.wallLabelWeight : 1)
   const raised = ids.filter((i) => p.at[3 * i + 1] > bottom + settings.skirting)
   if (!raised.length) return []
@@ -872,11 +931,13 @@ function standingRuns(p: Patches, ids: number[], line: Line, crossings: Flat[], 
     })
 }
 
-function throughGap(crossings: Flat[], from: number, to: number, bottom: number) {
+function throughGap(crossings: Float64Array, from: number, to: number, bottom: number) {
   const slots = Math.max(1, Math.round((to - from) / 0.1))
   const seen = new Set<number>()
   let count = 0
-  for (const [t, y] of crossings) {
+  for (let i = 0; i < crossings.length; i += 2) {
+    const t = crossings[i],
+      y = crossings[i + 1]
     if (t <= from || t >= to || y < bottom + 0.1 || y > bottom + 2.1) continue
     count++
     seen.add(Math.floor(((t - from) / (to - from)) * slots))
@@ -884,36 +945,81 @@ function throughGap(crossings: Flat[], from: number, to: number, bottom: number)
   return count >= 12 && seen.size >= slots * 0.25
 }
 
+type PatchRange = { start: number; end: number; x: number; z: number; dx: number; dz: number }
+
+function rangesOf(p: Patches, ids: number[]) {
+  const ranges: PatchRange[] = []
+  for (let start = 0; start < ids.length; start += 64) {
+    const end = Math.min(start + 64, ids.length)
+    let x0 = Infinity,
+      x1 = -Infinity,
+      z0 = Infinity,
+      z1 = -Infinity
+    for (let n = start; n < end; n++) {
+      const i = 3 * ids[n]
+      x0 = Math.min(x0, p.at[i])
+      x1 = Math.max(x1, p.at[i])
+      z0 = Math.min(z0, p.at[i + 2])
+      z1 = Math.max(z1, p.at[i + 2])
+    }
+    ranges.push({
+      start,
+      end,
+      x: (x0 + x1) / 2,
+      z: (z0 + z1) / 2,
+      dx: (x1 - x0) / 2 + hair,
+      dz: (z1 - z0) / 2 + hair,
+    })
+  }
+  return ranges
+}
+
+function radiusOn(range: PatchRange, axis: Flat) {
+  return range.dx * Math.abs(axis[0]) + range.dz * Math.abs(axis[1])
+}
+
 function findWalls(
   p: Patches,
   seen: number[],
   rays: Rays,
   bottom: number,
-  barred: Set<number>,
+  barred: Uint8Array,
   covers: Cover[],
 ) {
-  const upright = seen.filter(
-    (i) =>
+  const candidates = new Uint32Array(seen.length)
+  let count = 0
+  for (const i of seen)
+    if (
       Math.abs(p.normal[3 * i + 1]) < 0.35 &&
       p.label[i] !== label.floor &&
       p.label[i] !== label.ceiling &&
-      !(barred.size && barred.has(i)),
-  )
+      !barred[i]
+    )
+      candidates[count++] = i
   const walls: Wall[] = []
   const taken = new Uint8Array(p.count)
-  if (!upright.length) return { walls, taken }
+  if (!count) return { walls, taken }
   const votesFor = [0.3, 1, 0, 0, 0, 0, 1, 0.6]
   const fitsFor = [0.1, 1, 0, 0, 0, 0, 0.1, 0.1]
   const weight = (i: number) => p.area[i] * (votesFor[p.label[i]] ?? 0.3)
   const pull = (i: number) => p.area[i] * (fitsFor[p.label[i]] ?? 0.1)
-  const labelledArea = upright.reduce((n, i) => n + (p.label[i] === label.wall ? p.area[i] : 0), 0)
-  const middle: Flat = [0, 2].map(
-    (k) => upright.reduce((n, i) => n + p.at[3 * i + k], 0) / upright.length,
-  ) as Flat
-  const reach = upright.reduce(
-    (n, i) => Math.max(n, Math.hypot(p.at[3 * i] - middle[0], p.at[3 * i + 2] - middle[1])),
-    0,
-  )
+  let labelledArea = 0
+  const middle: Flat = [0, 0]
+  const doors: number[] = []
+  for (let n = 0; n < count; n++) {
+    const i = candidates[n]
+    if (p.label[i] === label.wall) labelledArea += p.area[i]
+    if (p.label[i] === label.door) doors.push(i)
+    middle[0] += p.at[3 * i]
+    middle[1] += p.at[3 * i + 2]
+  }
+  middle[0] /= count
+  middle[1] /= count
+  let reach = 0
+  for (let n = 0; n < count; n++) {
+    const i = candidates[n]
+    reach = Math.max(reach, Math.hypot(p.at[3 * i] - middle[0], p.at[3 * i + 2] - middle[1]))
+  }
   const bin = 0.04,
     turns = 180,
     offsets = Math.ceil((2 * reach) / bin) + 4
@@ -938,10 +1044,12 @@ function findWalls(
       votes[at + 1] += w / 2
     }
   }
-  for (const i of upright) vote(i, 1)
-  const open = upright.slice()
+  for (let i = 0; i < count; i++) vote(candidates[i], 1)
+  const nearby = new Uint32Array(count)
+  const inBand = new Uint32Array(count)
   const sheets: (() => void)[] = []
-  for (let round = 0; round < 60 && open.length; round++) {
+  const buffer = new Float64Array(2 * rays.count)
+  for (let round = 0; round < 60 && count; round++) {
     let peak = 0
     for (let k = 1; k < votes.length; k++) if (votes[k] > votes[peak]) peak = k
     if (votes[peak] < 0.12) break
@@ -954,23 +1062,29 @@ function findWalls(
     }
     const seed = line
     const search = 0.35
-    const nearby: number[] = []
-    for (const i of open)
-      if (Math.abs(across(seed, p.at[3 * i], p.at[3 * i + 2])) < search) nearby.push(i)
+    let close = 0
+    for (let j = 0; j < count; j++) {
+      const i = candidates[j]
+      if (Math.abs(across(seed, p.at[3 * i], p.at[3 * i + 2])) < search) nearby[close++] = i
+    }
     const near = (band: number, cosine: number) => {
       const [nx, nz] = line.normal
       const drift =
         Math.abs(across(line, ...middle) - across(seed, ...middle)) +
         reach * Math.hypot(nx - seed.normal[0], nz - seed.normal[1])
-      const candidates = band + drift + hair < search ? nearby : open
-      const ids: number[] = []
-      for (const i of candidates)
+      const narrow = band + drift + hair < search
+      const list = narrow ? nearby : candidates
+      const length = narrow ? close : count
+      let n = 0
+      for (let j = 0; j < length; j++) {
+        const i = list[j]
         if (
           Math.abs(across(line, p.at[3 * i], p.at[3 * i + 2])) < band &&
           p.normal[3 * i] * nx + p.normal[3 * i + 2] * nz > cosine
         )
-          ids.push(i)
-      return ids
+          inBand[n++] = i
+      }
+      return inBand.subarray(0, n)
     }
     for (const band of [0.12, 0.09, settings.wallBand, settings.wallBand])
       line = fitLine(p, near(band, 0.85), pull, line.normal) ?? line
@@ -990,21 +1104,21 @@ function findWalls(
         pull,
         line.normal,
       ) ?? line
-    const ids = near(settings.wallBand, 0.7)
+    const ids = Array.from(near(settings.wallBand, 0.7))
     if (!ids.length) {
       votes[peak] = 0
       continue
     }
     let removed = 0
-    for (let k = 0; k < open.length; k++) {
-      const i = open[k]
+    for (let k = 0; k < count; k++) {
+      const i = candidates[k]
       if (removed < ids.length && i === ids[removed]) {
         vote(i, -1)
         removed++
-      } else open[k - removed] = i
+      } else candidates[k - removed] = i
     }
-    open.length -= removed
-    const crossings = passes(rays, line)
+    count -= removed
+    const crossings = passes(rays, line, buffer)
     const pieces = standingRuns(p, ids, line, crossings, bottom)
     const groups: Part[][] = []
     for (const [from, to] of pieces) {
@@ -1046,7 +1160,7 @@ function findWalls(
       )
       const labelled = known >= settings.wallLabelled * area
       if (seenLength < settings.wallLength || high - low < settings.wallHeight) continue
-      const build = (labelled: boolean) => {
+      const build = (labelled: boolean, crossings: Float64Array) => {
         const twin = walls.find(
           (wall) =>
             wall.normal[0] * line.normal[0] + wall.normal[1] * line.normal[1] > 0.98 &&
@@ -1065,10 +1179,12 @@ function findWalls(
         )
         const sigma = p.from === 'depth' ? settings.depthEdgeSigma : settings.edgeSigma
         const end = (at: number, direction: number): WallEnd => {
-          const beyond = crossings.filter(([t, y]) => {
-            const d = (t - at) * direction
-            return d > 0.05 && d < 0.4 && y > bottom + 0.1 && y < high
-          }).length
+          let beyond = 0
+          for (let i = 0; i < crossings.length && beyond < 20; i += 2) {
+            const d = (crossings[i] - at) * direction,
+              y = crossings[i + 1]
+            if (d > 0.05 && d < 0.4 && y > bottom + 0.1 && y < high) beyond++
+          }
           return { at, sigma: Math.max(sigma, spread), is: beyond >= 20 ? 'edge' : 'open' }
         }
         walls.push({
@@ -1087,7 +1203,10 @@ function findWalls(
         })
       }
       if (!labelled) {
-        const past = crossings.filter(([t, y]) => t > from && t < to && y > low && y < high).length
+        let past = 0
+        for (let i = 0; i < crossings.length; i += 2)
+          if (crossings[i] > from && crossings[i] < to && crossings[i + 1] > low && crossings[i + 1] < high)
+            past++
         let on = 0
         for (let i = 0; i < 3 * rays.count; i += 3) {
           const t = rays.end[i] * line.along[0] + rays.end[i + 2] * line.along[1]
@@ -1100,20 +1219,21 @@ function findWalls(
           seenLength < (labelledArea > 1 ? 2 : 1)
         ) {
           const doors = own.reduce((n, i) => n + (p.label[i] === label.door ? p.area[i] : 0), 0)
-          if (high - low > settings.sheetHeight && high - bottom > settings.sheetTop)
+          if (high - low > settings.sheetHeight && high - bottom > settings.sheetTop) {
+            const saved = crossings.slice()
             sheets.push(() => {
               const meets = [from, to].every((at) => walls.some((wall) => meeting(line, at, wall) !== null))
               const named = known + doors >= settings.wallLabelled * area
-              if (meets && (named || !standsBefore(line, from, to, hullsOf(walls)))) build(named)
+              if (meets && (named || !standsBefore(line, from, to, hullsOf(walls)))) build(named, saved)
             })
+          }
           continue
         }
       }
-      build(labelled)
+      build(labelled, crossings)
     }
   }
   for (const sheet of sheets) sheet()
-  const doors = upright.filter((i) => p.label[i] === label.door && !taken[i])
   for (const wall of walls)
     for (const i of doors) {
       const d = across(wall, p.at[3 * i], p.at[3 * i + 2]),
@@ -1250,13 +1370,15 @@ function namedBehind(p: Patches, seen: number[], wall: Wall) {
     const t = x * wall.along[0] + z * wall.along[1],
       d = across(wall, x, z)
     const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
-    if (facing > 0.95 && d < -settings.sameWall && t > wall.low.at - 1 && t < wall.high.at + 1)
+    if (facing > 0.95 && d < -settings.sameWall && t > wall.low.at - 1 && t < wall.high.at + 1) {
       area += p.area[i]
+      if (area > settings.namedArea) return true
+    }
   }
-  return area > settings.namedArea
+  return false
 }
 
-function recessesOf(p: Patches, seen: number[], hull: Hull) {
+function recessesOf(p: Patches, seen: number[], hull: Hull, ranges: PatchRange[]) {
   const parts = hull.walls
     .flatMap((wall) =>
       wall.parts.filter((part) => part.status === 'observed').map((part) => ({ wall, part })),
@@ -1275,13 +1397,21 @@ function recessesOf(p: Patches, seen: number[], hull: Hull) {
       [to, -1],
     ].map(([edge, sign]) => {
       const bins = new Map<number, number>()
-      for (const i of seen) {
-        const x = p.at[3 * i],
-          z = p.at[3 * i + 2]
-        const facing = (p.normal[3 * i] * hull.along[0] + p.normal[3 * i + 2] * hull.along[1]) * sign
-        if (facing < 0.7 || Math.abs(x * hull.along[0] + z * hull.along[1] - edge) > 0.15) continue
-        const k = Math.floor(-across(hull, x, z) / 0.1)
-        bins.set(k, (bins.get(k) ?? 0) + p.area[i])
+      for (const range of ranges) {
+        if (
+          Math.abs(range.x * hull.along[0] + range.z * hull.along[1] - edge) >
+          0.15 + radiusOn(range, hull.along)
+        )
+          continue
+        for (let n = range.start; n < range.end; n++) {
+          const i = seen[n]
+          const x = p.at[3 * i],
+            z = p.at[3 * i + 2]
+          const facing = (p.normal[3 * i] * hull.along[0] + p.normal[3 * i + 2] * hull.along[1]) * sign
+          if (facing < 0.7 || Math.abs(x * hull.along[0] + z * hull.along[1] - edge) > 0.15) continue
+          const k = Math.floor(-across(hull, x, z) / 0.1)
+          bins.set(k, (bins.get(k) ?? 0) + p.area[i])
+        }
       }
       let deep = 0
       while ((bins.get(deep) ?? 0) > 0.03 || (bins.get(deep + 1) ?? 0) > 0.03) deep++
@@ -1322,21 +1452,31 @@ const wentPast = (hull: Hull, eyes: XYZ[]) =>
     return across(hull, x, z) < -0.1 && t > hull.low && t < hull.high
   })
 
-function beyondHulls(p: Patches, seen: number[], walls: Wall[], eyes: XYZ[], hidden: Uint8Array) {
-  const outside = new Map<number, Hull>()
-  if (!eyes.length) return outside
+type Outside = Map<Hull, number[]>
+
+function beyondHulls(
+  p: Patches,
+  seen: number[],
+  walls: Wall[],
+  eyes: XYZ[],
+  hidden: Uint8Array,
+  outside: Outside,
+) {
+  if (!eyes.length) return
+  const ranges = rangesOf(p, seen)
   for (const own of hullsOf(walls)) {
     const hull = { ...own, low: reachOut(own, walls, 'low'), high: reachOut(own, walls, 'high') }
     if (wentPast(hull, eyes)) continue
+    const ids: number[] = []
     const tall = hull.top - hull.bottom > 1.6
     const distances = eyes.map(([x, , z]) => across(hull, x, z))
     const through = (i: number, x: number, y: number, z: number, d: number) => {
       let needed = Math.ceil(0.9 * p.hits[i]),
         spare = p.hits[i] - needed
-      const start = i * p.stride
-      for (let byte = 0; byte < p.stride; byte++) {
-        for (let bits = p.views[start + byte]; bits; bits &= bits - 1) {
-          const n = 8 * byte + 31 - Math.clz32(bits & -bits)
+      const row = p.row[i]
+      for (const mask of p.views[i]) {
+        for (let bits = mask.bits[row]; bits; bits &= bits - 1) {
+          const n = mask.first + 31 - Math.clz32(bits & -bits)
           const from = distances[n]
           if (from > 0) {
             const [ex, ey, ez] = eyes[n]
@@ -1353,31 +1493,35 @@ function beyondHulls(p: Patches, seen: number[], walls: Wall[], eyes: XYZ[], hid
       return false
     }
     let recesses: ReturnType<typeof recessesOf> | undefined
-    for (const i of seen) {
-      if (hidden[i]) continue
-      const x = p.at[3 * i],
-        z = p.at[3 * i + 2]
-      const d = across(hull, x, z)
-      const leaf = p.label[i] === label.door || p.label[i] === label.window
-      const level = p.normal[3 * i + 1] > 0.7
-      if (d >= -(level ? 0.03 : leaf ? settings.leafDepth : settings.beyond)) continue
-      if (!through(i, x, p.at[3 * i + 1], z, d)) continue
-      recesses ??= recessesOf(p, seen, hull)
-      const t = x * hull.along[0] + z * hull.along[1]
-      const slack = level ? 0 : 0.2
-      if (recesses.some((r) => r.depth && t > r.from - 0.15 && t < r.to + 0.15 && -d < r.depth + slack))
-        continue
-      hidden[i] = 1
-      outside.set(i, hull)
+    for (const range of ranges) {
+      if (across(hull, range.x, range.z) - radiusOn(range, hull.normal) >= -0.03) continue
+      for (let n = range.start; n < range.end; n++) {
+        const i = seen[n]
+        if (hidden[i]) continue
+        const x = p.at[3 * i],
+          z = p.at[3 * i + 2]
+        const d = across(hull, x, z)
+        const leaf = p.label[i] === label.door || p.label[i] === label.window
+        const level = p.normal[3 * i + 1] > 0.7
+        if (d >= -(level ? 0.03 : leaf ? settings.leafDepth : settings.beyond)) continue
+        if (!through(i, x, p.at[3 * i + 1], z, d)) continue
+        recesses ??= recessesOf(p, seen, hull, ranges)
+        const t = x * hull.along[0] + z * hull.along[1]
+        const slack = level ? 0 : 0.2
+        if (recesses.some((r) => r.depth && t > r.from - 0.15 && t < r.to + 0.15 && -d < r.depth + slack))
+          continue
+        hidden[i] = 1
+        ids.push(i)
+      }
     }
+    if (ids.length) outside.set(hull, ids)
   }
-  return outside
 }
 
 function settleWalls(p: Patches, seen: number[], rays: Rays, bottom: number, eyes: XYZ[]) {
-  const barred = new Set<number>()
+  const barred = new Uint8Array(p.count)
   const covers: Cover[] = []
-  const outside = new Map<number, Hull>()
+  const outside: Outside = new Map()
   const hidden = new Uint8Array(p.count)
   let inside = seen
   for (let pass = 0; ; pass++) {
@@ -1396,13 +1540,13 @@ function settleWalls(p: Patches, seen: number[], rays: Rays, bottom: number, eye
     )
     for (const { normal, along, offset, low, high, ids, leaves } of fronts) {
       covers.push({ normal, along, offset, low: low.at, high: high.at })
-      for (const i of [...ids, ...leaves]) barred.add(i)
+      for (const i of ids) barred[i] = 1
+      for (const i of leaves) barred[i] = 1
     }
     if (fronts.length && pass < 12) continue
-    const more =
-      fronts.length || pass >= 12 ? new Map<number, Hull>() : beyondHulls(p, inside, found.walls, eyes, hidden)
-    if (more.size) {
-      for (const [i, hull] of more) outside.set(i, hull)
+    const before = outside.size
+    if (!fronts.length && pass < 12) beyondHulls(p, inside, found.walls, eyes, hidden, outside)
+    if (outside.size > before) {
       inside = inside.filter((i) => !hidden[i])
       continue
     }
@@ -1461,20 +1605,21 @@ function stopAtHull(wall: Wall, side: 'low' | 'high', hulls: Set<Hull>) {
   return false
 }
 
-function markCrossings(p: Patches, walls: Wall[], outside: Map<number, Hull>) {
-  const hulls = new Set(outside.values())
+function markCrossings(p: Patches, walls: Wall[], outside: Outside) {
+  const hulls = new Set(outside.keys())
   for (const wall of walls)
     for (const side of ['low', 'high'] as const) {
       const sign = side === 'low' ? -1 : 1
       if (stopAtHull(wall, side, hulls)) continue
       let area = 0
-      for (const i of outside.keys()) {
-        const x = p.at[3 * i],
-          z = p.at[3 * i + 2]
-        const past = (x * wall.along[0] + z * wall.along[1] - wall[side].at) * sign
-        const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
-        if (past > 0 && past < 2 && facing > 0.7 && Math.abs(across(wall, x, z)) < 0.1) area += p.area[i]
-      }
+      for (const ids of outside.values())
+        for (const i of ids) {
+          const x = p.at[3 * i],
+            z = p.at[3 * i + 2]
+          const past = (x * wall.along[0] + z * wall.along[1] - wall[side].at) * sign
+          const facing = p.normal[3 * i] * wall.normal[0] + p.normal[3 * i + 2] * wall.normal[1]
+          if (past > 0 && past < 2 && facing > 0.7 && Math.abs(across(wall, x, z)) < 0.1) area += p.area[i]
+        }
       if (area < 0.1) continue
       const [x, z] = pointOn(wall, wall[side].at)
       const met = walls
@@ -1772,15 +1917,30 @@ function splitAtNecks(cells: Set<number>, columns: number, through: Uint8Array):
   })
 }
 
-function joinLevel(p: Patches, chosen: number[], all: number[], level: number, rays: Rays, plot: Plot) {
+function coverAbove(p: Patches, all: number[], plot: Plot) {
+  const columns = new Map<number, number[]>()
+  for (const i of all) {
+    const y = p.at[3 * i + 1]
+    for (const k of touched(p, i, plot)) {
+      const heights = columns.get(k)
+      if (!heights) columns.set(k, [y])
+      else if (heights[heights.length - 1] !== y) heights.push(y)
+    }
+  }
+  return (index: number, level: number) => columns.get(index)?.some((y) => y - level > 0.02 && y - level < 1)
+}
+
+function joinLevel(
+  p: Patches,
+  chosen: number[],
+  covered: ReturnType<typeof coverAbove>,
+  level: number,
+  rays: Rays,
+  plot: Plot,
+) {
   const { columns } = plot
   const size = columns * plot.rows
-  const covered = new Uint8Array(size),
-    through = new Uint8Array(size)
-  for (const i of all) {
-    const y = p.at[3 * i + 1] - level
-    if (y > 0.02 && y < 1) for (const k of touched(p, i, plot)) covered[k] = 1
-  }
+  const through = new Uint8Array(size)
   crossingLevel(rays, level, (x, z) => {
     const k = plot.cell(x, z)
     if (k >= 0 && through[k] < 255) through[k]++
@@ -1840,7 +2000,7 @@ function joinLevel(p: Patches, chosen: number[], all: number[], level: number, r
           break
         }
         if (y === undefined ? through[at] > 1 : y < own - settings.ledge) break
-        if (y === undefined && !covered[at] && ++blank > blanks) break
+        if (y === undefined && !covered(at, level) && ++blank > blanks) break
         between.push(at)
       }
     }
@@ -1915,6 +2075,7 @@ function findTops(p: Patches, all: number[], rays: Rays, floor: number) {
   if (!level.length) return { tops, part, plot: null }
   const plot = new Plot(p, all)
   const heights = smoothHeights(p, level, plot)
+  const covered = coverAbove(p, all, plot)
   const left = new Set(level)
   const areaOf = (ids: number[]) => ids.reduce((n, i) => n + p.area[i], 0)
   const near = (y: number) =>
@@ -1929,7 +2090,7 @@ function findTops(p: Patches, all: number[], rays: Rays, floor: number) {
     const [peak, most] = [...bins].reduce((a, b) => (b[1] > a[1] ? b : a))
     if (most < settings.topArea) break
     const y = (peak + 0.5) * 0.01
-    const groups = joinLevel(p, near(y), all, y, rays, plot)
+    const groups = joinLevel(p, near(y), covered, y, rays, plot)
     for (const first of groups.sort((a, b) => areaOf(b.ids) - areaOf(a.ids))) {
       let group = first
       const own = first.ids.filter((i) => left.has(i))
@@ -1938,7 +2099,7 @@ function findTops(p: Patches, all: number[], rays: Rays, floor: number) {
         if (Math.abs(mid - y) > 0.004) {
           const mine = new Set(own)
           const shared = (ids: number[]) => ids.reduce((n, i) => n + (mine.has(i) ? p.area[i] : 0), 0)
-          group = joinLevel(p, near(mid), all, mid, rays, plot).reduce((a, b) =>
+          group = joinLevel(p, near(mid), covered, mid, rays, plot).reduce((a, b) =>
             shared(b.ids) > shared(a.ids) ? b : a,
           )
         }
@@ -2081,7 +2242,8 @@ function clumpOf(p: Patches, kind: number, ids: number[], yaw: number): Clump {
 }
 
 function byTop(p: Patches, ids: number[], plot: Plot | null): number[][] {
-  const numbers = new Set(ids.map((i) => p.part?.[i] ?? -1))
+  const numbers = new Set<number>()
+  for (const i of ids) numbers.add(p.part?.[i] ?? -1)
   const tops = [...numbers].flatMap((n) => {
     const top = p.tops?.[n]
     return top && top.kind === 1 && top.area >= settings.ownTop ? [top] : []
@@ -2103,7 +2265,13 @@ function byTop(p: Patches, ids: number[], plot: Plot | null): number[][] {
     for (const [n, top] of tops.entries()) {
       const inside = top.cells.has(plot.cell(x, z))
       const above = y > top.level + 0.04
-      const away = inside ? 0 : Math.min(...spots[n].map((spot) => Math.hypot(spot[0] - x, spot[1] - z)))
+      let away = inside ? 0 : Infinity
+      if (!inside)
+        for (const spot of spots[n]) {
+          const dx = spot[0] - x,
+            dz = spot[1] - z
+          if (Math.abs(dx) < away && Math.abs(dz) < away) away = Math.min(away, Math.hypot(dx, dz))
+        }
       const cost = away + (above ? 1 + y - top.level : 0.01 * (top.level - y))
       if (cost < least) {
         best = n
@@ -2117,54 +2285,53 @@ function byTop(p: Patches, ids: number[], plot: Plot | null): number[][] {
 
 function clumpsOf(p: Patches, ids: number[], yaw: number, plot: Plot | null, unlabelled = false): Clump[] {
   const { voxel } = settings
-  type Cell = {
-    key: [number, number, number]
-    top: number
-    ids: number[]
-    areas: Float64Array
-    kind: number
-    parent: number
-  }
+  type Cell = { top: number; ids: number[]; areas: number[]; kind: number; parent: number }
+  type Place = { loose: number; cells: number[]; areas: number[] }
   const kinds = [0, 0, 0, 0, 1, 2, 0, 3]
   const cells: Cell[] = []
-  const index = new Map<number, number>()
-  const keyOf = (x: number, y: number, z: number) => ((x + 4096) * 8192 + y + 4096) * 8192 + z + 4096
   const topCells = new Map<number, number>()
-  const places = new Map<number, { areas: Float64Array; cells: number[] }>()
+  const places = new Map<number | string, Place>()
+  const coordinate = (i: number, k: number) => Math.floor(p.at[3 * i + k] / voxel)
   for (const i of ids) {
-    const key = [0, 1, 2].map((k) => Math.floor(p.at[3 * i + k] / voxel)) as Cell['key']
+    const key = voxelKey(coordinate(i, 0), coordinate(i, 1), coordinate(i, 2))
     const top = unlabelled ? -1 : (p.part?.[i] ?? -1)
     const named = top < 0 ? (kinds[p.label[i]] ?? 0) : (p.tops?.[top].kind ?? 0)
     const kind = unlabelled ? 0 : named
-    const place = places.get(keyOf(...key)) ?? { areas: new Float64Array(4), cells: [] }
-    places.set(keyOf(...key), place)
-    let at = top < 0 ? index.get(keyOf(...key)) : topCells.get(top)
-    if (at === undefined) {
+    let place = places.get(key)
+    if (!place) {
+      place = { loose: -1, areas: [0, 0, 0, 0], cells: [] }
+      places.set(key, place)
+    }
+    let at = top < 0 ? place.loose : (topCells.get(top) ?? -1)
+    if (at < 0) {
       at = cells.length
-      if (top < 0) index.set(keyOf(...key), at)
+      if (top < 0) place.loose = at
       else topCells.set(top, at)
-      cells.push({ key, top, ids: [], areas: new Float64Array(4), kind, parent: at })
+      cells.push({ top, ids: [], areas: [0, 0, 0, 0], kind, parent: at })
     }
     if (!place.cells.includes(at)) place.cells.push(at)
     cells[at].ids.push(i)
     cells[at].areas[kind] += p.area[i]
     place.areas[kind] += p.area[i]
   }
-  const around = ([kx, ky, kz]: Cell['key']) => {
-    const list: { areas: Float64Array; cells: number[] }[] = []
+  const around = (i: number) => {
+    const kx = coordinate(i, 0),
+      ky = coordinate(i, 1),
+      kz = coordinate(i, 2)
+    const list: Place[] = []
     for (let x = -1; x <= 1; x++)
       for (let y = -1; y <= 1; y++)
         for (let z = -1; z <= 1; z++) {
-          const place = places.get(keyOf(kx + x, ky + y, kz + z))
+          const place = places.get(voxelKey(kx + x, ky + y, kz + z))
           if (place) list.push(place)
         }
     return list
   }
-  const most = (areas: Float64Array) => areas.indexOf(Math.max(...areas))
-  const neighbours = cells.map((cell) => (cell.top < 0 ? around(cell.key) : []))
+  const most = (areas: number[]) => areas.indexOf(Math.max(...areas))
+  const neighbours = cells.map((cell) => (cell.top < 0 ? around(cell.ids[0]) : []))
   for (const [n, cell] of cells.entries()) {
     if (cell.top >= 0) continue
-    const areas = new Float64Array(4)
+    const areas = [0, 0, 0, 0]
     for (const place of neighbours[n]) for (let k = 0; k < 4; k++) areas[k] += place.areas[k]
     const own = most(cell.areas)
     cell.kind = areas[own] < 0.3 * areas.reduce((a, b) => a + b, 0) ? most(areas) : own
@@ -2183,8 +2350,7 @@ function clumpsOf(p: Patches, ids: number[], yaw: number, plot: Plot | null, unl
   const topList = [...topCells.values()]
   for (const n of topList)
     for (const i of cells[n].ids) {
-      const key = [0, 1, 2].map((k) => Math.floor(p.at[3 * i + k] / voxel)) as Cell['key']
-      for (const place of around(key))
+      for (const place of around(i))
         for (const other of place.cells) {
           if (cells[other].kind !== cells[n].kind || root(other) === root(n)) continue
           if (cells[other].top >= 0 && cells[n].kind === 1) continue
@@ -2249,12 +2415,6 @@ function joinClumps(p: Patches, clumps: Clump[], yaw: number) {
       for (let large = 0; large < small && !changed; large++) {
         const a = clumps[large],
           b = clumps[small]
-        if (a.kind === 1 && b.kind === 1) {
-          const one = mainTop(p, a.ids, 1),
-            two = mainTop(p, b.ids, 1)
-          const large = one && two && Math.min(one.area, two.area) >= settings.ownTop
-          if (large && Math.abs(one.level - two.level) > settings.sameLevel) continue
-        }
         const inside = overlap(b.box, a.box)
         const within = b.top <= a.top + 0.03 && b.bottom >= a.bottom - 0.4
         const lid =
@@ -2265,6 +2425,12 @@ function joinClumps(p: Patches, clumps: Clump[], yaw: number) {
             ? Math.max(inside, overlap(a.box, b.box)) >= 0.5
             : inside >= 0.7 && within && (a.kind === 0 || b.kind === 0 || b.area < 0.25 * a.area))
         if (!joins) continue
+        if (a.kind === 1 && b.kind === 1) {
+          const one = mainTop(p, a.ids, 1),
+            two = mainTop(p, b.ids, 1)
+          const large = one && two && Math.min(one.area, two.area) >= settings.ownTop
+          if (large && Math.abs(one.level - two.level) > settings.sameLevel) continue
+        }
         const kind = a.kind || (b.area > 0.3 * a.area ? b.kind : 0)
         clumps.splice(small, 1)
         clumps[large] = clumpOf(p, kind, a.ids.concat(b.ids), yaw)
@@ -2863,9 +3029,10 @@ function sourceOf(p: Patches, scan: Scan, ids: number[]) {
       sections.add(p.section[i])
       triangles.add(p.triangle[i])
     }
-    for (let b = 0; b < p.stride; b++) {
-      for (let bits = p.views[i * p.stride + b]; bits; bits &= bits - 1) {
-        const n = 8 * b + 31 - Math.clz32(bits & -bits)
+    const row = p.row[i]
+    for (const mask of p.views[i] ?? []) {
+      for (let bits = mask.bits[row]; bits; bits &= bits - 1) {
+        const n = mask.first + 31 - Math.clz32(bits & -bits)
         frames[n * p.step]++
       }
     }
@@ -3028,19 +3195,22 @@ function openingsOf(p: Patches, wall: Wall, seen: number[]) {
   })
 }
 
-function gapsOf(wall: Wall, crossings: Flat[], bottom: number) {
-  return wall.parts
-    .filter((part) => part.status === 'opening')
-    .map(({ from, to }) => {
-      const inside = crossings.filter(([t, y]) => t > from && t < to && y > bottom + 0.1 && y < bottom + 2.1)
-      const [first, last] = quantiles(
-        inside.map(([t]): Flat => [t, 1]),
-        [0.01, 0.99],
-      )
-      const hidden = first - from > 0.12 || to - last > 0.12
-      const { sigma } = wall.low
-      return { from, to, sigma, clear: hidden ? last - first : undefined }
-    })
+function gapsOf(wall: Wall, rays: Rays, buffer: Float64Array, bottom: number) {
+  const openings = wall.parts.filter((part) => part.status === 'opening')
+  if (!openings.length) return []
+  const crossings = passes(rays, wall, buffer)
+  return openings.map(({ from, to }) => {
+    const inside: Flat[] = []
+    for (let i = 0; i < crossings.length; i += 2) {
+      const t = crossings[i],
+        y = crossings[i + 1]
+      if (t > from && t < to && y > bottom + 0.1 && y < bottom + 2.1) inside.push([t, 1])
+    }
+    const [first, last] = quantiles(inside, [0.01, 0.99])
+    const hidden = first - from > 0.12 || to - last > 0.12
+    const { sigma } = wall.low
+    return { from, to, sigma, clear: hidden ? last - first : undefined }
+  })
 }
 
 async function readRoom(scan: Scan) {
@@ -3214,10 +3384,11 @@ async function readRoom(scan: Scan) {
     counts.set(kind, n)
     return `${kind}-${n}`
   }
+  const buffer = new Float64Array(2 * rays.count)
   const walkedHulls = hullsOf(walls).filter((hull) => wentPast(hull, eyes))
   for (const wall of walls) {
     wall.id = name('wall')
-    const gaps = gapsOf(wall, passes(rays, wall), base)
+    const gaps = gapsOf(wall, rays, buffer, base)
     const walked = walkedHulls.some((hull) => hull.walls.includes(wall))
     wall.openings = [
       ...openingsOf(p, wall, seen),
@@ -3232,9 +3403,10 @@ async function readRoom(scan: Scan) {
   }
   for (const thing of [...furniture, ...items]) thing.id = name(thing.kind)
   const further = new Map<Hull, number>()
-  for (const [i, hull] of outside)
-    if (across(hull, p.at[3 * i], p.at[3 * i + 2]) < -0.3)
-      further.set(hull, (further.get(hull) ?? 0) + p.area[i])
+  for (const [hull, ids] of outside)
+    for (const i of ids)
+      if (across(hull, p.at[3 * i], p.at[3 * i + 2]) < -0.3)
+        further.set(hull, (further.get(hull) ?? 0) + p.area[i])
   const wide = [...further].filter(([, area]) => area > 0.2).map(([hull]) => hull)
   if (wide.length) {
     const past = walls.filter((wall) =>
@@ -3374,10 +3546,11 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     thing.rect.sides = sidesSeen(p, thing, rays, grid)
     reachWall(thing, n, walls, grid)
   }
-  for (const i of outside.keys()) {
-    const k = cellAt(grid, p.at[3 * i], p.at[3 * i + 2])
-    if (k >= 0 && !grid.state[k]) grid.state[k] = cellState.outside
-  }
+  for (const ids of outside.values())
+    for (const i of ids) {
+      const k = cellAt(grid, p.at[3 * i], p.at[3 * i + 2])
+      if (k >= 0 && !grid.state[k]) grid.state[k] = cellState.outside
+    }
   markUnseen(grid, walls)
 
   const measurements: PlanMeasurement[] = []

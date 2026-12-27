@@ -278,7 +278,7 @@ function spread(frames: Pick<Frame, 'pose'>[]) {
 }
 
 export async function readForAlignment(scan: Scan, recordingId: string) {
-  const walk = isWalk(scan) ? await walkFrames(scan, spread, depthColumns) : null
+  const walk = isWalk(scan) ? await walkFrames(scan, { choose: spread, columns: depthColumns }) : null
   const views = walk?.room ?? []
   if (!walk)
     for (const index of spread(scan.frames)) {
