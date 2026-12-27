@@ -15,7 +15,7 @@ import { assemble, sighting } from '../core/rooms.ts'
 import { answerFrames, packPoints, roomCloud, type RoomPage, roomPicture, roomView } from '../core/view.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 import { placesHolding } from './places.ts'
-import { listRooms } from './rooms.ts'
+import { listRooms, settingsFolder } from './rooms.ts'
 
 const help = 'Use ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html].'
 const run = promisify(execFile)
@@ -150,15 +150,15 @@ export async function show(path: string) {
   }
 }
 
-async function cachePath(recordingId: string) {
-  const folder = join(homedir(), 'Library', 'Caches', 'Kumo')
+export async function cachedPage(name: string, useLibrary = true) {
+  const folder = useLibrary && process.env.KUMO_HOME ? join(settingsFolder(), 'pages') : join(homedir(), 'Library', 'Caches', 'Kumo')
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 })
     await chmod(folder, 0o700)
   } catch (e) {
     throw fileRefusal(e, 'output')
   }
-  return join(folder, `${recordingId.replace(/^kumo1-/, '').slice(0, 8)}.html`)
+  return join(folder, `${name}.html`)
 }
 
 export async function open(argv: string[]) {
@@ -175,7 +175,9 @@ export async function open(argv: string[]) {
   for (const answer of values.answer ?? []) saved.push(await readReference(answer, 'a size answer'))
   return withScan(positionals[0], async (scanFile) => {
     const { page, places, placesError, html } = await buildPage(scanFile, saved)
-    const path = wanted === undefined ? await cachePath(scanFile.opened.recordingId) : resolve(wanted)
+    const path = wanted === undefined
+      ? await cachedPage(scanFile.opened.recordingId.replace(/^kumo1-/, '').slice(0, 8), false)
+      : resolve(wanted)
     await place(html, path, wanted === undefined)
     if (wanted === undefined) await show(path)
     return {

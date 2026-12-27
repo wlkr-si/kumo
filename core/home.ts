@@ -807,7 +807,7 @@ function keepLeftWalls(walls: HomeWall[]) {
     }
 }
 
-const floorOf = ({ placement, ground }: Part) => apply(placement.transform, 0, ground, 0)[1]
+export const floorOf = ({ placement, ground }: Part) => apply(placement.transform, 0, ground, 0)[1]
 
 function stands(part: Part, [x, z]: Flat) {
   const ground = floorOf(part)
@@ -2942,7 +2942,7 @@ export type Home = {
   joins: Join[]
 }
 
-function storeyBasis({ plan, eyes }: HomeSource) {
+export function storeyBasis({ plan, eyes }: HomeSource) {
   if (plan.floors.length || plan.heights.floor != null) return 'floor'
   return eyes.length ? 'camera' : 'unknown'
 }

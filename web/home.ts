@@ -1,0 +1,355 @@
+import { unpackHomeSamples } from '../core/homepoints.ts'
+import { homeAngles, homeFrame } from '../core/homeframe.ts'
+import {
+  cameraChange,
+  type CloseUp,
+  type HomePage,
+  type HomePoint,
+  type HomeSelection,
+  selectHome,
+  startHome,
+} from '../core/homeview.ts'
+import { unzipped } from './page.ts'
+import { type CameraState, Scene } from './scene.ts'
+
+const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const say = (id: string, text: string) => {
+  const el = get(id)
+  el.textContent = text
+  el.hidden = !text
+}
+const press = (el: HTMLElement, on: boolean) => el.setAttribute('aria-pressed', String(on))
+const cm = (m: number) => `${(m * 100).toFixed(1)} cm`
+const seconds = (s: number) => `${s.toFixed(1)} s`
+const status = (message: string) => say('message', message)
+const fail = (code: string, message: string) => ({ ok: false as const, code, message })
+const answer = <T extends { ok: true }>(value: T | ReturnType<typeof fail>) =>
+  value.ok
+    ? value
+    : {
+        error: {
+          kind: value.code === 'no_samples' || value.code === 'no_sample' ? 'unavailable' : 'request',
+          code: value.code,
+          message: value.message,
+        },
+      }
+const offline = (error: unknown) => {
+  const problem = fail(
+    'unavailable',
+    error instanceof Error ? error.message : 'Export a new home page and try again.',
+  )
+  status(problem.message)
+  Object.assign(window, {
+    kumo: {
+      kind: 'home',
+      ready: false,
+      error: { kind: 'unavailable', code: problem.code, message: problem.message },
+    },
+  })
+}
+const makeButton = (text: string, click: () => void) => {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = text
+  button.onclick = click
+  return button
+}
+
+async function open() {
+  const page = JSON.parse(get('home-data').textContent || 'null') as HomePage
+  if (page?.kind !== 'kumo-home' || page.version !== 1)
+    throw new Error('Create a home page with ./kumo home and --page.')
+  const data = new Map<string, Uint8Array>()
+  for (const [n, s] of page.sources.entries()) {
+    const el = `points-${n}`
+    const packed = await unzipped(el).catch(() => {
+      throw new Error('These points could not be read. Export the home page again.')
+    })
+    data.set(s.recordingId, unpackHomeSamples(new Uint8Array(await packed.arrayBuffer()), s.count))
+    get(el).remove()
+  }
+  let scene: Scene
+  try {
+    scene = new Scene(get('canvas'), true)
+  } catch {
+    throw new Error('This 3D view needs WebGL 2. Open the file in a browser with hardware graphics enabled.')
+  }
+  scene.onLost = (lost) => status(lost ? 'Graphics paused. Waiting for the browser to restore the view.' : '')
+  const canvas = get('canvas').querySelector('canvas') as HTMLCanvasElement
+  canvas.setAttribute(
+    'aria-label',
+    '3D home. Arrow keys rotate, plus and minus zoom. Click or press Enter to inspect a depth sample.',
+  )
+  const { groups, views, sources } = page
+  const source = (id: string) => sources.find((s) => s.recordingId === id) as HomePage['sources'][number]
+  const groupSelect = get<HTMLSelectElement>('groups')
+  const floors = get('floors')
+  const areas = get('areas')
+  const recordings = get('recordings')
+  const first = startHome(page)
+  let state = first
+  let frame: Extract<ReturnType<typeof homeFrame>, { ok: true }>
+  let point: HomePoint | null = null
+  let rendered = false
+  scene.onFrame = () => {
+    rendered = true
+  }
+
+  document.title = `${page.title} · kumo`
+  say('name', page.title)
+  for (const { group } of groups) groupSelect.add(new Option(`Group ${group}`, String(group)))
+  groupSelect.hidden = groups.length < 2
+  const floorButtons = Array.from({ length: Math.max(...groups.map((g) => g.floors.length)) }, (_, i) => {
+    const button = makeButton(`Floor ${i + 1}`, () => select({ floor: i + 1 }))
+    floors.append(button)
+    return button
+  })
+  const all = makeButton('All', () => select({ floor: null }))
+  floors.append(all)
+  const rows = sources.map((s) => {
+    const id = s.recordingId
+    const row = document.createElement('div')
+    row.className = 'recording'
+    const label = document.createElement('label')
+    const input = document.createElement('input')
+    input.type = 'checkbox'
+    input.style.setProperty('--tint', s.tint)
+    input.onchange = () => {
+      const ids = input.checked ? [...state.sources, id] : state.sources.filter((k) => k !== id)
+      if (!select({ sources: ids }).ok) input.checked = !input.checked
+    }
+    label.append(input, s.name)
+    const total = document.createElement('small')
+    const solo = makeButton('Only', () => {
+      const alone = state.sources.filter((k) => frame.available[k]).length === 1 && state.sources.includes(id)
+      select({ sources: alone ? Object.keys(frame.available) : [id] })
+    })
+    row.append(label, total, solo)
+    recordings.append(row)
+    return { id, input, solo, row, total }
+  })
+
+  const areaButtons = views.map((view, i) => {
+    const button = makeButton('', () => select({ view: view.id }))
+    const img = document.createElement('img')
+    const photo = document.querySelector(`[id^="area-${i}-"]`) as HTMLElement
+    img.alt = ''
+    img.src = `data:image/png;base64,${photo.textContent}`
+    img.style.transform = `rotate(${Number(photo.id.split('-').at(-1))}deg)`
+    photo.remove()
+    const label = document.createElement('span')
+    const score = document.createElement('small')
+    const { beforeMetres, afterMetres } = view.crossCheck
+    score.textContent = `${cm(beforeMetres)} → ${cm(afterMetres)}`
+    const levels = groups[view.group - 1].floors
+    label.textContent = `${levels.length > 1 ? `Floor ${view.floor} · ` : ''}Area ${i + 1}`
+    button.append(img, label, score)
+    areas.append(button)
+    return { view, button }
+  })
+
+  function details(area: CloseUp | undefined) {
+    const group = groups[state.group - 1]
+    const active = state.sources.filter((id) => frame.available[id] > 0).map(source)
+    const possible = Object.values(frame.available).filter((n) => n > 0).length
+    groupSelect.value = String(state.group)
+    get('source').hidden = !active.some((s) => s.synthetic)
+    floors.hidden = group.floors.length < 2 && !area
+    for (const [i, button] of floorButtons.entries()) {
+      button.hidden = i >= group.floors.length
+      press(button, state.floor === i + 1)
+    }
+    press(all, state.floor === null && !area)
+    get('fits').hidden = !area
+    get('leave').hidden = !area
+    get('checks').hidden = !views.some((v) => v.group === state.group)
+    for (const { button, view } of areaButtons) {
+      button.hidden = view.group !== state.group
+      press(button, view.id === state.view)
+    }
+    const full = Object.values(frame.available).reduce((a, b) => a + b, 0)
+    for (const { id, solo, row, input, total } of rows) {
+      input.checked = state.sources.includes(id)
+      row.hidden = !frame.available[id]
+      const alone = active.length === 1 && active[0].recordingId === id
+      const share = (100 * (frame.available[id] ?? 0)) / full
+      total.textContent = share < 0.1 ? '<0.1%' : `${share.toFixed(1)}%`
+      total.title = `${(frame.available[id] ?? 0).toLocaleString()} samples in this area before filtering by recording`
+      input.disabled = alone
+      solo.hidden = possible === 1
+      solo.textContent = alone ? 'Show all' : 'Only'
+      solo.setAttribute('aria-label', alone ? 'Show all recordings' : `Show only ${source(id).name}`)
+    }
+    press(get('cutaway'), state.cut)
+    press(get('whole'), state.placement === 'home')
+    press(get('local'), state.placement === 'local')
+    press(get('colour'), state.look === 'colour')
+    press(get('tint'), state.look === 'source')
+    const suffix = active.length === 1 ? ' recording' : ' recordings'
+    say('place', `${active.length + suffix} · ${frame.count.toLocaleString()} depth samples`)
+    const joined = active.filter((s) => s.join !== 'frame')
+    const worst = Math.max(0, ...joined.map((s) => s.worstMetres ?? 0))
+    const risk = joined.some((s) => s.worstMetres === null)
+      ? 'Join uncertainty is unknown.'
+      : worst
+        ? `Estimated join uncertainty reaches ${worst.toFixed(2)} m along these walks.`
+        : ''
+    const warnings = active.filter((s) => s.alerts).map((s) => s.name)
+    const reason = sources.find((s) => s.group === state.group && s.reason)?.reason
+    say(
+      'caution',
+      [
+        page.omitted ? `Recordings left out of this home · ${page.omitted}.` : '',
+        reason,
+        warnings.length ? `Possible tracking shifts in ${warnings.join(', ')}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    )
+    if (area) {
+      const { beforeMetres, afterMetres, count } = area.crossCheck
+      const pair = areaButtons.findIndex((b) => b.view === area) + 1
+      const ranges = [area.from, area.to].map(
+        (s) => `${source(s.recordingId).name} · ${s.firstFrame}–${s.lastFrame}`,
+      )
+      say('scope', `Area ${pair} · ${area.radiusMetres.toFixed(1)} m radius\n${ranges.join('\n')}`)
+      const gap = state.placement === 'home' ? beforeMetres : afterMetres
+      say('readout', `Area ${pair} · ${cm(gap)} median gap across ${count} details. Comparison only.`)
+    } else {
+      say(
+        'scope',
+        risk ||
+          (group.frame === 'place' ? 'Uses the saved place.' : 'The first recording sets the coordinates.'),
+      )
+      say(
+        'readout',
+        groups.length > 1
+          ? `Group ${state.group} of ${groups.length} · Separate groups have no confirmed join.`
+          : 'Drag to orbit · Scroll or pinch to zoom · Choose a point to inspect',
+      )
+    }
+  }
+
+  function showSample(index: number | null) {
+    point = index === null ? null : frame.observation(index)
+    say(
+      'point',
+      point
+        ? `${source(point.recordingId).name} · ${seconds(point.time)}\nFrame ${point.frame} · Pixel ${point.pixel.join(', ')} · ${point.depthMetres.toFixed(2)} m depth`
+        : '',
+    )
+    return point
+      ? { ok: true as const, point: structuredClone(point) }
+      : fail('no_sample', 'Choose a point on a visible surface.')
+  }
+  scene.onChoose = (_, index) => showSample(index)
+  function snapshot() {
+    return structuredClone({
+      ok: true as const,
+      selection: state,
+      camera: scene.state,
+      count: frame.count,
+      available: frame.available,
+      point,
+      rendered,
+    })
+  }
+  function select(changes: Partial<HomeSelection>) {
+    const result = selectHome(page, state, changes)
+    if (!result.ok) return result
+    const next = result.selection
+    const image = homeFrame(page, data, next)
+    if (!image.ok) {
+      status(image.message)
+      groupSelect.value = String(state.group)
+      return image
+    }
+    status('')
+    const fit = !frame || next.group !== state.group || next.floor !== state.floor || next.view !== state.view
+    state = next
+    frame = image
+    const area = views.find((v) => v.id === state.view)
+    rendered = false
+    scene.points(frame.cloud)
+    if (fit) {
+      const stacked = !area && !state.floor && groups[state.group - 1].floors.length > 1
+      const angles = homeAngles(frame.cloud, stacked, area && source(area.to.recordingId), area?.picture)
+      scene.frameRoom(frame.cloud.bounds, angles.azimuth, frame.cloud.positions, angles)
+    }
+    showSample(null)
+    details(area)
+    return snapshot()
+  }
+  function camera(settings: Partial<CameraState>) {
+    if (!cameraChange(settings))
+      return fail(
+        'invalid_camera',
+        'Give a finite azimuth, an elevation between 0 and 90, a positive distance or a target [x,y,z].',
+      )
+    rendered = false
+    scene.move(settings)
+    return snapshot()
+  }
+  function reset(top = false) {
+    rendered = false
+    scene.home(false, top)
+    showSample(null)
+    return snapshot()
+  }
+  function pick(x: number, y: number) {
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      x < 0 ||
+      y < 0 ||
+      x >= canvas.clientWidth ||
+      y >= canvas.clientHeight
+    )
+      return fail('outside_canvas', 'Choose a CSS pixel inside the canvas.')
+    return showSample(scene.sampleAt(x, y))
+  }
+  canvas.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') pick(canvas.clientWidth / 2, canvas.clientHeight / 2)
+    if (e.key === 'Escape') showSample(null)
+  })
+  groupSelect.onchange = () => select({ group: Number(groupSelect.value) })
+  get('overhead').onclick = () => reset(true)
+  get('reset').onclick = () => reset()
+  get('cutaway').onclick = () => select({ cut: !state.cut })
+  get('whole').onclick = () => select({ placement: 'home' })
+  get('local').onclick = () => select({ placement: 'local' })
+  get('leave').onclick = () => select({ view: null })
+  get('colour').onclick = () => select({ look: 'colour' })
+  get('tint').onclick = () => select({ look: 'source' })
+
+  let started = select(first)
+  if (!started.ok) started = select({ ...first, floor: null, cut: false })
+  if (!started.ok) throw new Error(started.message)
+  const manifest = {
+    use: 'inspection-only',
+    omitted: page.omitted,
+    groups,
+    sources: sources.map(({ frames, transform: _, ...s }) => ({ ...s, frames: frames.length })),
+    views,
+  }
+  Object.assign(window, {
+    kumo: {
+      kind: 'home',
+      title: page.title,
+      ready: true,
+      list: () => structuredClone(manifest),
+      snapshot,
+      select: (changes: Partial<HomeSelection>) => answer(select(changes)),
+      setCamera: (settings: Partial<CameraState>) => answer(camera(settings)),
+      pick: (x: number, y: number) => answer(pick(x, y)),
+      clear: () => {
+        showSample(null)
+        return snapshot()
+      },
+      reset: () => reset(),
+      top: () => reset(true),
+    },
+  })
+}
+
+void open().catch(offline)

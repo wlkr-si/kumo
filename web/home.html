@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#101211">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'"
+    >
+    <link rel="icon" href="MARK_DATA">
+    <title>Home · kumo</title>
+    <style id="style"></style>
+  </head>
+  <body data-kind="home" data-panel>
+    <div class="workspace">
+      <header>
+        <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
+        <div class="divider"></div>
+        <div class="title">
+          <h1 id="name">Home</h1>
+          <p id="place"></p>
+        </div>
+        <div class="spacer"></div>
+        <select id="groups" aria-label="Recording group" hidden></select>
+        <span id="source" hidden>Sample</span>
+      </header>
+      <main>
+        <section id="stage" aria-label="3D home">
+          <div class="tools">
+            <fieldset id="floors" class="modes" aria-label="Floor"></fieldset>
+            <div class="spacer"></div>
+            <button
+              type="button"
+              id="cutaway"
+              aria-pressed="true"
+              title="Hide samples above 2.1 m on each floor"
+            >
+              Cutaway
+            </button>
+            <button type="button" id="overhead">Top</button>
+            <button type="button" id="reset">Reset</button>
+          </div>
+          <div id="model">
+            <div id="canvas"></div>
+            <p id="message" role="status">Opening the recordings…</p>
+            <output id="point" hidden></output>
+          </div>
+          <div class="compare">
+            <fieldset id="fits" class="modes" aria-label="Alignment" hidden>
+              <button type="button" id="whole">Whole fit</button>
+              <button type="button" id="local">Local fit</button>
+            </fieldset>
+            <div id="readout" role="status"></div>
+          </div>
+        </section>
+        <aside aria-label="Home details">
+          <div class="stack">
+            <div class="bar">
+              <h2>Recordings</h2>
+              <fieldset class="modes" aria-label="Point colours">
+                <button type="button" id="colour">Colour</button>
+                <button type="button" id="tint">By source</button>
+              </fieldset>
+            </div>
+            <div id="recordings"></div>
+            <p id="scope"></p>
+            <p id="caution" hidden></p>
+          </div>
+          <div class="stack" id="checks" hidden>
+            <div class="bar">
+              <h2>Compare areas</h2>
+              <button type="button" id="leave" hidden>Exit comparison</button>
+            </div>
+            <p>Median gap between matching details in separate views.</p>
+            <div id="areas"></div>
+          </div>
+          <details>
+            <summary>How to inspect the scan</summary>
+            <p>
+              Drag to orbit. Scroll or pinch to zoom. Pan with two fingers or the right mouse button. On the
+              model, use the arrow keys and + or −. Choose a point or press Enter at the centre to see its
+              recording, time and depth pixel.
+            </p>
+            <p>
+              Each dot comes from a depth frame. Gaps can mean missing views, sampling or a surface facing
+              away. Cutaway hides points more than 2.1 m above each floor. Floor boundaries are estimates.
+            </p>
+            <p>
+              Local fits apply to the selected frames and area only. Each camera pair was left out of its own
+              fit. The gap measures agreement between recordings. Use independent measurements to check fit.
+            </p>
+          </details>
+        </aside>
+      </main>
+    </div>
+    <wlkr-footer github="https://github.com/wlkr-si/kumo"></wlkr-footer>
+    <script id="home-data" type="application/json"></script>
+    <script id="application"></script>
+  </body>
+</html>

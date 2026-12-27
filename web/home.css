@@ -1,0 +1,256 @@
+body {
+  display: block;
+  height: auto;
+  overflow: auto;
+}
+.workspace {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: 60px minmax(0, 1fr);
+}
+wlkr-footer {
+  --wlkr-content-primary: var(--faint);
+  --wlkr-footer-above: 48px;
+}
+#groups {
+  max-width: 35vw;
+  padding-inline: 8px;
+}
+body[data-panel] main {
+  grid-template-columns: minmax(0, 1fr) clamp(344px, 26vw, 400px);
+}
+#stage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.tools {
+  position: static;
+  padding: 16px 16px 0;
+  flex-wrap: wrap;
+}
+body[data-kind="home"] .modes:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+}
+#model {
+  position: relative;
+  min-height: 0;
+}
+#message,
+#point {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  margin: 0;
+  color: var(--ink);
+  line-height: 1.6;
+  background: var(--glass);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  padding: 9px 14px;
+  border-radius: 6px;
+  pointer-events: none;
+}
+#message {
+  bottom: 50%;
+  transform: translate(-50%, 50%);
+}
+.compare {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 0 16px 18px;
+}
+#readout {
+  color: var(--faint);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.45;
+}
+.recording button,
+#leave {
+  background: none;
+  color: var(--green);
+  border: none;
+  padding: 0 8px;
+}
+.bar .modes button {
+  padding: 0 10px;
+}
+aside p {
+  font-size: 13px;
+  color: var(--faint);
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#fits button {
+  min-width: 104px;
+  min-height: 40px;
+  font-size: 14px;
+}
+#fits button[aria-pressed="true"] {
+  background: var(--green);
+  color: var(--bg);
+}
+aside {
+  overscroll-behavior: auto;
+}
+.stack {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+h2 {
+  font-size: 17px;
+}
+#recordings,
+.recording {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.recording {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+}
+.recording label {
+  display: flex;
+  gap: 9px;
+  cursor: pointer;
+  align-items: center;
+  min-height: 38px;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recording input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--tint);
+}
+.recording small {
+  font: 11px var(--mono);
+  color: var(--faint);
+}
+.recording input:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+.recording:has(input:not(:checked)) label {
+  color: var(--faint);
+}
+#checks {
+  border-top: 1px solid var(--border);
+}
+#scope {
+  white-space: pre-line;
+}
+#caution {
+  color: var(--ember);
+}
+#areas {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#areas button {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
+  gap: 3px 13px;
+  justify-items: start;
+  border: 1px solid transparent;
+  text-align: left;
+  padding: 6px;
+  font-size: 14px;
+  white-space: normal;
+}
+#areas button[aria-pressed="true"] {
+  border-color: var(--green);
+}
+#areas button span {
+  align-self: end;
+}
+#areas small {
+  align-self: start;
+  font: 12px var(--mono);
+  color: var(--faint);
+}
+#areas img {
+  width: 68px;
+  height: 68px;
+  object-fit: cover;
+  border-radius: 4px;
+  grid-row: span 2;
+}
+details p {
+  margin: 0 20px 16px;
+}
+@media (max-width: 880px) {
+  .tools {
+    gap: 5px;
+    padding: 10px 10px 0;
+  }
+  .tools button,
+  .tools .modes button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 760px) {
+  .workspace {
+    height: auto;
+    display: block;
+  }
+  #stage {
+    min-height: min(360px, 76svh);
+    height: 55svh;
+    border-bottom: 1px solid var(--border);
+  }
+  .compare {
+    padding: 0 10px 10px;
+    gap: 6px;
+  }
+  .stack {
+    padding: 16px;
+  }
+  #readout {
+    font-size: 12px;
+  }
+  .recording label {
+    min-height: 44px;
+  }
+}
+@media (max-height: 520px) and (max-width: 760px) {
+  #stage {
+    position: relative;
+    height: 82svh;
+  }
+}
+@media (max-width: 379px) {
+  .tools {
+    justify-content: center;
+  }
+  .tools .spacer {
+    display: none;
+  }
+  #floors {
+    width: 100%;
+  }
+  #floors button {
+    flex: 1;
+  }
+}
