@@ -6,6 +6,9 @@ export type Match = LandmarkFit['matches'][number]
 type Index = { features: Feature[]; bins: number[][] }
 const cache = new WeakMap<WalkFrame[], Index>()
 export const landmarkRadius = 0.12
+const minimumSimilarity = 0.9
+const maxVisits = 2_000_000
+const maxPairs = 65_536
 const tables = 8
 const bits = 14
 const taps = new Uint8Array(tables * bits * 8)
@@ -125,6 +128,12 @@ function extract(frames: WalkFrame[]) {
   return found
 }
 
+function similarity(a: Feature, b: Feature) {
+  let score = 0
+  for (let k = 0; k < 128; k++) score += a.vector[k] * b.vector[k]
+  return score
+}
+
 function correspondences(from: Index, to: Index) {
   const seen = new Int32Array(to.features.length).fill(-1)
   const pairs: { a: Feature; b: Feature; score: number }[] = []
@@ -135,17 +144,16 @@ function correspondences(from: Index, to: Index) {
       const list = to.bins[key]
       if (!list) continue
       visits += list.length
-      if (visits > 2_000_000) repeatedDetail()
+      if (visits > maxVisits) repeatedDetail()
       const common = list.length > 64 || from.bins[key].length > 64
       for (const j of list) {
         if (seen[j] === i) continue
         seen[j] = i
         const b = to.features[j]
         if (common && !a.keys.some((k, t) => k !== key && b.keys[t] === k)) continue
-        let score = 0
-        for (let k = 0; k < 128; k++) score += a.vector[k] * b.vector[k]
-        if (score < 0.9) continue
-        if (pairs.length >= 65_536) repeatedDetail()
+        const score = similarity(a, b)
+        if (score < minimumSimilarity) continue
+        if (pairs.length >= maxPairs) repeatedDetail()
         pairs.push({ a, b, score })
       }
     }
@@ -218,6 +226,55 @@ function consensus(group: Match[]) {
   return best
 }
 
+function extend(fit: LandmarkFit, source: Index, target: Index): LandmarkFit | null {
+  const cell = (x: number, z: number) =>
+    Math.floor(x / landmarkRadius) * 65536 + Math.floor(z / landmarkRadius)
+  const bins = new Map<number, Feature[]>()
+  const used = new Set(fit.matches.flatMap(({ a, b }) => [a, b]))
+  for (const p of target.features) {
+    if (used.has(p.point)) continue
+    const k = cell(p.point[0], p.point[2])
+    const bin = bins.get(k)
+    if (bin) bin.push(p)
+    else bins.set(k, [p])
+  }
+  const extras: { a: Feature; b: Feature; score: number; error: number }[] = []
+  let visits = 0
+  for (const a of source.features) {
+    if (used.has(a.point)) continue
+    const [x, y, z] = transform(fit.transform, ...a.point)
+    const k = cell(x, z)
+    for (const dx of [-65536, 0, 65536])
+      for (let dz = -1; dz <= 1; dz++) {
+        const bin = bins.get(k + dx + dz)
+        if (!bin) continue
+        visits += bin.length
+        if (visits > maxVisits) repeatedDetail()
+        for (const b of bin) {
+          const error = (x - b.point[0]) ** 2 + (y - b.point[1]) ** 2 + (z - b.point[2]) ** 2
+          if (error >= landmarkRadius ** 2) continue
+          const score = similarity(a, b)
+          if (score < minimumSimilarity) continue
+          if (extras.length >= maxPairs) repeatedDetail()
+          extras.push({ a, b, score, error })
+        }
+      }
+  }
+  const matches = fit.matches.slice()
+  for (const { a, b } of extras.sort((p, q) => q.score - p.score || p.error - q.error)) {
+    if (used.has(a.point) || used.has(b.point)) continue
+    used.add(a.point)
+    used.add(b.point)
+    matches.push({ a: a.point, b: b.point, from: a.frame, to: b.frame })
+  }
+  if (matches.length === fit.matches.length) return null
+  const pose = gravityFit(matches)
+  const kept = matches.filter((p) => squaredError(pose, p) < landmarkRadius ** 2)
+  if (kept.length <= fit.matches.length) return null
+  const original = new Set(fit.matches)
+  return { matches: kept, transform: pose, guided: kept.filter((p) => !original.has(p)).length }
+}
+
 export function landmarkFits(from: WalkFrame[], to: WalkFrame[]) {
   const { all, groups } = correspondences(extract(from), extract(to))
   const seeds = groups
@@ -272,7 +329,9 @@ export function landmarkFits(from: WalkFrame[], to: WalkFrame[]) {
   const fits = modes
     .sort((a, b) => b.score - a.score)
     .map(({ transform, matches }) => ({ transform, matches }))
-  return { fits, seeds, gapAt: (placement: number[]) => localGap(seeds, placement) }
+  const recover = () =>
+    fits.map((fit) => extend(fit, extract(from), extract(to))).filter((f): f is LandmarkFit => !!f)
+  return { fits, seeds, recover, gapAt: (placement: number[]) => localGap(seeds, placement) }
 }
 
 export type LocalGap = {

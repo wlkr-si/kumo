@@ -1,6 +1,6 @@
 import type { XYZ } from './capture.ts'
 import { turned } from './places.ts'
-import { type FlightFit, repeatedDetail, type WalkFrame, worldPoint } from './walkframes.ts'
+import { type FlightFit, repeatedDetail, walkAxes, type WalkFrame, worldPoint } from './walkframes.ts'
 
 type Point = { x: number; y: number; z: number }
 type Cell = Point & { key: number; hits: number; frames: number[] }
@@ -13,6 +13,7 @@ const minimumSteps = 6
 
 function surfaces(frames: WalkFrame[]) {
   const cells = new Map<number, Cell>()
+  const axes = walkAxes(frames.find((f) => !f.held)?.pose)
   for (const f of frames) {
     if (f.held) continue
     const {
@@ -38,7 +39,9 @@ function surfaces(frames: WalkFrame[]) {
         if (up <= 0 || up * up < 0.95 ** 2 * (nx * nx + ny * ny + nz * nz)) continue
         const [x, y, z] = worldPoint(f, u, v)
         if (y > pose[13] - 0.3) continue
-        const key = (Math.round(z / 0.05) * stride + Math.round(x / 0.05)) * stride + Math.round(y / 0.04)
+        const [column, h, row] = axes(x, y, z)
+        const key =
+          (Math.round(row / 0.05) * stride + Math.round(column / 0.05)) * stride + Math.round(h / 0.04)
         let c = cells.get(key)
         if (!c) {
           c = { x: 0, y: 0, z: 0, key, hits: 0, frames: [] }

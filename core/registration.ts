@@ -16,6 +16,7 @@ export type WalkEvidence = Views & {
   local: LocalComparison
   basis: 'landmarks' | 'stairs'
   landmarks: number
+  guidedLandmarks: number
   steps: number
   regions: number
   spreadMetres: number
@@ -61,19 +62,29 @@ function support(fit: Fit) {
       distinct(matches.map((m) => m.to)) < 4
     )
       return null
-    const separated: typeof matches = []
-    for (const m of matches) {
-      if (
-        separated.every(
-          (p) =>
-            Math.hypot(m.a[0] - p.a[0], m.a[2] - p.a[2]) >= 0.8 &&
-            Math.hypot(m.b[0] - p.b[0], m.b[2] - p.b[2]) >= 0.8,
-        )
+    const gap = (p: (typeof matches)[number], q: (typeof matches)[number]) =>
+      Math.min(
+        (p.a[0] - q.a[0]) ** 2 + (p.a[2] - q.a[2]) ** 2,
+        (p.b[0] - q.b[0]) ** 2 + (p.b[2] - q.b[2]) ** 2,
       )
-        separated.push(m)
+    const separated: typeof matches = []
+    for (const p of matches) {
+      if (separated.every((q) => gap(p, q) >= 0.8 ** 2)) separated.push(p)
       if (separated.length >= 4) return matches.map(({ b }) => b)
     }
-    return null
+    const gaps = matches.map(() => Infinity)
+    let at = 0
+    for (let i = 0; i < 4; i++) {
+      let next = 0
+      for (let j = 0; j < matches.length; j++) {
+        gaps[j] = Math.min(gaps[j], gap(matches[at], matches[j]))
+        if (gaps[j] > gaps[next]) next = j
+      }
+      if (gaps[next] < 0.8 ** 2) return null
+      if (i === 0) gaps.fill(Infinity)
+      at = next
+    }
+    return matches.map(({ b }) => b)
   }
   return fit.treads.map(({ b }) => b)
 }
@@ -126,6 +137,30 @@ function separation(a: Inspected, b: Inspected) {
   return distance(a.pivot, apply(b.fit.transform, ...p))
 }
 
+function distinctLocations(matches: LandmarkFit['matches']) {
+  const kept: LandmarkFit['matches'] = []
+  for (const p of matches) {
+    if (
+      kept.every((q) => distance(p.a, q.a) >= 2 * landmarkRadius && distance(p.b, q.b) >= 2 * landmarkRadius)
+    )
+      kept.push(p)
+  }
+  return kept.length
+}
+
+function strongerDepth(a: Inspected, b: Inspected) {
+  const left = a.checked
+  const right = b.checked
+  return (
+    left.plausible &&
+    left.regions > 1.2 * right.regions &&
+    left.from.supported > right.from.supported &&
+    left.to.supported > right.to.supported &&
+    left.from.contradicted < right.from.contradicted &&
+    left.to.contradicted < right.to.contradicted
+  )
+}
+
 function competingLandmarks(best: Inspected, rival: Inspected) {
   if (!('matches' in rival.fit)) return false
   const count = 'matches' in best.fit ? best.fit.matches.length : 0
@@ -133,6 +168,14 @@ function competingLandmarks(best: Inspected, rival: Inspected) {
     ({ a, b }) => distance(apply(rival.fit.transform, ...a), b) <= landmarkRadius / 2,
   )
   if (close.length < Math.max(count, rival.fit.matches.length) / 2) return false
+  if (
+    'matches' in best.fit &&
+    rival.checked.contradicted &&
+    strongerDepth(best, rival) &&
+    nearbyMotion(best, rival) &&
+    distinctLocations(close) < distinctLocations(best.fit.matches) / 2
+  )
+    return false
   return !!support({ ...rival.fit, matches: close })
 }
 
@@ -156,8 +199,36 @@ function angleApart(a: Inspected, b: Inspected) {
   return (360 / Math.PI) * Math.asin(Math.min(1, chord / 2))
 }
 
+function nearbyMotion(a: Inspected, b: Inspected) {
+  return (
+    angleApart(a, b) <= Math.min(a.uncertainty.degrees + b.uncertainty.degrees, (0.05 * 180) / Math.PI) &&
+    Math.max(separation(a, b), separation(b, a)) <=
+      a.uncertainty.metresAtPivot + b.uncertainty.metresAtPivot &&
+    Math.abs(a.fit.transform[13] - b.fit.transform[13]) <= 0.05
+  )
+}
+
+function coversMatches(a: Inspected, b: Inspected) {
+  if (!('matches' in a.fit && 'matches' in b.fit)) return false
+  if (b.fit.matches.length * 2 > a.fit.matches.length || !strongerDepth(a, b)) return false
+  if (Math.abs(a.fit.transform[13] - b.fit.transform[13]) > 0.05) return false
+  const pairs = new Set(a.fit.matches)
+  const common = b.fit.matches.filter((p) => pairs.has(p))
+  if (common.length < b.fit.matches.length / 2 || !support({ ...b.fit, matches: common })) return false
+  const turn = 2 * Math.sin((a.uncertainty.degrees * Math.PI) / 360)
+  let inside = 0
+  for (const { a: point } of b.fit.matches) {
+    const placed = apply(a.fit.transform, ...point)
+    const shift = distance(placed, apply(b.fit.transform, ...point))
+    const bound = a.uncertainty.metresAtPivot + turn * distance(a.pivot, placed)
+    if (shift > bound + b.uncertainty.metresAtPivot) return false
+    if (shift <= bound) inside++
+  }
+  return inside >= 0.9 * b.fit.matches.length
+}
+
 function samePlacement(a: Inspected, b: Inspected) {
-  if (a === b) return true
+  if (a === b || coversMatches(a, b) || coversMatches(b, a)) return true
   const degrees = angleApart(a, b)
   if (degrees > (0.05 * 180) / Math.PI) return false
   const shift = Math.max(separation(a, b), separation(b, a))
@@ -168,12 +239,25 @@ function samePlacement(a: Inspected, b: Inspected) {
     shift <= Math.min(left.metresAtPivot, right.metresAtPivot)
   )
     return true
-  if (!('matches' in a.fit && 'matches' in b.fit)) return false
+  if (!('matches' in a.fit && 'matches' in b.fit)) {
+    if (('treads' in a.fit && 'treads' in b.fit) || !nearbyMotion(a, b)) return false
+    const tolerance = Math.min(left.metresAtPivot, right.metresAtPivot)
+    return [a.fit, b.fit].every((fit) =>
+      ('matches' in fit ? fit.matches : fit.treads).every(
+        ({ a: point }) =>
+          distance(apply(a.fit.transform, ...point), apply(b.fit.transform, ...point)) <= tolerance,
+      ),
+    )
+  }
   if (shift > 2 * landmarkRadius || shift > left.metresAtPivot + right.metresAtPivot) return false
   if (degrees > left.degrees + right.degrees) return false
   const features = new Set(a.fit.matches)
   const shared = b.fit.matches.filter((pair) => features.has(pair))
-  if (shared.length < Math.min(features.size, b.fit.matches.length) / 2) return false
+  if (
+    shared.length < Math.min(features.size, b.fit.matches.length) / 2 &&
+    !(nearbyMotion(a, b) && (strongerDepth(a, b) || strongerDepth(b, a)))
+  )
+    return false
   return !!support({ ...a.fit, matches: shared })
 }
 
@@ -234,6 +318,7 @@ function result(
       local,
       basis: 'matches' in fit ? 'landmarks' : 'stairs',
       landmarks: 'matches' in fit ? fit.matches.length : 0,
+      guidedLandmarks: 'matches' in fit ? (fit.guided ?? 0) : 0,
       steps: stairs,
       regions,
       spreadMetres: round(spreadMetres),
@@ -269,7 +354,8 @@ function compareWalks(a: Walk, b: Walk) {
 export function registerWalks(from: Walk, to: Walk): Alignment {
   const reverse = compareWalks(from, to) < 0
   const [a, b] = reverse ? [to, from] : [from, to]
-  const { fits, seeds, gapAt } = landmarkFits(a.fit, b.fit)
+  const { fits, seeds, recover, gapAt } = landmarkFits(a.fit, b.fit)
+  if (fits.length && fits.length <= 3 && !fits.some(support)) fits.push(...recover())
   const proposals: Fit[] = [...fits, ...flightFits(a.fit, b.fit)]
   const inspected = proposals
     .map((fit) => inspect(fit, a, b, reverse))
