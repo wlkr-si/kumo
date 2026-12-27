@@ -16,6 +16,9 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const radians = Math.PI / 180
 const field = 32
 const hiddenFacing = 0.15
+const minNormal = 0.3
+const minRadius = 0.8
+const depthBias = 0.5
 
 const liftedShader = `
 varying float vHeight;
@@ -47,10 +50,10 @@ void main() {
   }
   vec4 seen = viewMatrix * vec4(position, 1.0);
   vec3 turned = normalize(mat3(viewMatrix) * facing);
-  vNormal = normalize(vec3(turned.xy, max(turned.z, 0.3)));
+  vNormal = normalize(vec3(turned.xy, max(turned.z, ${minNormal})));
   vTint = tint;
   vDistance = -seen.z;
-  vRadius = max(radius, 0.8 * vDistance / scale);
+  vRadius = max(radius, ${minRadius} * vDistance / scale);
   gl_Position = projectionMatrix * seen;
   gl_PointSize = 2.0 * vRadius * scale / vDistance;
 }`
@@ -63,7 +66,7 @@ void main() {
   float rise = -dot(vNormal.xy, offset) / vNormal.z;
   float spread = dot(offset, offset) + rise * rise;
   if (spread > vRadius * vRadius) discard;
-  vec4 clip = projectionMatrix * vec4(0.0, 0.0, rise - vDistance - 0.5 * spread / vRadius, 1.0);
+  vec4 clip = projectionMatrix * vec4(0.0, 0.0, rise - vDistance - ${depthBias} * spread / vRadius, 1.0);
   gl_FragDepth = 0.5 * clip.z / clip.w + 0.5;
   gl_FragColor = vec4(vTint, 1.0);
 }`
@@ -86,17 +89,18 @@ export class Scene {
   private box: Box = [-1, 0, -1, 1, 2, 1]
   private outline: T.Vector3[] = []
   private azimuth = 30
+  private angles?: { top: number; elevation: number }
   private untouched = true
   private picked: XYZ[] = []
   private measuring = false
   private down?: Screen
   private tint?: T.Mesh<T.BufferGeometry, T.ShaderMaterial>
   onMeasure: (points: XYZ[], missed: boolean) => void = () => {}
-  onChoose: (point: XYZ | null) => void = () => {}
+  onChoose: (point: XYZ | null, index: number | null) => void = () => {}
   onFrame: () => void = () => {}
   onLost: (lost: boolean) => void = () => {}
 
-  constructor(private container: HTMLElement) {
+  constructor(private container: HTMLElement, private readonly surfacePick = false) {
     const canvas = this.renderer.domElement
     canvas.tabIndex = 0
     canvas.setAttribute('role', 'img')
@@ -136,7 +140,10 @@ export class Scene {
     canvas.addEventListener('pointerup', (e) => {
       if (this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6) {
         if (this.measuring) this.pick(e)
-        else if (e.button === 0) this.onChoose(this.under(e))
+        else if (e.button === 0) {
+          const { point, index } = this.under(e)
+          this.onChoose(point, index)
+        }
       }
       this.down = undefined
     })
@@ -284,7 +291,8 @@ export class Scene {
     this.picked = []
     this.invalidate()
   }
-  frameRoom(box: Box, azimuth: number, positions: Float32Array) {
+  frameRoom(box: Box, azimuth: number, positions: Float32Array, angles?: { top: number; elevation: number }) {
+    this.angles = angles
     this.box = box
     this.outline = this.sample(positions)
     this.azimuth = azimuth
@@ -292,7 +300,7 @@ export class Scene {
   }
   home(animate = true, top = false) {
     this.untouched = !top
-    this.fly(this.framed(top ? 0 : this.azimuth, top ? 89.9 : this.slope()), animate)
+    this.fly(this.framed(top ? (this.angles?.top ?? 0) : this.azimuth, top ? 89.9 : this.slope()), animate)
   }
   private sample(positions: Float32Array) {
     const [x0, y0, z0, x1, y1, z1] = this.box
@@ -305,7 +313,7 @@ export class Scene {
     return inside
   }
   private slope() {
-    return this.camera.aspect < 0.8 ? 52 : 42
+    return this.angles?.elevation ?? (this.camera.aspect < 0.8 ? 52 : 42)
   }
   private framed(azimuth: number, elevation = this.slope(), box = this.box, padding = 1.12): CameraState {
     const target = new T.Vector3((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2)
@@ -452,16 +460,24 @@ export class Scene {
     const rect = this.container.getBoundingClientRect()
     const x = e.clientX - rect.left,
       y = e.clientY - rect.top
-    return this.cloud ? this.nearestPoint(x, y) : this.nearestFace(x, y, rect)
+    if (!this.cloud) return { point: this.nearestFace(x, y, rect), index: null }
+    const index = this.sampleAt(x, y)
+    const p = this.cloud.positions
+    const point: XYZ | null = index === null ? null : [p[3 * index], p[3 * index + 1], p[3 * index + 2]]
+    return { point, index }
   }
   private pick(e: PointerEvent) {
-    const hit = this.under(e)
+    const { point: hit } = this.under(e)
     if (hit) this.picked = this.picked.length === 2 ? [hit] : [...this.picked, hit]
     this.onMeasure(this.picked, !hit)
     this.invalidate()
   }
-  private nearestPoint(x: number, y: number): XYZ | null {
-    const { positions: p, normals: n } = this.cloud as RoomPoints
+  sampleAt(x: number, y: number): number | null {
+    if (!this.cloud || !Number.isFinite(x) || !Number.isFinite(y)) return null
+    const { positions: p, normals: n, radii } = this.cloud
+    const exact = this.surfacePick
+    this.camera.updateMatrixWorld()
+    const turn = this.camera.matrixWorldInverse.elements
     const eye = this.camera.position
     const m = new T.Matrix4().multiplyMatrices(
       this.camera.projectionMatrix,
@@ -469,6 +485,8 @@ export class Scene {
     ).elements
     const w = this.container.clientWidth,
       h = this.container.clientHeight
+    const scale = h / (2 * Math.tan((field / 2) * radians))
+    const smallest = (minRadius * h) / this.renderer.domElement.height
     let best = -1,
       nearest = Infinity
     for (let i = 0; i < 3 * this.count; i += 3) {
@@ -477,11 +495,14 @@ export class Scene {
         c = p[i + 2]
       if (b > this.clip.constant) continue
       const depth = m[3] * a + m[7] * b + m[11] * c + m[15]
-      if (depth <= 0 || depth > nearest) continue
+      if (depth <= 0 || (!exact && depth > nearest)) continue
+      const pixel = depth / scale
+      const radius = Math.max(radii[i / 3], smallest * pixel)
+      if (exact && (depth < this.camera.near || depth > this.camera.far || depth - radius > nearest)) continue
       const dx = (((m[0] * a + m[4] * b + m[8] * c + m[12]) / depth + 1) * w) / 2 - x,
         dy = ((1 - (m[1] * a + m[5] * b + m[9] * c + m[13]) / depth) * h) / 2 - y
       const off = dx * dx + dy * dy
-      if (off > 64) continue
+      if (exact ? off * pixel * pixel > radius * radius : off > 64) continue
       const ex = eye.x - a,
         ey = eye.y - b,
         ez = eye.z - c
@@ -490,12 +511,22 @@ export class Scene {
         hiddenFacing * 127 * Math.sqrt(ex * ex + ey * ey + ez * ez)
       )
         continue
-      const score = depth * (1 + off / 6400)
+      let score = depth * (1 + off / 6400)
+      if (exact) {
+        if (dx + x < 0 || dx + x > w || dy + y < 0 || dy + y > h) continue
+        const nx = turn[0] * n[i] + turn[4] * n[i + 1] + turn[8] * n[i + 2]
+        const ny = turn[1] * n[i] + turn[5] * n[i + 1] + turn[9] * n[i + 2]
+        const nz = turn[2] * n[i] + turn[6] * n[i + 1] + turn[10] * n[i + 2]
+        const rise = ((nx * dx - ny * dy) * pixel) / Math.max(nz, minNormal * Math.hypot(nx, ny, nz))
+        const spread = off * pixel * pixel + rise * rise
+        if (spread > radius * radius) continue
+        score = depth - rise + (depthBias * spread) / radius
+      }
       if (score >= nearest) continue
       nearest = score
       best = i
     }
-    return best < 0 ? null : [p[best], p[best + 1], p[best + 2]]
+    return best < 0 ? null : best / 3
   }
   private nearestFace(x: number, y: number, rect: DOMRect): XYZ | null {
     if (!this.object) return null

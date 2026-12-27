@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { mkdir, readFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -49,10 +48,10 @@ import {
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 import { loadHome } from './home.ts'
-import { data, inert, place as placeFile, show } from './open.ts'
+import { cachedPage, data, inert, place as placeFile, show } from './open.ts'
 import { listPlaces, places } from './places.ts'
 import { showProposal } from './proposal.ts'
-import { findScan, settingsFolder } from './rooms.ts'
+import { findScan } from './rooms.ts'
 import { png } from './view.ts'
 
 const help =
@@ -600,17 +599,6 @@ async function buildPage(walk: Walk, told: ReturnType<typeof describeWalk>) {
   return template.replace('<!--WALK-->', () => [`<script type="application/json" id="walk">${inert(page)}</script>`, ...parts].join('\n'))
 }
 
-async function pagePath(recordingId: string) {
-  const folder = process.env.KUMO_HOME ? join(settingsFolder(), 'pages') : join(homedir(), 'Library', 'Caches', 'Kumo')
-  try {
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    await chmod(folder, 0o700)
-  } catch (e) {
-    throw fileRefusal(e, 'output')
-  }
-  return join(folder, `walk-${recordingId.slice(-8)}.html`)
-}
-
 export type WalkOut = {
   strip?: { out?: string; most?: number } | false
   stop?: StationAsk & { most?: number }
@@ -635,7 +623,7 @@ export async function renderWalk(ask: WalkAsk, out: WalkOut, seconds?: number) {
     else if (folder) for (const n of walk.stations.keys()) stops.push(await drawStop(walk, { station: n + 1, looks: stationPictures }, into))
     let page: string | undefined
     if (out.page) {
-      page = out.page === true ? await pagePath(told.recordingId) : out.page
+      page = out.page === true ? await cachedPage(`walk-${told.recordingId.slice(-8)}`) : out.page
       await placeFile(await buildPage(walk, told), page, out.page === true)
     }
     return {

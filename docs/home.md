@@ -8,7 +8,35 @@ Ask “Show me how my rooms connect, and where you need a better view.” Walk t
 ./kumo home Home --from home-1/table-1 --to home-2/object-1 --json
 ```
 
-Give a [place](places.md), or two or more rooms or scan paths. Without a picture path it only answers. It prints a short list, or everything as JSON with `--json`. An AI app gets the same answer and picture from `draw_home`. The recordings are only read, up to 12 at a time.
+Give a [place](places.md), or one or more rooms or scan paths. Without an output path it only answers. It prints a short list, or everything as JSON with `--json`. An AI app gets the same answer and picture from `draw_home`. The recordings are only read, up to 12 at a time.
+
+## Inspect a 3D home offline
+
+```sh
+./kumo home dist/home-1.kumo dist/home-2.kumo --page rooms.html --json
+./kumo home Home plan.png --page home.html --json
+```
+
+Give a new HTML path. The page includes private camera colours, depth points, names and locations within the home. It needs a browser with WebGL 2 and works without a connection. Kumo never launches a browser for this command. In an AI app set `page: true` on `draw_home` and open the returned local `page.path`. Omit the option to skip building the 3D view.
+
+Choose a floor, or **All** to keep the original vertical spacing. Each floor starts 18 cm below its estimated ground to include the floor surface. A stair recording can contribute to multiple floors. **Cutaway** hides points above 2.1 m on each floor. **By source** colours points by recording. The percentages are each recording's share of the samples on that floor or in that area before you hide any recordings. They do not measure coverage. Unjoined groups have separate coordinates and cannot be overlaid.
+
+Choose an area to compare the **Whole fit** with the **Local fit**. The page uses the same frame ranges, radius and height limits as [the overlap picture](align.md). The observations and camera stay fixed while the placement changes. Each gap is the median over corresponding details with their camera pair left out of its own local fit. This shows agreement in that area. It does not establish dimensions or change the plan, saved placements or routes. Saved mappings alone provide no local comparison.
+
+The page keeps up to 1.8 million depth samples in total, at most 600,000 per recording. It looks at up to 288 frames per recording, skips missing or low-confidence depth and favours nearby surfaces facing the camera within each small spatial cell. A sample keeps its frame, depth pixel, colour and depth rounded to 0.1 mm. That is the storage precision. Sensor and tracking errors can be much larger. Choose a visible point to see the observation behind it. Where several dots blend at an edge, check the original frame. Use the original recordings to measure.
+
+### Drive the page
+
+Wait for `window.kumo?.ready` or check `window.kumo?.error`. A failed action returns `{error:{kind,code,message}}`. For a screenshot wait for `kumo.snapshot().rendered` after changing the view.
+
+| Call | Result |
+| --- | --- |
+| `kumo.list()` | Groups and floors, recording IDs, source colours, checks and area IDs. Each area has a `showOverlap` request for the original comparison. |
+| `kumo.snapshot()` | Current selection, camera, sample counts and selected point. |
+| `kumo.select({group:1,floor:1,look:'source'})` | Choose a group and floor. Set `floor:null` for all floors. A selection can also include `sources` as a list of recording IDs, `look:'colour'` or `cut:false`. |
+| `kumo.select({view:id})` | Enter a checked area of the current group. Switch with `kumo.select({placement:'home'})` or `placement:'local'`. Use `view:null` to leave. |
+| `kumo.setCamera({azimuth:45,elevation:60})` | Adjust the view in degrees. Also accepts positive `distance` and `target:[x,y,z]` in metres. Use `kumo.top()` or `kumo.reset()` for preset cameras. |
+| `kumo.pick(x,y)` | Read the sample at a CSS pixel relative to the canvas. `point.position` uses the displayed placement, `pixel` is the stored depth pixel and `time` is in seconds. Use `kumo.clear()` to clear the selection. |
 
 ## Read the drawing
 
@@ -123,6 +151,8 @@ A size inside one recording never carries the error of a join.
 | `no_floor_seen` | No floor was seen beside that end. Film it, or choose another place |
 | `unknown_spot` | Use a room, an ID from the answer or `X,Z` |
 | `still_comparing` | Ask again with the same recordings. Kumo goes on from where it stopped |
+| `recording_changed` | A file changed after it was read. Run the command on stable files. |
+| `no_samples` | A recording has no usable depth samples with camera poses. Omit the page or choose recordings with valid depth. |
 | `too_many_recordings` | Name up to 12 |
 | `home_too_large` | The recordings spread too far for one page. Name fewer |
 

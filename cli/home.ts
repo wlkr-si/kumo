@@ -33,6 +33,7 @@ import { registerWalks, walkMethod } from '../core/registration.ts'
 import { isWalk, readWalk } from '../core/walkframes.ts'
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan } from './files.ts'
+import { buildHomePage } from './homepage.ts'
 import { listPlaces, places } from './places.ts'
 import { cacheKey, keepComparison, keepPlan, readComparison, readPlan } from './homecache.ts'
 import { fileStamp } from './kept.ts'
@@ -40,7 +41,7 @@ import { type Room, scanDirectory } from './rooms.ts'
 import { apart } from './side.ts'
 
 const help =
-  'Use ./kumo home PLACE [NEW.svg|NEW.png], or ./kumo home ROOM ROOM... [NEW.svg|NEW.png], with [--from SPOT --to SPOT] [--json]. See docs/home.md.'
+  'Use ./kumo home PLACE [NEW.svg|NEW.png], or ./kumo home ROOM ROOM... [NEW.svg|NEW.png], with [--from SPOT --to SPOT] [--page NEW.html] [--json]. See docs/home.md.'
 const mostRecordings = 12
 const helperFlag = '--fit-for-parent'
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
@@ -452,7 +453,7 @@ export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
   return { found, reused: false }
 }
 
-export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string }
+export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string; page?: string | boolean }
 
 const longestName = 26
 
@@ -548,7 +549,7 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
 }
 
 export async function renderHome(
-  { place: query, rooms, from, to }: HomeRequest,
+  { place: query, rooms, from, to, page }: HomeRequest,
   out?: string | false,
   seconds?: number,
 ) {
@@ -573,6 +574,8 @@ export async function renderHome(
   }
   const title = place ? `${place.name} from above` : 'Home from above'
   const { drawing, cameras } = drawHome(home, title, route && { group: 0, storey: route.storey, found: route.found })
+  const writePage = page ? await buildHomePage(home, members, place?.name ?? 'Home', leftOut.length) : null
+  if (writePage) await Promise.all(members.map(requireCurrent))
   let jpeg: string | undefined
   if (out === undefined || (out && extname(out).toLowerCase() === '.png'))
     jpeg = (await drawMarks(drawing, out || undefined)).jpeg
@@ -586,6 +589,7 @@ export async function renderHome(
   return {
     jpeg,
     path: out || undefined,
+    ...(page && writePage ? { page: await writePage(page) } : {}),
     recordingId: `home-${createHash('sha256').update(recordings).digest('hex').slice(0, 16)}`,
     ...(place ? { place } : {}),
     ...answer,
@@ -619,7 +623,7 @@ function parse(argv: string[]) {
     return parseArgs({
       args: joined,
       allowPositionals: true,
-      options: { from: { type: 'string' }, to: { type: 'string' }, json: { type: 'boolean' } },
+      options: { from: { type: 'string' }, to: { type: 'string' }, page: { type: 'string' }, json: { type: 'boolean' } },
     })
   } catch (e) {
     throw invalid(
@@ -672,6 +676,7 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
     for (const u of home.route.unknown)
       lines.push(`  Not seen: ${u.metres.toFixed(2)} m from ${u.from.join(', ')} to ${u.to.join(', ')}`)
   }
+  if (home.page) lines.push('', `3D home for inspection · ${home.page.path}`)
   for (const l of home.leftOut ?? []) lines.push('', `${l.recording} left out. ${l.message}`)
   return `${lines.join('\n')}\n`
 }
@@ -682,10 +687,13 @@ export async function home(argv: string[]) {
   const last = positionals.at(-1)
   const out = last && /\.(svg|png)$/i.test(last) ? resolve(positionals.pop() as string) : undefined
   if (!positionals.length) throw invalid(help)
-  if (out) {
-    if (await exists(out))
+  const page = values.page === undefined ? undefined : resolve(values.page)
+  if (page && extname(page).toLowerCase() !== '.html') throw invalid('Use --page NEW.html for a 3D home.')
+  for (const path of [out, page]) {
+    if (!path) continue
+    if (await exists(path))
       throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-    await requireOutputFolder(out)
+    await requireOutputFolder(path)
   }
   const { places: known } = await listPlaces()
   const [first] = positionals
@@ -694,7 +702,7 @@ export async function home(argv: string[]) {
     known.some((p) => p.id === first || p.name.toLowerCase() === first.trim().toLowerCase())
   const { from, to } = values
   const request = isPlace ? { place: first, from, to } : { rooms: positionals, from, to }
-  const { jpeg: _, ...result } = await renderHome(request, out ?? false)
+  const { jpeg: _, ...result } = await renderHome({ ...request, page }, out ?? false)
   if (values.json) return result
   process.stdout.write(summary(result))
 }

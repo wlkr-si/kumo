@@ -165,15 +165,22 @@ const result = read('web/index.html')
       `<template id="licenses">${licenses.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</template></body>`,
   )
 writeFileSync('dist/index.html', result)
-const walk = await bundle('web/walk.ts')
-writeFileSync(
-  'dist/walk.html',
-  read('web/walk.html')
-    .replaceAll('MARK_DATA', `data:image/svg+xml;base64,${base64('web/mark.svg')}`)
-    .replace(/<style id="style">\s*<\/style>/, () => `<style>${style}${read('web/walk.css')}</style>`)
-    .replace(
-      /<script id="application">\s*<\/script>/,
-      () => `<script>${walk.replaceAll(/<\/script/gi, '<\\/script')}</script>`,
-    ),
-)
+for (const name of ['walk', 'home']) {
+  const app = await bundle(`web/${name}.ts`)
+  const footer = name === 'home' ? await bundle('site/public/site-footer.js') : ''
+  writeFileSync(
+    `dist/${name}.html`,
+    read(`web/${name}.html`)
+      .replaceAll('MARK_DATA', `data:image/svg+xml;base64,${base64('web/mark.svg')}`)
+      .replace(/<style id="style">\s*<\/style>/, () => `<style>${style}${read(`web/${name}.css`)}</style>`)
+      .replace(
+        /<script id="application">\s*<\/script>/,
+        () => `<script>${(app + footer).replaceAll(/<\/script/gi, '<\\/script')}</script>`,
+      )
+      .replace(
+        '</body>',
+        () => `<template id="licenses">${licenses.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</template></body>`,
+      ),
+  )
+}
 console.log(`kumo · offline viewer ready · ${(Buffer.byteLength(result) / 1e6).toFixed(2)} MB`)

@@ -302,7 +302,7 @@ export function turned(yawDegrees: number, [x, y, z]: number[]) {
 export const move = (m: number[], [x, y, z]: number[]) =>
   [0, 1, 2].map((row) => tidy(m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12]))
 
-const multiply = (a: number[], b: number[]) =>
+export const multiply = (a: number[], b: number[]) =>
   Array.from({ length: 16 }, (_, i) => {
     const [row, column] = [i % 4, i - (i % 4)]
     return tidy([0, 1, 2, 3].reduce((sum, k) => sum + a[k * 4 + row] * b[column + k], 0))

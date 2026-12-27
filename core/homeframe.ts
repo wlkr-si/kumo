@@ -1,0 +1,134 @@
+import { transform } from './capture.ts'
+import { bounds } from './geometry.ts'
+import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
+import { floorIndex, type HomePage, type HomePoint, type HomeSelection } from './homeview.ts'
+import { withinView } from './local.ts'
+import { multiply } from './places.ts'
+import type { RoomPoints } from './view.ts'
+
+type Source = HomePage['sources'][number]
+type Range = { recordingId: string; frame: PointFrame; start: number; end: number }
+
+export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice: HomeSelection) {
+  const group = page.groups[choice.group - 1]
+  const area = page.views.find((v) => v.id === choice.view)
+  const sources = page.sources.filter(
+    (s) =>
+      s.group === choice.group &&
+      (!area || area.from.recordingId === s.recordingId || area.to.recordingId === s.recordingId),
+  )
+  const selected = new Set(choice.sources)
+  const capacity = sources.reduce((n, s) => n + (selected.has(s.recordingId) ? s.count : 0), 0)
+  const positions = new Float32Array(3 * capacity)
+  const normals = new Int8Array(3 * capacity)
+  const colors = new Uint8Array(3 * capacity)
+  const radii = new Float32Array(capacity)
+  const samples = new Uint32Array(capacity)
+  const frames: Range[] = []
+  const available: Record<string, number> = {}
+  let count = 0
+  for (const source of sources) {
+    const { recordingId } = source
+    const side = area && (recordingId === area.from.recordingId ? area.from : area.to)
+    const placement =
+      area && choice.placement === 'local' && side === area.from ? area.intoGroup : source.transform
+    const on = selected.has(recordingId)
+    const b = data.get(recordingId)
+    if (!b || b.length !== pointBytes * source.count)
+      throw new Error('Missing points. Export the home page again.')
+    const tint = [1, 3, 5].map((n) => Number.parseInt(source.tint.slice(n, n + 2), 16))
+    let first = 0,
+      visible = 0
+    for (const frame of source.frames) {
+      const start = first
+      first += frame.count * pointBytes
+      if (side && (frame.index < side.firstFrame || frame.index > side.lastFrame)) continue
+      const m = multiply(placement, frame.pose)
+      const global = placement === source.transform ? m : multiply(source.transform, frame.pose)
+      const [fx, fy, cx, cy] = frame.lens
+      const begin = count
+      for (let i = start; i < first; i += pointBytes) {
+        const d = (b[i + 2] + 256 * b[i + 3]) / depthUnits
+        const x = (d * (b[i] - cx)) / fx,
+          y = (d * (cy - b[i + 1])) / fy
+        if (side && area && !withinView(transform(frame.pose, x, y, -d), side, area.radiusMetres)) continue
+        const height = global[1] * x + global[5] * y - global[9] * d + global[13]
+        const floor = floorIndex(group.floors, height)
+        if (choice.floor !== null && choice.floor !== floor + 1) continue
+        if (choice.cut && height > group.floors[floor].y + 2.1) continue
+        visible++
+        if (!on) continue
+        const p = count * 3
+        const a = b[i + 7] - 127,
+          u = b[i + 8] - 127,
+          v = b[i + 9] - 127
+        const brightness = 0.28 + (0.72 * (b[i + 4] + 2 * b[i + 5] + b[i + 6])) / 1020
+        for (let k = 0; k < 3; k++) {
+          positions[p + k] = m[k] * x + m[4 + k] * y - m[8 + k] * d + m[12 + k]
+          normals[p + k] = Math.max(-127, Math.min(127, Math.round(m[k] * a + m[4 + k] * u + m[8 + k] * v)))
+          colors[p + k] = choice.look === 'source' ? tint[k] * brightness : b[i + 4 + k]
+        }
+        radii[count] = Math.max(1.45 * source.spacing, (1.7 * d) / fx)
+        samples[count++] = i
+      }
+      if (count > begin) frames.push({ recordingId, frame, start: begin, end: count })
+    }
+    available[recordingId] = visible
+  }
+  if (!count || (area && (!available[area.from.recordingId] || !available[area.to.recordingId])))
+    return {
+      ok: false as const,
+      code: 'no_samples',
+      message: 'No observations here. Choose another recording or show all heights.',
+    }
+  const cloud: RoomPoints = {
+    positions: positions.subarray(0, count * 3),
+    normals: normals.subarray(0, count * 3),
+    colors: colors.subarray(0, count * 3),
+    radii: radii.subarray(0, count),
+    bounds: bounds(positions, count * 3),
+  }
+  function observation(index: number): HomePoint | null {
+    if (!Number.isInteger(index) || index < 0 || index >= count) return null
+    const range = frames.find((f) => index >= f.start && index < f.end)
+    if (!range) return null
+    const { recordingId, frame } = range
+    const bytes = data.get(recordingId) as Uint8Array
+    const i = samples[index]
+    return {
+      recordingId,
+      frame: frame.index,
+      time: frame.time,
+      pixel: [bytes[i] * frame.step, bytes[i + 1] * frame.step],
+      depthMetres: (bytes[i + 2] + bytes[i + 3] * 256) / depthUnits,
+      position: [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]],
+    }
+  }
+  return { ok: true as const, cloud, count, available, observation }
+}
+
+export function homeAngles(cloud: RoomPoints, stacked: boolean, source?: Source, picture?: number) {
+  const p = cloud.positions
+  let x = 0,
+    z = 0,
+    xx = 0,
+    zz = 0,
+    xz = 0,
+    n = 0
+  for (let i = 0; i < p.length; i += 3 * Math.max(1, Math.floor(p.length / 30000))) {
+    x += p[i]
+    z += p[i + 2]
+    xx += p[i] * p[i]
+    zz += p[i + 2] * p[i + 2]
+    xz += p[i] * p[i + 2]
+    n++
+  }
+  const top = (-Math.atan2(2 * (xz * n - x * z), (xx - zz) * n - x * x + z * z) * 90) / Math.PI
+  const frame = source?.frames.find((f) => f.index === picture)
+  if (source && frame) {
+    const m = multiply(source.transform, frame.pose)
+    if (Math.hypot(m[8], m[10]) > 0.15)
+      return { top, azimuth: (Math.atan2(m[8], m[10]) * 180) / Math.PI, elevation: 38 }
+  }
+  return stacked ? { top, azimuth: top - 19, elevation: 23 } : { top, azimuth: top - 29, elevation: 55 }
+}
