@@ -176,6 +176,15 @@ export async function damagedSections(scan: Scan) {
   return damaged.get(scan.meshes) ?? 0
 }
 
+export async function sectionOf(scan: Scan, mesh: Scan['meshes'][number]) {
+  try {
+    return await surface({ ...scan, meshes: [mesh] })
+  } catch (e) {
+    if (isDamage(e)) return null
+    throw e
+  }
+}
+
 export async function roomSurface(scan: Scan): Promise<Surface> {
   try {
     const whole = await surface(scan)
@@ -185,13 +194,7 @@ export async function roomSurface(scan: Scan): Promise<Surface> {
     if (!isDamage(e)) throw e
   }
   const sound: Scan['meshes'] = []
-  for (const mesh of scan.meshes)
-    try {
-      await surface({ ...scan, meshes: [mesh] })
-      sound.push(mesh)
-    } catch (e) {
-      if (!isDamage(e)) throw e
-    }
+  for (const mesh of scan.meshes) if (await sectionOf(scan, mesh)) sound.push(mesh)
   damaged.set(scan.meshes, scan.meshes.length - sound.length)
   return surface({ ...scan, meshes: sound })
 }
@@ -223,21 +226,20 @@ export async function surface(scan: Scan, filter?: string, crop?: Box): Promise<
       const label = data.getUint8(12 * (m.vertices + m.faces) + i)
       if (category !== null && label !== category) continue
       const base = (m.vertices + i) * 12
-      const ids = [data.getUint32(base, true), data.getUint32(base + 4, true), data.getUint32(base + 8, true)]
-      requireValue(
-        ids.every((n) => n < m.vertices),
-        'Mesh index outside vertex array.',
-      )
-      if (crop && !ids.every((id) => contains(crop, ...load(id)))) continue
+      const a = data.getUint32(base, true),
+        b = data.getUint32(base + 4, true),
+        c = data.getUint32(base + 8, true)
+      requireValue(a < m.vertices && b < m.vertices && c < m.vertices, 'Mesh index outside vertex array.')
+      if (crop && !(contains(crop, ...load(a)) && contains(crop, ...load(b)) && contains(crop, ...load(c))))
+        continue
       for (let j = 0; j < 3; j++) {
-        const id = ids[j]
+        const id = j === 0 ? a : j === 1 ? b : c
         if (map[id] < 0) {
-          const xyz = load(id)
-          requireValue(
-            xyz.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6),
-            'Non-finite vertex.',
-          )
-          p.set(xyz, points * 3)
+          const [x, y, z] = load(id)
+          requireValue(Math.abs(x) < 1e6 && Math.abs(y) < 1e6 && Math.abs(z) < 1e6, 'Non-finite vertex.')
+          p[3 * points] = x
+          p[3 * points + 1] = y
+          p[3 * points + 2] = z
           map[id] = points++
         }
         indices[triangles * 3 + j] = map[id]

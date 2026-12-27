@@ -1,6 +1,6 @@
 import type { PlanCamera } from './camera.ts'
 import { metadata, requireValue, type Scan, type XYZ } from './capture.ts'
-import { damagedNote, surface } from './geometry.ts'
+import { damagedNote, sectionOf, type Surface } from './geometry.ts'
 import type { OpenedScan, OpenedVideo } from './recording.ts'
 import { Refusal } from './select.ts'
 import { roomCloud } from './view.ts'
@@ -238,13 +238,18 @@ function longestSide(c: Float64Array, at: number, size: Float64Array) {
   return longest
 }
 
-async function sectionOf(scan: Scan, mesh: Scan['meshes'][number]) {
-  try {
-    return await surface({ ...scan, meshes: [mesh] })
-  } catch (e) {
-    if (/^(Non-finite vertex|Mesh index outside)/.test((e as Error).message)) return null
-    throw e
+export function fitsPlan({ positions, indices }: Surface, triangle: number) {
+  const a = 3 * indices[3 * triangle],
+    b = 3 * indices[3 * triangle + 1],
+    c = 3 * indices[3 * triangle + 2]
+  for (let k = 0; k < 3; k++) {
+    const x = positions[a + k],
+      y = positions[b + k],
+      z = positions[c + k]
+    if (Math.max(x, y, z) - Math.min(x, y, z) > settings.largestSide / 2)
+      return sidesOf(positions, indices, triangle).long <= settings.largestSide
   }
+  return true
 }
 
 async function patchSize(scan: Scan) {
@@ -300,7 +305,7 @@ async function meshPatches(
     }
     const { positions: p, indices, categories } = shape
     for (let i = 0; i < categories.length; i++, triangle++) {
-      if (skipped && sidesOf(p, indices, i).long > settings.largestSide) continue
+      if (skipped && !fitsPlan(shape, i)) continue
       for (let j = 0; j < 3; j++) {
         const index = 3 * indices[3 * i + j]
         for (let k = 0; k < 3; k++) stack[3 * j + k] = p[index + k]

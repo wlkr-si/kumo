@@ -1,7 +1,7 @@
 import type { Scan, XYZ } from './capture.ts'
 import type { PlanAnswer } from './drawplan.ts'
-import { cloud, type Surface, surface } from './geometry.ts'
-import { type RoomThing, roomThings } from './plan.ts'
+import { cloud, sectionOf, type Surface } from './geometry.ts'
+import { fitsPlan, type RoomThing, roomThings } from './plan.ts'
 
 type Flat = [number, number]
 type Ray = { from: XYZ; way: XYZ; reach: number }
@@ -9,7 +9,6 @@ type Wall = PlanAnswer['walls'][number]
 type Opening = PlanAnswer['openings'][number]
 
 const settings = {
-  largest: 12,
   above: 1,
   inFront: 0.5,
   beside: 0.3,
@@ -29,15 +28,46 @@ const grid = spread
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
 
-function boxesOf({ positions, indices }: Surface) {
+const groupSize = 128
+const rayMargin = 1e-6
+type Boxes = { faces: Float32Array; groups: Float32Array }
+
+function boxesOf({ positions, indices }: Surface): Boxes {
   const boxes = new Float32Array(indices.length * 2)
   for (let i = 0; i < indices.length; i += 3)
     for (let k = 0; k < 3; k++) {
-      const [a, b, c] = [0, 1, 2].map((j) => positions[3 * indices[i + j] + k])
+      const a = positions[3 * indices[i] + k]
+      const b = positions[3 * indices[i + 1] + k]
+      const c = positions[3 * indices[i + 2] + k]
       boxes[2 * i + k] = Math.min(a, b, c)
       boxes[2 * i + 3 + k] = Math.max(a, b, c)
     }
-  return boxes
+  const groups = new Float32Array(6 * Math.ceil(indices.length / 3 / groupSize))
+  for (let g = 0; g < groups.length; g += 6) {
+    const end = Math.min(boxes.length, (g + 6) * groupSize)
+    for (let k = 0; k < 3; k++) {
+      let lo = Infinity,
+        hi = -Infinity
+      for (let b = g * groupSize + k; b < end; b += 6) {
+        if (boxes[b] < lo) lo = boxes[b]
+        if (boxes[b + 3] > hi) hi = boxes[b + 3]
+      }
+      groups[g + k] = lo
+      groups[g + k + 3] = hi
+    }
+  }
+  return { faces: boxes, groups }
+}
+
+function overlaps(boxes: Float32Array, b: number, low: number[], high: number[]) {
+  return (
+    boxes[b] <= high[0] &&
+    boxes[b + 3] >= low[0] &&
+    boxes[b + 1] <= high[1] &&
+    boxes[b + 4] >= low[1] &&
+    boxes[b + 2] <= high[2] &&
+    boxes[b + 5] >= low[2]
+  )
 }
 
 function firstHit({ positions, indices }: Surface, among: Iterable<number>, { from, way, reach }: Ray) {
@@ -78,7 +108,7 @@ function firstHit({ positions, indices }: Surface, among: Iterable<number>, { fr
   return { triangle, at: from.map((v, k) => v + way[k] * nearest) as XYZ }
 }
 
-function pointOn(shape: Surface, boxes: Float32Array, own: number[], rays: Ray[]) {
+function pointOn(shape: Surface, { faces, groups }: Boxes, own: number[], rays: Ray[]) {
   if (!own.length || !rays.length) return null
   const low = [Infinity, Infinity, Infinity]
   const high = [-Infinity, -Infinity, -Infinity]
@@ -88,21 +118,25 @@ function pointOn(shape: Surface, boxes: Float32Array, own: number[], rays: Ray[]
       high[k] = Math.max(high[k], from[k], from[k] + way[k] * reach)
     }
   const near: number[] = []
-  for (let t = 0; t < boxes.length / 6; t++) {
-    const b = 6 * t
-    if (
-      boxes[b] <= high[0] &&
-      boxes[b + 3] >= low[0] &&
-      boxes[b + 1] <= high[1] &&
-      boxes[b + 4] >= low[1] &&
-      boxes[b + 2] <= high[2] &&
-      boxes[b + 5] >= low[2]
-    )
-      near.push(t)
-  }
+  for (let g = 0; g < groups.length; g += 6) if (overlaps(groups, g, low, high)) near.push(g)
   const mine = new Set(own)
+  const candidates: number[] = []
+  const start: number[] = [],
+    end: number[] = []
   for (const ray of rays) {
-    const hit = firstHit(shape, near, ray)
+    const { from, way, reach } = ray
+    for (let k = 0; k < 3; k++) {
+      const to = from[k] + way[k] * reach
+      start[k] = Math.max(low[k], Math.min(from[k], to) - rayMargin)
+      end[k] = Math.min(high[k], Math.max(from[k], to) + rayMargin)
+    }
+    candidates.length = 0
+    for (const g of near) {
+      if (!overlaps(groups, g, start, end)) continue
+      const stop = Math.min(faces.length, (g + 6) * groupSize)
+      for (let b = g * groupSize; b < stop; b += 6) if (overlaps(faces, b, start, end)) candidates.push(b / 6)
+    }
+    const hit = firstHit(shape, candidates, ray)
     if (hit && mine.has(hit.triangle)) return hit.at
   }
   for (const ray of rays) {
@@ -112,33 +146,60 @@ function pointOn(shape: Surface, boxes: Float32Array, own: number[], rays: Ray[]
   return null
 }
 
-function onPlane(shape: Surface, wall: Wall, from: Flat, to: Flat, wanted: number | null, off: number) {
+function onPlane(
+  shape: Surface,
+  { groups }: Boxes,
+  wall: Wall,
+  from: Flat,
+  to: Flat,
+  wanted: number | null,
+  off: number,
+) {
   const { positions, indices, categories } = shape
   const [a, b] = wall.facing
   const long = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1
   const along = [(to[0] - from[0]) / long, (to[1] - from[1]) / long]
   const own: number[] = []
   const heights: Flat = [Infinity, -Infinity]
-  for (let t = 0; t < categories.length; t++) {
-    if (wanted !== null && categories[t] !== wanted) continue
-    const first = 3 * indices[3 * t]
-    if (!(Math.abs((positions[first] - from[0]) * a + (positions[first + 2] - from[1]) * b) <= off)) continue
-    const ends = [0, 1, 2].map((j) => 3 * indices[3 * t + j])
-    if (ends.some((e) => Math.abs((positions[e] - from[0]) * a + (positions[e + 2] - from[1]) * b) > off))
-      continue
-    const reach = ends.map(
-      (e) => (positions[e] - from[0]) * along[0] + (positions[e + 2] - from[1]) * along[1],
+  const distance = (i: number) => (positions[i] - from[0]) * a + (positions[i + 2] - from[1]) * b
+  const reach = (i: number) => (positions[i] - from[0]) * along[0] + (positions[i + 2] - from[1]) * along[1]
+  function outside(g: number, x: number, z: number, low: number, high: number) {
+    const left = (groups[g] - from[0]) * x
+    const right = (groups[g + 3] - from[0]) * x
+    const front = (groups[g + 2] - from[1]) * z
+    const back = (groups[g + 5] - from[1]) * z
+    return (
+      Math.min(left, right) + Math.min(front, back) > high ||
+      Math.max(left, right) + Math.max(front, back) < low
     )
-    if (Math.max(...reach) < 0 || Math.min(...reach) > long) continue
-    const [p, q, s] = ends
-    const u = [0, 1, 2].map((k) => positions[q + k] - positions[p + k])
-    const v = [0, 1, 2].map((k) => positions[s + k] - positions[p + k])
-    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
-    if (Math.abs(n[0] * a + n[2] * b) < settings.aligned * Math.hypot(...n)) continue
-    own.push(t)
-    for (const e of ends) {
-      heights[0] = Math.min(heights[0], positions[e + 1])
-      heights[1] = Math.max(heights[1], positions[e + 1])
+  }
+  for (let g = 0; g < groups.length; g += 6) {
+    if (outside(g, a, b, -off, off) || outside(g, along[0], along[1], 0, long)) continue
+    const stop = Math.min(categories.length, (g / 6 + 1) * groupSize)
+    for (let t = (g / 6) * groupSize; t < stop; t++) {
+      if (wanted !== null && categories[t] !== wanted) continue
+      const p = 3 * indices[3 * t]
+      if (!(Math.abs(distance(p)) <= off)) continue
+      const q = 3 * indices[3 * t + 1],
+        s = 3 * indices[3 * t + 2]
+      if (Math.abs(distance(q)) > off || Math.abs(distance(s)) > off) continue
+      const pt = reach(p),
+        qt = reach(q),
+        st = reach(s)
+      if (Math.max(pt, qt, st) < 0 || Math.min(pt, qt, st) > long) continue
+      const ux = positions[q] - positions[p],
+        uy = positions[q + 1] - positions[p + 1],
+        uz = positions[q + 2] - positions[p + 2]
+      const vx = positions[s] - positions[p],
+        vy = positions[s + 1] - positions[p + 1],
+        vz = positions[s + 2] - positions[p + 2]
+      const nx = uy * vz - uz * vy,
+        ny = uz * vx - ux * vz,
+        nz = ux * vy - uy * vx
+      if (Math.abs(nx * a + nz * b) < settings.aligned * Math.hypot(nx, ny, nz)) continue
+      own.push(t)
+      heights[0] = Math.min(heights[0], positions[p + 1], positions[q + 1], positions[s + 1])
+      heights[1] = Math.max(heights[1], positions[p + 1], positions[q + 1], positions[s + 1])
     }
   }
   return { own, heights }
@@ -171,14 +232,14 @@ function fromMesh(shape: Surface, walls: Wall[], openings: Opening[], things: Ro
   for (const wall of walls) {
     const [from, to] = [wall.from.at, wall.to.at]
     const wanted = wall.knownBy === 'label' ? label.wall : null
-    const { own, heights } = onPlane(shape, wall, from, to, wanted, settings.onWall)
+    const { own, heights } = onPlane(shape, boxes, wall, from, to, wanted, settings.onWall)
     const rays = facingRays(wall, from, to, heights, settings.behind, (at) => inParts(wall, at))
     points.set(wall.id, pointOn(shape, boxes, own, rays))
   }
   for (const { id, kind, wall: name, from, to } of openings) {
     const wall = walls.find((w) => w.id === name)
     if (kind === 'opening' || !wall) continue
-    const { own, heights } = onPlane(shape, wall, from, to, label[kind], settings.recess)
+    const { own, heights } = onPlane(shape, boxes, wall, from, to, label[kind], settings.recess)
     points.set(id, pointOn(shape, boxes, own, facingRays(wall, from, to, heights, settings.recess)))
   }
   for (const { id, corners, bottom, top, triangles } of things) {
@@ -260,26 +321,16 @@ async function readable(scan: Scan): Promise<Surface> {
   let point = 1
   let face = 0
   for (const mesh of scan.meshes) {
-    const section = await surface({ ...scan, meshes: [mesh] }).catch((e: Error) => {
-      if (/^(Non-finite vertex|Mesh index outside)/.test(e.message)) return null
-      throw e
-    })
+    const section = await sectionOf(scan, mesh)
     if (section) {
       shape.positions.set(section.positions, 3 * point)
       shape.categories.set(section.categories, face)
       for (let i = 0; i < section.indices.length; i += 3) {
-        const ends = [0, 1, 2].map((j) => 3 * section.indices[i + j])
-        const longest = Math.max(
-          ...ends.map((a, j) => {
-            const b = ends[(j + 1) % 3]
-            return Math.hypot(...[0, 1, 2].map((k) => section.positions[a + k] - section.positions[b + k]))
-          }),
-        )
-        if (longest <= settings.largest)
-          shape.indices.set(
-            section.indices.subarray(i, i + 3).map((n) => n + point),
-            3 * face + i,
-          )
+        if (!fitsPlan(section, i / 3)) continue
+        const at = 3 * face + i
+        shape.indices[at] = point + section.indices[i]
+        shape.indices[at + 1] = point + section.indices[i + 1]
+        shape.indices[at + 2] = point + section.indices[i + 2]
       }
       point += section.positions.length / 3
     }
