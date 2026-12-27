@@ -283,7 +283,7 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
   if (!walk)
     for (const index of spread(scan.frames)) {
       const stride = Math.max(1, Math.round(scan.frames[index].width / depthColumns))
-      views.push(await depthFrame(scan, index, false, stride))
+      views.push(await depthFrame(scan, index, { held: false, step: stride }))
     }
   if (!views.length)
     throw refuse(
@@ -295,7 +295,7 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
   let room: Reading | undefined
   return {
     recordingId,
-    walk: walk ? splitWalk(recordingId, frames, walk.frames) : null,
+    walk: walk ? splitWalk(recordingId, frames, walk.frames, walk.extra) : null,
     room: () => (room ??= readRoom(recordingId, frames, views)),
   }
 }
@@ -1983,7 +1983,15 @@ const enoughTurns = 2
 const enoughMarks = 3
 const enoughThings = { places: 3, squareMetres: 1, against: 0.2 }
 
-type Sampled = { recordingId: string; frames: number; ofFrames: number; samples: number; limited: boolean }
+type Sampled = {
+  recordingId: string
+  frames: number
+  ofFrames: number
+  samples: number
+  limited: boolean
+  heldOutFrames?: number
+  extraDepthFrames?: number
+}
 export type Candidate = { transform: number[]; yawDegrees: number; evidence: number; conflictShare: number }
 type Residual = {
   places: number

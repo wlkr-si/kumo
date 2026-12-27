@@ -1,6 +1,6 @@
 import { transform as apply, type XYZ } from './capture.ts'
 import { invert } from './places.ts'
-import { type DepthFrame, storeySeparation, type WalkFrame, worldPoint } from './walkframes.ts'
+import { type DepthFrame, storeySeparation, walkAxes, type WalkFrame, worldPoint } from './walkframes.ts'
 
 export type Overlap = {
   plausible: boolean
@@ -164,7 +164,7 @@ type Wall = Patch & {
   heights: number[]
 }
 
-function sameWall(wall: Wall, point: XYZ, [nx, , nz]: XYZ) {
+function sameWall(wall: Patch, point: XYZ, [nx, , nz]: XYZ) {
   const [x, , z] = wall.n
   return (
     x * nx + z * nz > 0.9 && Math.abs(x * (point[0] - wall.point[0]) + z * (point[2] - wall.point[2])) <= 0.1
@@ -184,6 +184,39 @@ function span(values: number[]) {
   values.sort((a, b) => a - b)
   const trim = Math.floor(values.length / 10)
   return values[values.length - trim - 1] - values[trim]
+}
+
+type WallConflict = Patch & { frame: WalkFrame; through: WalkFrame[] }
+
+function seenFromApart(views: WalkFrame[]) {
+  const seen = new Set<WalkFrame>()
+  const repeated = new Set<WalkFrame>()
+  for (const f of views) {
+    if (seen.has(f)) repeated.add(f)
+    seen.add(f)
+  }
+  return multiple([...repeated])
+}
+
+function crossesWall(patches: WallConflict[]) {
+  if (patches.length < 20) return false
+  const step = Math.ceil(patches.length / 128)
+  for (let i = 0; i < patches.length; i += step) {
+    const p = patches[i]
+    const group = patches.filter(
+      (q) =>
+        Math.abs(q.point[1] - p.point[1]) < 1.6 &&
+        (q.point[0] - p.point[0]) ** 2 + (q.point[2] - p.point[2]) ** 2 < 1.6 ** 2 &&
+        sameWall(p, q.point, q.n) &&
+        sameWall(q, p.point, p.n),
+    )
+    if (group.length < 20 || !seenFromApart(group.map((q) => q.frame))) continue
+    const height = span(group.map((q) => q.point[1]))
+    const width = span(group.map((q) => p.n[2] * q.point[0] - p.n[0] * q.point[2]))
+    if (height < 0.8 || width < 0.4 || height * width < 0.4) continue
+    if (seenFromApart(group.flatMap((q) => q.through))) return true
+  }
+  return false
 }
 
 type Separation = { gap: number; from: WalkFrame; to: WalkFrame }
@@ -293,11 +326,13 @@ function wallOffset(offsets: Offset[]) {
   return { wallOffsetMetres: worst, disputed }
 }
 
-const region = ([x, y, z]: XYZ) => `${Math.floor(x / 0.8)},${Math.floor(y / 0.8)},${Math.floor(z / 0.8)}`
+const regionKey = ([x, y, z]: XYZ) => `${Math.floor(x / 0.8)},${Math.floor(y / 0.8)},${Math.floor(z / 0.8)}`
 type Cell = { point: XYZ; from: number; to: number; walls: number; levels: number; cos: number; sin: number }
 
 export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: number[]): Overlap {
   const cells = new Map<string, Cell>()
+  const axes = walkAxes(to.find((f) => f.held)?.pose)
+  const region = (point: XYZ) => regionKey(axes(...point))
   const errors: number[] = []
   const levels: number[] = []
   const uprights: number[] = []
@@ -310,6 +345,7 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
     const frames: number[] = []
     const cameras: WalkFrame[] = []
     const crossed: Wall[] = []
+    const conflictsOnWalls: WallConflict[] = []
     const occupied = direction === 'from' ? disputedFrom : disputedTo
     const free = direction === 'from' ? disputedTo : disputedFrom
     const conflicts = new Set<string>()
@@ -341,6 +377,8 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
         }
         if (past) {
           occupied.add(f)
+          if (!met && seen.through.length)
+            conflictsOnWalls.push({ point, n, frame: f, through: seen.through })
           for (const view of seen.through) {
             let wall = surfaces.find((w) => w.view === view && sameWall(w, point, n))
             if (!wall) {
@@ -391,6 +429,7 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
         if (cameras.every((camera) => apart(camera, f))) cameras.push(f)
       }
     }
+    if (!disputedWalls && crossesWall(conflictsOnWalls)) disputedWalls++
     return {
       frames,
       viewpoints: cameras.length,
@@ -411,7 +450,15 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
     const values = shared.map((cell) => cell.point[axis])
     return values.length ? Math.max(...values) - Math.min(...values) : 0
   }
-  const spreadMetres = Math.hypot(range(0), range(2))
+  let span2 = 0
+  for (let i = 1; i < shared.length; i++) {
+    const [x, , z] = shared[i].point
+    for (let j = 0; j < i; j++) {
+      const [u, , v] = shared[j].point
+      span2 = Math.max(span2, (x - u) ** 2 + (z - v) ** 2)
+    }
+  }
+  const spreadMetres = Math.sqrt(span2)
   const heightMetres = range(1)
   const walls = shared.filter((cell) => cell.walls >= 4)
   const levelRegions = shared.filter((cell) => cell.levels >= 4).length

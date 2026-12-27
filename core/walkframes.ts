@@ -16,6 +16,7 @@ export type WalkFrame = DepthFrame & { grey: Uint8Array }
 export type ColourFrame = DepthFrame & { rgba: Uint8Array }
 
 export type LandmarkFit = {
+  guided?: number
   transform: number[]
   matches: { a: XYZ; b: XYZ; from: number; to: number }[]
 }
@@ -31,16 +32,43 @@ export function worldPoint({ lens, pose, width, depth }: DepthFrame, x: number, 
   return transform(pose, ((x - cx) * d) / fx, ((cy - y) * d) / fy, -d)
 }
 
+export function walkAxes(pose?: number[]) {
+  if (!pose) return (x: number, y: number, z: number): XYZ => [x, y, z]
+  const axis = Math.abs(pose[1]) <= Math.abs(pose[5]) ? 0 : 4
+  const length = Math.hypot(pose[axis], pose[axis + 2])
+  const c = pose[axis] / length
+  const s = pose[axis + 2] / length
+  return (x: number, y: number, z: number): XYZ => {
+    const dx = x - pose[12],
+      dz = z - pose[14]
+    return [dx * c + dz * s, y - pose[13], dz * c - dx * s]
+  }
+}
+
 export const isPose = (f: Pick<Frame, 'pose'>) => rotationError(f.pose) < 0.01
 export const storeySeparation = 1.6
 
+function cameraPose(matrix: number[]) {
+  const w = matrix[15]
+  if (w === 1) return matrix
+  const pose = matrix.slice()
+  for (let i = 12; i < 15; i++) pose[i] /= w
+  pose[15] = 1
+  return pose
+}
+
+function crossesLevels(poses: number[][]) {
+  const trim = Math.floor(poses.length * 0.025)
+  const heights = poses.map((p) => p[13]).sort((a, b) => a - b)
+  return heights[heights.length - 1 - trim] - heights[trim] >= storeySeparation
+}
+
 export function isWalk(scan: Scan) {
   if (scan.frames.length < 24) return false
-  const at = sample(scan).map((i) => scan.frames[i].pose)
+  const at = sample(scan).map((i) => cameraPose(scan.frames[i].pose))
   if (at.length < 24) return false
+  if (crossesLevels(at)) return true
   const trim = Math.floor(at.length * 0.025)
-  const heights = at.map((p) => p[13]).sort((a, b) => a - b)
-  if (heights[at.length - 1 - trim] - heights[trim] >= storeySeparation) return true
   let ends = 0
   for (const a of at) {
     let distant = 0
@@ -51,12 +79,46 @@ export function isWalk(scan: Scan) {
 }
 
 function sample(scan: Scan) {
-  const usable = scan.frames.map((_, i) => i).filter((i) => isPose(scan.frames[i]))
-  const count = Math.min(240, usable.length)
+  return even(
+    scan.frames.map((_, i) => i).filter((i) => isPose(scan.frames[i])),
+    240,
+  )
+}
+
+function even(usable: number[], limit: number) {
+  const count = Math.min(limit, usable.length)
   return Array.from(
     { length: count },
     (_, i) => usable[Math.round((i * (usable.length - 1)) / Math.max(1, count - 1))],
   )
+}
+
+function extraViews(scan: Scan, indices: number[]) {
+  if (indices.length < 240 || !crossesLevels(indices.map((i) => cameraPose(scan.frames[i].pose)))) return []
+  const selected = new Set(indices)
+  const others = scan.frames.map((_, i) => i).filter((i) => !selected.has(i) && isPose(scan.frames[i]))
+  const pool = even(others, 2048)
+  const poses = pool.map((i) => cameraPose(scan.frames[i].pose))
+  const gap = new Float64Array(pool.length).fill(Infinity)
+  const add = (index: number) => {
+    const a = cameraPose(scan.frames[index].pose)
+    for (let i = 0; i < pool.length; i++) {
+      const b = poses[i]
+      const location = Math.hypot(a[12] - b[12], 2 * (a[13] - b[13]), a[14] - b[14])
+      const direction = Math.hypot(a[8] - b[8], a[9] - b[9], a[10] - b[10])
+      gap[i] = Math.min(gap[i], location + direction)
+    }
+  }
+  for (let i = 2; i < indices.length; i += 4) add(indices[i])
+  const extra: number[] = []
+  while (extra.length < 48 && extra.length < pool.length) {
+    let at = 0
+    for (let i = 1; i < gap.length; i++) if (gap[i] > gap[at]) at = i
+    if (gap[at] <= 0) break
+    extra.push(pool[at])
+    add(pool[at])
+  }
+  return extra.sort((a, b) => a - b)
 }
 
 export async function walkFrames(
@@ -69,7 +131,8 @@ export async function walkFrames(
   const frames: WalkFrame[] = []
   const room: ColourFrame[] = []
   for (const [i, index] of indices.entries()) {
-    const colour = await depthFrame(scan, index, i % 4 === 2)
+    const held = i % 4 === 2
+    const colour = await depthFrame(scan, index, { held, colour: !held || chosen[room.length] === i })
     const { rgba, ...frame } = colour
     const grey = new Uint8Array(frame.held ? 0 : frame.width * frame.height)
     for (let k = 0; k < grey.length; k++)
@@ -77,7 +140,13 @@ export async function walkFrames(
     frames.push({ ...frame, grey })
     while (chosen[room.length] === i) room.push(smaller(colour, roomColumns))
   }
-  return { frames, room }
+  const extra = extraViews(scan, indices)
+  for (const index of extra) {
+    const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })
+    frames.push({ ...frame, grey: new Uint8Array() })
+  }
+  if (extra.length) frames.sort((a, b) => a.index - b.index)
+  return { frames, room, extra: extra.length }
 }
 
 function smaller(frame: ColourFrame, columns: number): ColourFrame {
@@ -101,16 +170,19 @@ function smaller(frame: ColourFrame, columns: number): ColourFrame {
 export async function depthFrame(
   scan: Scan,
   index: number,
-  held: boolean,
-  step?: number,
+  { held, step, colour = !held }: { held: boolean; step?: number; colour?: boolean },
 ): Promise<ColourFrame> {
   const f = scan.frames[index]
   const stride = step ?? Math.ceil(Math.max(f.width, f.height) / 320)
   const width = Math.floor(f.width / stride)
   const height = Math.floor(f.height / stride)
   const depth = new Float32Array(width * height)
-  const data = await observations(scan, f)
-  const rgba = stride === 1 ? new Uint8Array(data.rgba) : new Uint8Array(4 * width * height)
+  const data = await observations(scan, f, colour)
+  const rgba = !colour
+    ? new Uint8Array()
+    : stride === 1
+      ? new Uint8Array(data.rgba)
+      : new Uint8Array(4 * width * height)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const source = y * stride * f.width + x * stride
@@ -118,7 +190,7 @@ export async function depthFrame(
       const d = data.depth.getFloat32(4 * source, true)
       const confidence = data.confidence[source]
       if (d >= 0.15 && d <= 5 && (confidence === 1 || confidence === 2)) depth[at] = d
-      if (stride !== 1) for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
+      if (colour && stride !== 1) for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
     }
   const [fx, fy, cx, cy] = f.intrinsics
   const sx = f.width / f.imageWidth / stride
@@ -127,7 +199,7 @@ export async function depthFrame(
   return { index, pose: f.pose, lens, width, height, depth, rgba, held }
 }
 
-export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFrame[]) {
+export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFrame[], extraDepthFrames = 0) {
   let samples = 0
   for (const { depth } of frames) for (let i = 0; i < depth.length; i++) if (depth[i]) samples++
   if (samples < 200)
@@ -137,11 +209,21 @@ export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFra
       'unavailable',
       { recordingId },
     )
+  const views = frames.map((f) => (f.pose[15] === 1 ? f : { ...f, pose: cameraPose(f.pose) }))
+  const held = views.filter((f) => f.held)
   return {
     recordingId,
-    fit: frames.filter((f) => !f.held),
-    held: frames.filter((f) => f.held),
-    sampled: { recordingId, ofFrames, frames: frames.length, samples, limited: frames.length < ofFrames },
+    fit: views.filter((f) => !f.held),
+    held,
+    sampled: {
+      recordingId,
+      ofFrames,
+      frames: frames.length,
+      samples,
+      limited: frames.length < ofFrames,
+      heldOutFrames: held.length,
+      extraDepthFrames,
+    },
   }
 }
 

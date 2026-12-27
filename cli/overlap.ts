@@ -17,7 +17,7 @@ const help = 'Use ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json].
 async function source(scan: Scan, view: LocalView, key: 'from' | 'to'): Promise<OverlapSource> {
   const frames: DepthFrame[] = []
   for (const index of view[key].heldFrames) {
-    const { rgba: _, ...frame } = await depthFrame(scan, index, true)
+    const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })
     frames.push(frame)
   }
   const pictures = []
