@@ -13,6 +13,7 @@ import {
   wallPieces,
   worstDoubt,
 } from './home.ts'
+import { selectInPlace } from './order.ts'
 import { cellState, centreOf, type Flat, planCell } from './plan.ts'
 import { Refusal } from './recording.ts'
 import { placementLinks } from './relative.ts'
@@ -774,6 +775,7 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
       choices: [nothing('open'), materialChoice('shut', (t) => [{ of: 'wood', metres: 0.035 + 0.01 * t }])],
     }))
   }
+  const seen = new Map<Solid | HomeOpening, number>()
   const facesIn = new Map<Moves | undefined, { solid: Solid; faces: HomeWall[] }[][]>()
   const placed = (moves?: Moves) => {
     const known = facesIn.get(moves)
@@ -794,7 +796,9 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
     const metres = Math.hypot(level, to.y - from.y)
     const hits: Hit[] = []
     const add = (factor: number, at: Flat, face?: HomeWall) => {
-      if (factor >= 0 && !hits.some((h) => h.factor === factor)) hits.push({ factor, at, face })
+      if (factor < 0) return
+      for (let i = 0; i < hits.length; i++) if (hits[i].factor === factor) return
+      hits.push({ factor, at, face })
     }
     const [one, two] = [storeys.indexOf(from.storey), storeys.indexOf(to.storey)]
     const walled = placed(moves)
@@ -817,17 +821,22 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
           if (Math.abs(slope) < 1e-6) continue
           const t = (offset - dot(origin, normal)) / slope
           if (t <= 0 || t >= 1 || !within(t)) continue
-          const at = dot([origin[0] + path[0] * t, origin[1] + path[1] * t], along)
+          const at = (origin[0] + path[0] * t) * along[0] + (origin[1] + path[1] * t) * along[1]
           const spare = (end: typeof low) => (end.is === 'corner' ? settings.cornerSpare : 0.03)
           if (at < low.at - spare(low) || at > high.at + spare(high)) continue
           const opening = openings.find((o) => at > o.from && at < o.to) ?? null
           if (!found || (opening && !found.opening)) found = { t, opening, face }
         }
         if (!found) continue
-        crossed.push(found.t)
-        const above = heightAt(found.t) - floors[s]
-        const through = found.opening && above < settings.doorTop ? found.opening : null
-        add(through ? openingFactor(through, solid) : wallFactor(solid), spotAt(found.t), found.face)
+        if (!drawn) crossed.push(found.t)
+        const through = found.opening && heightAt(found.t) - floors[s] < settings.doorTop ? found.opening : null
+        const key = through ?? solid
+        let factor = seen.get(key)
+        if (factor === undefined) {
+          factor = through ? openingFactor(through, solid) : wallFactor(solid)
+          seen.set(key, factor)
+        }
+        add(factor, spotAt(found.t), found.face)
       }
       if (drawn) continue
       const count = Math.ceil(level / settings.step)
@@ -871,7 +880,11 @@ function tracer(storeys: Storey[], walls: NetworkRequest['walls'] = [], floorsTo
           spotAt(0.5),
         )
     }
-    if (drawn) hits.push(...drawn.hits.filter((h) => ['unseen', 'floor'].includes(factors[h.factor].kind)))
+    if (drawn)
+      for (const hit of drawn.hits) {
+        const kind = factors[hit.factor].kind
+        if (kind === 'unseen' || kind === 'floor') hits.push(hit)
+      }
     return { metres, hits }
   }
   return { factors, told, trace }
@@ -942,9 +955,54 @@ function errorsOver(seed: string, places: XYZ[][], reach: number) {
 const lossesIn = (factors: Factor[], { picked, share }: Draw, band: Band) =>
   Float64Array.from(factors, ({ choices }, f) => choices[picked[f]].loss(band, share[f]))
 
+function signalPaths(rays: Ray[][][], power: number, gigahertz: number) {
+  const next = [new Map<number, number>()]
+  const parent = [0]
+  const obstacle = [0]
+  const paths = rays.map((bySite) =>
+    bySite.map((cells) => {
+      const open = new Float64Array(cells.length)
+      const path = new Uint32Array(cells.length)
+      for (let c = 0; c < cells.length; c++) {
+        const ray = cells[c]
+        open[c] = power - openLoss(ray.metres, gigahertz)
+        let slot = 0
+        for (const { factor } of ray.hits) {
+          let branch = next[slot].get(factor)
+          if (branch === undefined) {
+            branch = next.length
+            next[slot].set(factor, branch)
+            next.push(new Map())
+            parent.push(slot)
+            obstacle.push(factor)
+          }
+          slot = branch
+        }
+        path[c] = slot
+      }
+      return { open, path }
+    }),
+  )
+  const sum = new Float64Array(parent.length)
+  function lossesOn(losses: Float64Array) {
+    for (let n = 1; n < sum.length; n++) sum[n] = sum[parent[n]] + losses[obstacle[n]]
+    return sum
+  }
+  return { paths, lossesOn }
+}
+
+function through({ hits }: Ray, losses: Float64Array) {
+  let loss = 0
+  for (let i = 0; i < hits.length; i++) loss += losses[hits[i].factor]
+  return loss
+}
+
+function signalQuantile(values: Float64Array, at: number) {
+  return selectInPlace(values, Math.round(at * (values.length - 1)))
+}
+
 function quantile(values: ArrayLike<number>, at: number) {
-  const sorted = Float64Array.from(values).sort()
-  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(at * (sorted.length - 1))))]
+  return signalQuantile(Float64Array.from(values), at)
 }
 
 function oftenCrossed(rays: Ray[][][], single: Ray[]) {
@@ -1314,15 +1372,16 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const unchecked = parts.filter((part) => worstDoubt(part) === null).map((p) => p.name)
   const { factors, told, trace } = tracer(storeys, request.walls, request.floors)
   const { drawn: shifts, edges } = movesOf(home, parts)
-  const phone = (storey: Storey, at: Flat, part: Part | null): End => ({ at, storey, part, y: mainFloor(storey) + receiver })
-  const rays = targets.map(({ storey, cells, parts }) => sites.map((site) => cells.map((at, c) => trace(site, phone(storey, at, parts[c])))))
+  const phones = targets.map(({ storey, cells, parts }) => {
+    const y = mainFloor(storey) + receiver
+    return cells.map((at, c) => ({ at, storey, part: parts[c], y }))
+  })
+  const rays = phones.map((cells) => sites.map((site) => cells.map((phone) => trace(site, phone))))
   const links = layouts.map(({ routers }) =>
     routers.map((r) => (r.backhaul === 'wireless' ? trace(routers[0].place, r.place) : null)),
   )
   const raysIn = (moves: Moves) =>
-    targets.map(({ storey, cells, parts }, t) =>
-      sites.map((site, s) => cells.map((at, c) => trace(site, phone(storey, at, parts[c]), moves, rays[t][s][c]))),
-    )
+    phones.map((cells, t) => sites.map((site, s) => cells.map((phone, c) => trace(site, phone, moves, rays[t][s][c]))))
   const linksIn = (moves: Moves) =>
     layouts.map(({ routers }, l) =>
       routers.map((r, n) => {
@@ -1381,7 +1440,7 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
 
   const maps = mapsOf(storeys, layouts, sites, links, trace, factors, { band, power, receiver, antennaDbi })
   const variants = (shifts.length ? shifts : [undefined]).map((moves) => ({
-    rays: moves ? raysIn(moves) : rays,
+    ...signalPaths(moves ? raysIn(moves) : rays, power, gigahertz),
     links: moves ? linksIn(moves) : links,
   }))
 
@@ -1390,7 +1449,6 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
   const byTarget = layouts.map(() => targets.map(() => new Float64Array(draws.length)))
   const linkLevels = layouts.map(({ routers }) => routers.map(() => new Float64Array(draws.length)))
   const sigma = (ray: Ray) => (ray.hits.length ? office.behind.sigma : office.open.sigma)
-  const through = (ray: Ray, losses: Float64Array) => ray.hits.reduce((sum, h) => sum + losses[h.factor], 0)
   const where = ({ at, y }: Place): XYZ => [at[0], y, at[1]]
   const roomKeys = [...new Set(targets.map((t) => t.key))]
   const inRoom = roomKeys.map((key) => errorsOf(key, sites.map((site) => [site.errorAt])))
@@ -1404,38 +1462,62 @@ export function compareNetworks(home: Home, request: NetworkRequest) {
     routers.map((r) => wireless.findIndex(([key]) => r.backhaul === 'wireless' && key === linkOf(routers[0].place, r.place))),
   )
   const alone = layouts.map(({ routers }) => aloneIn(routers, trace))
-  const base = variants.map((v) => v.rays.map((bySite) => bySite.map((cells) => Float64Array.from(cells, (ray) => power - openLoss(ray.metres, gigahertz)))))
+  const levels = rays.map((bySite) => bySite.map((cells) => new Float64Array(cells.length)))
+  const roomAt = targets.map((t) => roomKeys.indexOf(t.key))
+  const signal = targets.map(({ cells }) => new Float64Array(cells.length))
+  const reached = new Float64Array(targets.length)
+  const caps = new Float64Array(settings.mostRouters)
   for (const [d, draw] of draws.entries()) {
     const losses = lossesIn(factors, draw, band)
     const errors = inRoom.map((next) => next(draw))
     const linkErrors = onLinks(draw)
-    const v = d % variants.length
-    const levels = variants[v].rays.map((bySite, t) =>
-      bySite.map((cells, s) => {
-        const error = errors[roomKeys.indexOf(targets[t].key)][s]
-        return Float64Array.from(cells, (ray, c) => base[v][t][s][c] - through(ray, losses) + error * sigma(ray))
-      }),
-    )
+    const variant = variants[d % variants.length]
+    const loss = variant.lossesOn(losses)
+    for (let t = 0; t < targets.length; t++) {
+      for (let s = 0; s < sites.length; s++) {
+        const { open, path } = variant.paths[t][s]
+        const level = levels[t][s]
+        const error = errors[roomAt[t]][s]
+        const behind = error * office.behind.sigma
+        const clear = error * office.open.sigma
+        for (let c = 0; c < level.length; c++) level[c] = open[c] - loss[path[c]] + (path[c] ? behind : clear)
+      }
+    }
     for (const [l, { routers }] of layouts.entries()) {
-      const caps = routers.map((_, n) => {
-        const ray = variants[v].links[l][n]
-        if (!ray) return Infinity
-        const level = power + antennaDbi - openLoss(ray.metres, gigahertz) - through(ray, losses) + linkErrors[linkAt[l][n]] * sigma(ray)
+      for (let n = 0; n < routers.length; n++) {
+        const ray = variant.links[l][n]
+        caps[n] = Infinity
+        if (!ray) continue
+        const level =
+          power +
+          antennaDbi -
+          openLoss(ray.metres, gigahertz) -
+          through(ray, losses) +
+          linkErrors[linkAt[l][n]] * sigma(ray)
+        caps[n] = level
         linkLevels[l][n][d] = level
-        return level
-      })
+      }
       scores[l][d] = -Infinity
       for (const own of alone[l]) {
-        const reached = targets.map(({ cells }, t) =>
-          quantile(
-            Float64Array.from(cells, (_, c) => own.reduce((most, n) => Math.max(most, Math.min(caps[n], levels[t][routers[n].site][c])), -Infinity)),
-            0.1,
-          ),
-        )
-        const weakest = Math.min(...reached)
+        let weakest = Infinity
+        for (let t = 0; t < targets.length; t++) {
+          const cells = signal[t]
+          for (let i = 0; i < own.length; i++) {
+            const n = own[i]
+            const level = levels[t][routers[n].site]
+            const cap = caps[n]
+            for (let c = 0; c < cells.length; c++) {
+              const strength = Math.min(cap, level[c])
+              cells[c] = i ? Math.max(cells[c], strength) : strength
+            }
+          }
+          reached[t] = signalQuantile(cells, 0.1)
+          weakest = Math.min(weakest, reached[t])
+          if (weakest <= scores[l][d]) break
+        }
         if (weakest <= scores[l][d]) continue
         scores[l][d] = weakest
-        for (const [t, level] of reached.entries()) byTarget[l][t][d] = level
+        for (let t = 0; t < reached.length; t++) byTarget[l][t][d] = reached[t]
       }
     }
   }
@@ -1647,20 +1729,30 @@ function mapsOf(
   )
   const draws = drawFactors(factors, settings.mapDraws).map((draw) => lossesIn(factors, draw, band))
   const gigahertz = middle(band)
-  const level = (ray: Ray, losses: Float64Array) => power - openLoss(ray.metres, gigahertz) - ray.hits.reduce((sum, h) => sum + losses[h.factor], 0)
+  const samples = new Float64Array(draws.length)
   return layouts.flatMap(({ routers }, l) => {
-    const caps = draws.map((losses) => routers.map((_, n) => { const ray = links[l][n]; return ray ? level(ray, losses) + antennaDbi : Infinity }))
+    const caps = routers.map((_, n) => {
+      const ray = links[l][n]
+      if (!ray) return null
+      const open = power - openLoss(ray.metres, gigahertz)
+      return draws.map((losses) => open - through(ray, losses) + antennaDbi)
+    })
     return storeys.map((storey, s) => ({
       storey,
       layout: l,
       step: settings.step,
-      cells: spots[s].map((at, c) => ({
-        at,
-        dbm: quantile(
-          draws.map((losses, d) => routers.reduce((most, r, n) => Math.max(most, Math.min(caps[d][n], level(rays[s][r.site][c], losses))), -Infinity)),
-          0.5,
-        ),
-      })),
+      cells: spots[s].map((at, c) => {
+        for (let n = 0; n < routers.length; n++) {
+          const ray = rays[s][routers[n].site][c]
+          const open = power - openLoss(ray.metres, gigahertz)
+          const cap = caps[n]
+          for (let d = 0; d < samples.length; d++) {
+            const strength = Math.min(cap ? cap[d] : Infinity, open - through(ray, draws[d]))
+            samples[d] = n ? Math.max(samples[d], strength) : strength
+          }
+        }
+        return { at, dbm: signalQuantile(samples, 0.5) }
+      }),
     }))
   })
 }

@@ -1,3 +1,4 @@
+import { selectInPlace } from './order.ts'
 import { cells, surfaceGrid } from './surfacegrid.ts'
 import type { Frame, Scan } from './capture.ts'
 import { type ColourFrame, depthFrame, isPose, isWalk, splitWalk, walkFrames } from './walkframes.ts'
@@ -518,35 +519,7 @@ function nudge(m: Move, step: number[], c: Vec): Move {
   return [...out, t[0] + c[0] + x, t[1] + c[1] + y, t[2] + c[2] + z, 1]
 }
 
-const middleOf = (values: Float32Array, n: number) => {
-  if (!n) return 0
-  const target = n >> 1
-  for (let i = 0; i < n; i++)
-    if (!Number.isFinite(values[i]) || Object.is(values[i], -0)) return values.subarray(0, n).sort()[target]
-  let lo = 0,
-    hi = n - 1
-  let budget = 4 * n
-  while (hi - lo > 18 && budget > hi - lo) {
-    budget -= hi - lo
-    const mid = (lo + hi) >> 1
-    const pivot = values[mid]
-    let a = lo,
-      b = hi
-    while (a <= b) {
-      while (values[a] < pivot) a++
-      while (values[b] > pivot) b--
-      if (a > b) break
-      const temp = values[a]
-      values[a++] = values[b]
-      values[b--] = temp
-    }
-    if (target <= b) hi = b
-    else if (target >= a) lo = a
-    else return values[target]
-  }
-  values.subarray(lo, hi + 1).sort()
-  return values[target]
-}
+const middleOf = (values: Float32Array, n: number) => selectInPlace(values, n >> 1, n)
 
 type FitOptions = { rounds: number; freedom: 3 | 4 | 6; pivot: Vec; columns?: Int32Array; only?: Uint8Array }
 
