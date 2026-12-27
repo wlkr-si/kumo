@@ -81,9 +81,9 @@ export async function readComparison(key: string): Promise<unknown> {
   }
 }
 
-export async function keepPlan(key: string, { plan, doorFaces }: HomePlan) {
+export async function keepPlan(key: string, { plan, doorFaces, revisit }: HomePlan) {
   try {
-    const raw = serialize({ plan, doorFaces })
+    const raw = serialize({ plan, doorFaces, revisit })
     if (raw.length > maxRaw) return
     const bytes = deflateRawSync(raw, { level: 1 })
     if (bytes.length + 32 <= maxPacked)

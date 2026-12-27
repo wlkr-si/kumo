@@ -2,7 +2,8 @@ import { type Alignment, type Candidate, inPlace } from './align.ts'
 import type { Overlap } from './overlap.ts'
 import { reversedLocal } from './local.ts'
 import { reversedGap, reversedViews } from './registration.ts'
-import { storeySeparation } from './walkframes.ts'
+import { isWalk, storeySeparation } from './walkframes.ts'
+import { returnAlert } from './revisit.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
 import { spoken } from './brief.ts'
 import { roomSurface } from './geometry.ts'
@@ -73,8 +74,9 @@ export type HomeSource = {
   eyes: { frame: number; at: XYZ }[]
   views: View[]
   doorFaces: string[]
+  revisit?: Awaited<ReturnType<typeof returnAlert>>
 }
-export type HomePlan = Pick<HomeSource, 'plan' | 'doorFaces'>
+export type HomePlan = Pick<HomeSource, 'plan' | 'doorFaces' | 'revisit'>
 export type Placement = Extract<ReturnType<typeof mapSpace>, { known: true }>
 export type Member = {
   recordingId: string
@@ -132,11 +134,12 @@ export function doubtAt({ uncertainty }: Placement, at: number[]) {
 
 export async function planForHome(opened: OpenedScan, scan: Scan): Promise<HomePlan> {
   const plan = await observePlan(opened, scan)
-  return { plan, doorFaces: await findDoorFaces(scan, plan) }
+  const revisit = isWalk(scan) ? await returnAlert(scan) : undefined
+  return { plan, doorFaces: await findDoorFaces(scan, plan), ...(revisit ? { revisit } : {}) }
 }
 
 export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePlan): Promise<HomeSource> {
-  const { plan, doorFaces } = kept ?? (await planForHome(opened, scan))
+  const { plan, doorFaces, revisit } = kept ?? (await planForHome(opened, scan))
   const step = Math.max(1, Math.ceil(scan.frames.length / settings.views))
   const views: View[] = []
   for (let n = 0; n < scan.frames.length; n += step) {
@@ -161,7 +164,7 @@ export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePla
     })
   }
   const eyes = scan.frames.map((f, frame) => ({ frame, at: [f.pose[12], f.pose[13], f.pose[14]] as XYZ }))
-  return { recordingId: opened.recordingId, plan, eyes, views, doorFaces }
+  return { recordingId: opened.recordingId, plan, eyes, views, doorFaces, ...(revisit ? { revisit } : {}) }
 }
 
 async function findDoorFaces(scan: Scan, { walls, openings, furniture }: ObservedPlan) {
@@ -3964,6 +3967,7 @@ export function describeHome(home: Home) {
       const basis = storeyBasis(part.source)
       return {
         recordingId: part.recordingId,
+        revisit: part.source.revisit,
         group: index + 1,
         placement: {
           transform: part.placement.transform,
@@ -3986,6 +3990,10 @@ export function describeHome(home: Home) {
         recordingId,
         group: placed?.group ?? 0,
         placement: placed?.placement,
+        ...(placed?.revisit ? {
+          revisit: placed.revisit,
+          showRevisit: { room: recordingId, view: placed.revisit.id },
+        } : {}),
         join: apart ? 'refused' : how === 'frame' ? 'sets the frame' : how,
         ...(to ? { to } : {}),
         ...(found && doubt

@@ -236,9 +236,9 @@ function backed(group: Separation[], median: number, tolerance: number) {
 }
 
 type LevelPatch = { point: XYZ; frame: WalkFrame }
-const levelsByFrame = new WeakMap<WalkFrame, { upward: XYZ[]; downward: XYZ[] }>()
+const levelsByFrame = new WeakMap<DepthFrame, { upward: XYZ[]; downward: XYZ[] }>()
 
-function levelPoints(f: WalkFrame) {
+export function levelPoints(f: DepthFrame) {
   const cached = levelsByFrame.get(f)
   if (cached) return cached
   const upward: XYZ[] = []

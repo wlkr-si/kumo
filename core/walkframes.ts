@@ -48,7 +48,7 @@ export function walkAxes(pose?: number[]) {
 export const isPose = (f: Pick<Frame, 'pose'>) => rotationError(f.pose) < 0.01
 export const storeySeparation = 1.6
 
-function cameraPose(matrix: number[]) {
+export function cameraPose(matrix: number[]) {
   const w = matrix[15]
   if (w === 1) return matrix
   const pose = matrix.slice()
@@ -131,24 +131,33 @@ function exactDepth(depth: Float32Array) {
   return smaller
 }
 
+export function greyscale({ width, height, rgba }: ColourFrame) {
+  const grey = new Uint8Array(width * height)
+  for (let i = 0; i < grey.length; i++) grey[i] = (rgba[4 * i] + 2 * rgba[4 * i + 1] + rgba[4 * i + 2]) >> 2
+  return grey
+}
+
+export function walkSelection(scan: Scan) {
+  const indices = sample(scan)
+  return { indices, extra: extraViews(scan, indices) }
+}
+
 export async function walkFrames(
   scan: Scan,
   fallback?: { choose: (frames: Pick<Frame, 'pose'>[]) => number[]; columns: number },
 ) {
-  const indices = sample(scan)
+  const { indices, extra } = walkSelection(scan)
   const chosen = fallback?.choose(indices.map((i) => scan.frames[i])) ?? []
   const frames: WalkFrame[] = []
   const room: ColourFrame[] = []
   for (const [i, index] of indices.entries()) {
     const held = i % 4 === 2
     const colour = await depthFrame(scan, index, { held, colour: !held || chosen[room.length] === i })
-    const { rgba, ...frame } = colour
-    const grey = new Uint8Array(frame.held ? 0 : frame.width * frame.height)
-    for (let k = 0; k < grey.length; k++) grey[k] = (rgba[4 * k] + 2 * rgba[4 * k + 1] + rgba[4 * k + 2]) >> 2
+    const { rgba: _, ...frame } = colour
+    const grey = held ? new Uint8Array() : greyscale(colour)
     frames.push({ ...frame, depth: exactDepth(frame.depth), grey })
     if (fallback) while (chosen[room.length] === i) room.push(smaller(colour, fallback.columns))
   }
-  const extra = extraViews(scan, indices)
   for (const index of extra) {
     const { rgba: _, ...frame } = await depthFrame(scan, index, { held: true })
     frames.push({ ...frame, depth: exactDepth(frame.depth), grey: new Uint8Array() })

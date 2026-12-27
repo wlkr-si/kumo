@@ -33,6 +33,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Fitting two recordings together | `core/align.ts`, `core/shell.ts`, `cli/align.ts`, [align guide](docs/align.md) |
 | Aligning long walks and stairs | `core/walkframes.ts`, `core/landmarks.ts`, `core/flights.ts`, `core/overlap.ts`, `core/registration.ts`, [walk checks](docs/align.md#long-walks) |
 | Comparing a local view with the whole walk | `core/local.ts`, `core/drawoverlap.ts`, `cli/overlap.ts`, [overlap guide](docs/align.md#compare-one-part-of-a-walk) |
+| Repeat observations and possible tracking jumps | `core/revisit.ts`, `core/shift.ts`, `core/drawrevisit.ts`, `cli/revisit.ts`, [return visits](docs/align.md#check-a-return-visit) |
 | Router layouts and estimated coverage | `core/network.ts`, `core/drawnetwork.ts`, `cli/network.ts`, `tools/network.mjs`, [network guide](docs/network.md) |
 | What changed, stale plans and sensor readings | `core/changes.ts`, `core/backing.ts`, `core/standing.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, `cli/side.ts`, [changes guide](docs/changes.md) |
 | Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, `cli/homecache.ts`, [home guide](docs/home.md) |
