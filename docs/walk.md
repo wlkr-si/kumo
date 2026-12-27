@@ -64,7 +64,9 @@ When a later recording looked through most of where a thing stood, it is gone: i
 
 Sentences name a room and a kind of thing, and the JSON has the IDs. They mention what was never recorded only when it is more than 5% of the view.
 
-`reference` holds the title, the place, the recordings and how they were joined, the path and what was said about it, every camera and the revision of each layout. A saved walk never gains or loses a recording. The same version of Kumo on the same Mac draws the same bytes from it.
+`reference` holds the title, the place, the recordings and how they were joined, the path and what was said about it, every camera and the revision of each layout. In a home with several floors, `recordings` identifies the scans drawn in the pictures and `anchors` identifies the other scans joined to that home. The anchors keep the walk in the same coordinates. Both lists use recording IDs, names, marks and transforms. A reference stores no file paths.
+
+Pass the whole answer or its `reference` to `./kumo walk --ref FILE`. The agent can pass `reference` back to `walk_home` on its own. You can supply the original files in any order if Kumo cannot find them. Kumo checks their identity and joins before drawing. The same version on the same Mac draws the same bytes. Earlier references still work when their recordings or saved place reproduce the original joins. If an older walk left out the floor that located it, ask for the walk again with all the recordings.
 
 When you ask `walk_home` for another stop, the agent server can reuse the most recent floor in memory. It checks the files, room identities and placements again. Adding equipment or a path uses the same recorded surfaces. Moving or removing a scanned object makes Kumo check those surfaces again for that layout. No extra copy of the scene is written to disk.
 

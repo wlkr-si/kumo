@@ -105,7 +105,7 @@ const usage = [
   '  ./kumo walk PLACE|ROOM... [--from SPOT --to SPOT | --through SPOT...] [--proposed [ROOM/]PROPOSAL/LAYOUT[@N]]...',
   '          [--cameras JSON_OR_FILE] [--pictures NEW_FOLDER [--station N]] [--page NEW.html] [--open]  Walk through a',
   '          home as it is and as proposed, drawn from the scan and simplified, from the same cameras.',
-  '          --ref JSON_OR_FILE draws a saved walk again. See docs/walk.md.',
+  '          --ref JSON_OR_FILE finds the original recordings, including other floors that place the walk. See docs/walk.md.',
   '  ./kumo mcp  Serve room tools to an AI app over stdio. See docs/connect.md.',
   '  ./kumo sheet SCAN NEW.png [--from S] [--to S] [--count 40] [--page N]',
   '          Use --page 1 through pages to cover all stored pictures in consecutive groups.',

@@ -1176,12 +1176,29 @@ export function stripStops(stations: Station[]) {
     .sort((a, b) => a - b)
 }
 
-export type WalkReference = {
+type WalkRecording = { recordingId: string; name: string; mark: string; transform: number[] }
+type WalkFrame = { recordings: WalkRecording[]; anchors?: WalkRecording[] }
+
+export function walkFrame(home: Home, storey: Storey, marks: Map<string, string>): WalkFrame {
+  const describe = ({ recordingId, name, placement }: Part): WalkRecording => ({
+    recordingId,
+    name,
+    mark: marks.get(recordingId) ?? '',
+    transform: placement.transform,
+  })
+  const group = home.groups.find(({ storeys }) => storeys.includes(storey))
+  const anchors = (group?.storeys ?? [])
+    .flatMap((floor) => floor === storey ? [] : floor.parts)
+    .sort((a, b) => a.index - b.index)
+    .map(describe)
+  return { recordings: storey.parts.map(describe), ...(anchors.length ? { anchors } : {}) }
+}
+
+export type WalkReference = WalkFrame & {
   kind: 'walk'
   version: 1
   title: string
   place: { id: string; name: string } | null
-  recordings: { recordingId: string; name: string; mark: string; transform: number[] }[]
   metres: number | null
   line: Flat[][]
   notes: string[]
@@ -1198,7 +1215,18 @@ export function readWalkReference(value: unknown): WalkReference {
   const wrong = () => request('invalid_reference', 'This is not a walk reference this version of Kumo can draw. Pass the reference a walk returned.')
   if (ref.kind !== 'walk' || ref.version !== 1 || ![ref.recordings, ref.stations, ref.proposed].every(Array.isArray) || !ref.recordings.length || !ref.stations.length || ref.stations.length > 40) throw wrong()
   const text = (v: unknown): v is string => typeof v === 'string' && v.length < 300
-  if (!text(ref.title) || !(ref.place === null || (text(ref.place?.id) && text(ref.place.name))) || !ref.recordings.every((r) => text(r?.recordingId) && text(r.name) && text(r.mark) && Array.isArray(r.transform) && r.transform.length === 16 && r.transform.every(Number.isFinite))) throw wrong()
+  if (!text(ref.title) || !(ref.place === null || (text(ref.place?.id) && text(ref.place.name)))) throw wrong()
+  const ids = new Set<string>()
+  const recording = (entry: WalkRecording) => {
+    if (!text(entry?.recordingId) || !entry.recordingId || ids.has(entry.recordingId) || !text(entry.name) || !text(entry.mark)) throw wrong()
+    const { recordingId, name, mark, transform } = entry
+    if (!Array.isArray(transform) || transform.length !== 16 || !transform.every(Number.isFinite)) throw wrong()
+    ids.add(recordingId)
+    return { recordingId, name, mark, transform }
+  }
+  if (ref.anchors !== undefined && !Array.isArray(ref.anchors)) throw wrong()
+  const recordings = ref.recordings.map(recording)
+  const anchors = ref.anchors?.map(recording)
   if (![ref.line, ref.notes].every(Array.isArray) || !ref.notes.every((note) => typeof note === 'string') || !ref.line.every((leg) => Array.isArray(leg) && leg.every((at) => Array.isArray(at) && at.length === 2 && at.every(Number.isFinite)))) throw wrong()
   if (!ref.proposed.every((p) => text(p?.recordingId) && text(p.proposal) && text(p.alternative) && Number.isInteger(p.revision))) throw wrong()
   return {
@@ -1206,7 +1234,8 @@ export function readWalkReference(value: unknown): WalkReference {
     version: 1,
     title: ref.title,
     place: ref.place && { id: ref.place.id, name: ref.place.name },
-    recordings: ref.recordings.map(({ recordingId, name, mark, transform }) => ({ recordingId, name, mark, transform })),
+    recordings,
+    ...(anchors?.length ? { anchors } : {}),
     metres: Number.isFinite(ref.metres) ? ref.metres : null,
     line: ref.line,
     notes: ref.notes,
@@ -1220,17 +1249,19 @@ export function readWalkReference(value: unknown): WalkReference {
   }
 }
 
-export function sameJoin(ref: WalkReference, parts: Part[], marks: Map<string, string>) {
-  const added = parts.filter((p) => !ref.recordings.some((r) => r.recordingId === p.recordingId))
+export function sameJoin(ref: WalkReference, current: WalkFrame) {
+  const added = current.recordings.filter((p) => !ref.recordings.some((r) => r.recordingId === p.recordingId))
   if (added.length)
-    throw request('other_recordings', `This walk was drawn from ${listed(ref.recordings.map((r) => r.name))}, and ${listed(added.map((p) => p.name))} ${added.length === 1 ? 'is' : 'are'} joined to the home now too, so it would not be the same walk. Ask for a new walk.`, { added: added.map((p) => p.recordingId) })
-  for (const { recordingId, mark, transform } of ref.recordings) {
-    const part = parts.find((p) => p.recordingId === recordingId)
+    throw request('other_recordings', `This walk was drawn from ${listed(ref.recordings.map((r) => r.name))}, and ${listed(added.map((p) => p.name))} ${added.length === 1 ? 'is' : 'are'} joined to the floor now too, so it would not be the same walk. Ask for a new walk.`, { added: added.map((p) => p.recordingId) })
+  const check = ({ recordingId, mark, transform }: WalkRecording, members: WalkRecording[]) => {
+    const part = members.find((p) => p.recordingId === recordingId)
     if (!part) throw request('rooms_not_joined', 'The recordings of this walk are no longer joined, so it cannot be drawn again. Ask for a new walk.', { recordingId })
-    if (marks.get(recordingId) !== mark) throw request('changed_recording', `${part.name} is not the same copy of the recording this walk was drawn from. Use the same copy, or ask for a new walk.`, { recordingId })
-    if (part.placement.transform.some((v, k) => Math.abs(v - transform[k]) > 1e-6))
+    if (part.mark !== mark) throw request('changed_recording', `${part.name} is not the same copy of the recording this walk was drawn from. Use the same copy, or ask for a new walk.`, { recordingId })
+    if (part.transform.some((v, k) => Math.abs(v - transform[k]) > 1e-6))
       throw request('stale_join', `${part.name} is joined to the home in another place now than when this walk was made, so its cameras would look at the wrong things. Ask for a new walk.`, { recordingId })
   }
+  for (const entry of ref.recordings) check(entry, current.recordings)
+  for (const entry of ref.anchors ?? []) check(entry, current.anchors ?? [])
 }
 
 export const eyeOf = (camera: PerspectiveCamera) => describeCamera(camera).eye
