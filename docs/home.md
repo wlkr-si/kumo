@@ -118,7 +118,11 @@ In such a room, `walkedEntrance` gives the opening ID, the recording ID, `entere
 
 Each opening says which rooms it joins, how much is known about its width and whether a camera went through it. An opening nobody walked through may be glass.
 
-If a straight leg of a route clips an obstacle at a walked entrance, Kumo can use turns from the two recorded crossings. The new legs must stay on the walkable grid, avoid walls and pass a closer depth check. `route.through[].recordedPassage` points to the same visit. It tells you that someone carried a camera through. Check the clear width in person before moving anything through it. If Kumo cannot confirm a path, `no_route` can include the visit for inspection.
+If a straight leg clips an obstacle, Kumo tries turns along the recorded crossings. It can move a turn up to one floor cell (5 cm) along the doorway. The new legs must stay on walkable floor, avoid walls and cross close to both recorded tracks. Kumo checks depth between changes of pixel along each leg, including 10 cm on either side. A conflicting reading on the centre line can stop a route even when another recording sees past it.
+
+`route.through[].recordedPassage` points to the visit. It tells you that someone carried a camera through. Check the clear width in person before moving anything through it.
+
+On `no_route`, check `recordedPassage` for the visit and pass each available `passageViews[].lookCloser` to `look_closer` to inspect the disputed spot. The box marks the depth samples used in that photo. `depth.near` counts the heights where the camera saw a surface at the spot and `depth.beyond` counts the heights where it saw past it. Kumo samples four heights from 30 to 90 cm above the floor. Some can be hidden or lack depth.
 
 ### See through a doorway
 

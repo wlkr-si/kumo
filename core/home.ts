@@ -1,5 +1,6 @@
 import { type Alignment, type Candidate, inPlace } from './align.ts'
 import { camerasAt } from './camera.ts'
+import { Segment } from './segment.ts'
 import type { Approach } from './approach.ts'
 import type { Overlap } from './overlap.ts'
 import { reversedLocal } from './local.ts'
@@ -8,6 +9,7 @@ import type { PassAlternative, PassConflict, PassEvidence } from './pass.ts'
 import { cameraPose, isPose, isWalk, storeySeparation } from './walkframes.ts'
 import { returnAlert } from './revisit.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
+import { type Pixel, toUpright, type Turn, uprightTurn } from './upright.ts'
 import { spoken } from './brief.ts'
 import { roomSurface } from './geometry.ts'
 import { invert, type mapSpace, move, type Stale } from './places.ts'
@@ -29,6 +31,7 @@ const settings = {
   views: 120,
   viewColumns: 80,
   nearestView: 0.3,
+  depthMargin: 0.1,
   sameWall: 0.12,
   meetingWall: 0.06,
   strayWall: 0.2,
@@ -67,9 +70,11 @@ const settings = {
   sliver: 0.25,
 }
 
+type ViewPhoto = { imageWidth: number; imageHeight: number; across: number; down: number; turn: Turn }
+
 export type View = {
   frame: number
-  photo: boolean
+  photo?: ViewPhoto
   pose: number[]
   lens: [number, number, number, number]
   width: number
@@ -160,7 +165,9 @@ export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePla
     const [fx, fy, cx, cy] = f.intrinsics
     views.push({
       frame: n,
-      photo: !!f.jpegBytes,
+      photo: f.jpegBytes
+        ? { imageWidth: f.imageWidth, imageHeight: f.imageHeight, across, down, turn: uprightTurn(scan, n) }
+        : undefined,
       pose: cameraPose(f.pose),
       width,
       height,
@@ -901,7 +908,7 @@ function trimmed(reading: WallReading, cut: Span): WallReading {
 
 function sight(part: Part, [x, z]: Flat, heights: number[], facing?: Flat) {
   const ground = floorOf(part)
-  const seen = heights.map((y) => throughAt(part, [x, ground + y, z], 0.1, facing))
+  const seen = heights.map((y) => throughAt(part, [x, ground + y, z], settings.depthMargin, facing))
   const count = (what: (typeof seen)[number]) => seen.filter((s) => s === what).length
   return { met: count('met'), through: count('through') }
 }
@@ -921,7 +928,13 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-type FrameHits = { votes: Map<number, number>; offsets: number[]; step?: number; past?: Map<number, number> }
+type FrameHits = {
+  votes: Map<number, number>
+  offsets: number[]
+  step?: number
+  past?: Map<number, number>
+  pixels?: Map<number, Pixel[]>
+}
 
 const byCamera = new WeakMap<View[], (x: number, y: number, z: number) => View[]>()
 
@@ -980,8 +993,20 @@ function depthVotes(
           support.offsets.push(support.step ? beyond + Math.sign(dx * nx + dz * nz) * support.step : beyond)
         }
       }
-    } else if (seen > k + spare) past++
-    else if (seen > k - spare) met++
+    } else if (seen > k - spare) {
+      if (support?.pixels) {
+        const pixels = support.pixels.get(frame) ?? []
+        pixels.push([u, v])
+        support.pixels.set(frame, pixels)
+      }
+      if (seen > k + spare) {
+        past++
+        if (support?.past) support.past.set(frame, (support.past.get(frame) ?? 0) + 1)
+      } else {
+        met++
+        if (support) support.votes.set(frame, (support.votes.get(frame) ?? 0) + 1)
+      }
+    }
   }
   return { past, met }
 }
@@ -4299,16 +4324,27 @@ function findPath({ space, open, far }: Walk, starts: number[], goals: number[],
   return { path: path.reverse(), cost }
 }
 
-function isSolidAt({ parts, leaves }: Storey, spot: Flat, heights: number[], least: number) {
+const routeHeights = [0.3, 0.5, 0.7, 0.9]
+const flank = 0.1
+const turnReach = settings.stride + flank
+
+function sideOfPath(from: Flat, to: Flat, length: number): Flat {
+  return [((from[1] - to[1]) / length) * flank, ((to[0] - from[0]) / length) * flank]
+}
+
+function isSolidAt({ parts, leaves }: Storey, spot: Flat, heights: number[], least: number, strict = false) {
   if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)) return false
   const seen = parts.map((part) => sight(part, spot, heights))
-  return seen.some(({ met }) => met >= least) && !seen.some(({ met, through }) => !met && through >= least)
+  return (
+    seen.some(({ met }) => met >= least) &&
+    (strict || !seen.some(({ met, through }) => !met && through >= least))
+  )
 }
 
 function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, dense = false) {
   const [first, last] = [line[0], line[line.length - 1]]
   const long = gap(from, to) || 1
-  const side: Flat = [((from[1] - to[1]) / long) * 0.1, ((to[0] - from[0]) / long) * 0.1]
+  const side = sideOfPath(from, to, long)
   const points = sightAlong(from, to)
   if (dense) {
     const count = Math.ceil(long / (planCell / 2))
@@ -4319,7 +4355,7 @@ function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, dense = 
     for (const offset of [0, 1, -1]) {
       const spot: Flat = [x + side[0] * offset, z + side[1] * offset]
       if (gap(spot, first) < 0.15 || gap(spot, last) < 0.15) continue
-      if (isSolidAt(space, spot, [0.3, 0.5, 0.7, 0.9], 2)) {
+      if (isSolidAt(space, spot, routeHeights, 2)) {
         hits.push(spot)
         if (dense) return hits
       }
@@ -4329,6 +4365,134 @@ function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, dense = 
 
 function surfacesOn(space: Storey, line: Flat[]) {
   return line.slice(1).flatMap((to, n) => surfaceHits(space, line, line[n], to))
+}
+
+function floorHit(grid: Grid, a: Flat, b: Flat, blocked: (k: number) => boolean, doors?: [Flat, Flat][]) {
+  const hit = (p: Flat) => blocked(cellAt(grid, p)) && (!doors || nearEntrance(doors, p))
+  if (hit(a)) return a
+  if (hit(b)) return b
+  const path = new Segment(a, b)
+  path.grid(grid)
+  if (doors) for (const ends of doors) path.within(turnReach, ...ends)
+  return path.firstHit(hit)
+}
+
+function depthHit(space: Storey, line: Flat[], from: Flat, to: Flat, doors?: [Flat, Flat][]) {
+  const first = line[0],
+    last = line[line.length - 1]
+  const length = gap(from, to)
+  if (!length) return
+  const side = sideOfPath(from, to, length)
+  for (const offset of [0, 1, -1]) {
+    const shift = ([x, z]: Flat): Flat => [x + offset * side[0], z + offset * side[1]]
+    const path = new Segment(shift(from), shift(to))
+    path.within(0.15, first)
+    path.within(0.15, last)
+    for (const { ends } of space.leaves) path.within(0.12, ...ends)
+    if (doors) for (const ends of doors) path.within(turnReach, ...ends)
+    for (const part of space.parts) {
+      const floor = floorOf(part)
+      for (const height of routeHeights) {
+        const local = ([x, z]: Flat) => apply(part.into, x, floor + height, z)
+        path.depth(
+          part.source.views,
+          local(path.from),
+          local(path.to),
+          settings.nearestView,
+          settings.depthMargin,
+        )
+      }
+    }
+    const hit = path.firstHit(
+      (p) =>
+        gap(p, first) >= 0.15 &&
+        gap(p, last) >= 0.15 &&
+        (!doors || nearEntrance(doors, p)) &&
+        isSolidAt(space, p, routeHeights, 2, offset === 0),
+    )
+    if (hit) return hit
+  }
+}
+
+const nearEntrance = (doors: [Flat, Flat][], p: Flat) =>
+  doors.some((ends) => gap(p, nearestOn(ends, p)) <= turnReach)
+
+function atTurn({ space, open }: Walk, line: Flat[]) {
+  const doors = [...space.visits].flatMap(([n, visit]) => {
+    const door = entranceOf(space, n)
+    return door && isThrough(line, door) ? [visit.opening.ends] : []
+  })
+  if (!doors.length) return
+  const near = (a: Flat, b: Flat) =>
+    doors.some((ends) => {
+      const middle = between(...ends)
+      return gap(middle, nearestOn([a, b], middle)) <= turnReach + flank + gap(...ends) / 2
+    })
+  for (let n = 1; n < line.length; n++) {
+    const a = line[n - 1],
+      b = line[n]
+    if (!near(a, b)) continue
+    const hit = floorHit(space.grid, a, b, (k) => !open[k], doors) ?? depthHit(space, line, a, b, doors)
+    if (hit) return hit
+  }
+}
+
+function bendsBetween(
+  a: Flat,
+  b: Flat,
+  opening: HomeOpening,
+  crossed: (number | null)[],
+  pivots: Flat[],
+  fits: (p: Flat, q: Flat) => boolean,
+) {
+  const { wall } = opening
+  const side = (p: Flat) => dot(p, wall.normal) - wall.offset
+  const sign = Math.sign(side(b))
+  const mid = pivots.filter((p) => sign * side(p) > sign * side(a) && sign * side(p) < sign * side(b))
+  const nodes = [a, ...mid.sort((p, q) => sign * (side(p) - side(q))), b]
+  const last = nodes.length - 1
+  const cost = new Float64Array(nodes.length)
+  const prev = new Int32Array(nodes.length)
+  const links = nodes.map((q, to) => {
+    const row = new Float64Array(to).fill(Infinity)
+    for (let from = 0; from < to; from++) {
+      const p = nodes[from]
+      if (sign * (side(q) - side(p)) < planCell / 2) continue
+      const at = crossingOf(wall, p, q)
+      if (
+        at !== null &&
+        (at <= opening.from ||
+          at >= opening.to ||
+          crossed.some((x) => x === null || Math.abs(x - at) > settings.person / 2))
+      )
+        continue
+      row[from] = gap(p, q)
+    }
+    return row
+  })
+  let first = 1
+  while (first <= last) {
+    cost.fill(Infinity, first)
+    for (let to = first; to <= last; to++)
+      for (let from = 0; from < to; from++) {
+        const next = cost[from] + links[to][from] + planCell
+        if (next >= cost[to]) continue
+        cost[to] = next
+        prev[to] = from
+      }
+    if (cost[last] === Infinity) return
+    const bends: Flat[] = []
+    first = last + 1
+    for (let t = last; t > 0; t = prev[t]) {
+      const i = prev[t]
+      if (!fits(nodes[i], nodes[t])) {
+        links[t][i] = Infinity
+        first = t
+      }
+      if (i) bends.push(nodes[i])
+    }
+    if (first > last) return bends.reverse()
+  }
 }
 
 function scannedBend({ space, open, wide }: Walk, line: Flat[], surfaces: Flat[]) {
@@ -4352,81 +4516,84 @@ function scannedBend({ space, open, wide }: Walk, line: Flat[], surfaces: Flat[]
     const path = pathOf(part)
     const { eyes } = part.source
     const pivots: Flat[] = []
+    const add = (p: Flat, spacing = planCell / 2) => {
+      if (
+        near(p) <= settings.wallThickness &&
+        wide[cellAt(grid, p)] &&
+        !pivots.some((q) => gap(p, q) < spacing)
+      )
+        pivots.push(p)
+    }
     const crossed = [entered, left].map((frame) => {
       const k = eyes.findIndex((eye) => eye.frame === frame)
+      if (k < 1 || !continuous(eyes, k)) return null
       for (const step of [-1, 1]) {
         for (let h = step < 0 ? k - 1 : k, d = 0; path[h] && d < 1; h += step) {
-          const p = flat(path[h])
-          if (
-            near(p) <= settings.wallThickness &&
-            wide[cellAt(grid, p)] &&
-            !pivots.some((q) => gap(p, q) < planCell / 2)
-          )
-            pivots.push(p)
+          add(flat(path[h]))
           if (!path[h + step] || !continuous(eyes, Math.max(h, h + step))) break
           d += gap(path[h], path[h + step])
         }
       }
       return crossingOf(wall, path[k - 1], path[k])
     })
+    if (crossed.some((t) => t === null || t <= opening.from || t >= opening.to)) continue
     const solid = fencesIn(space).concat(
       space.doorways.flatMap((d) => (d === door ? [] : d.openings.map((o) => o.ends))),
     )
     const fits = (a: Flat, b: Flat) => {
       if (solid.some(([p, q]) => crosses(a, b, p, q))) return false
-      const steps = Math.ceil(gap(a, b) / 0.01)
-      for (let h = 0; h <= steps; h++) {
-        const k = cellAt(grid, between(a, b, h / steps))
-        if (!open[k] || !wide[k]) return false
-      }
-      return !surfaceHits(space, line, a, b, true).length
+      if (floorHit(grid, a, b, (k) => !open[k] || !wide[k])) return false
+      if (surfaceHits(space, line, a, b, true).length) return false
+      return !depthHit(space, line, a, b)
     }
-    const side = (p: Flat) => dot(p, wall.normal) - wall.offset
-    const sign = Math.sign(side(b))
-    const mid = pivots.filter((p) => sign * side(p) > sign * side(a) && sign * side(p) < sign * side(b))
-    const nodes = [a, ...mid.sort((p, q) => sign * (side(p) - side(q))), b]
-    const last = nodes.length - 1
-    const cost = new Float64Array(nodes.length).fill(Infinity)
-    const prev = new Int32Array(nodes.length).fill(-1)
-    cost[0] = 0
-    for (let to = 1; to <= last; to++) {
-      const q = nodes[to]
-      for (let from = 0; from < to; from++) {
-        const p = nodes[from]
-        const next = cost[from] + gap(p, q) + planCell
-        if (next >= cost[to] || sign * (side(q) - side(p)) < planCell) continue
-        const at = crossingOf(wall, p, q)
-        if (
-          at !== null &&
-          (at <= opening.from ||
-            at >= opening.to ||
-            crossed.some((x) => x === null || Math.abs(x - at) > settings.person / 2))
-        )
-          continue
-        if (!fits(p, q)) continue
-        cost[to] = next
-        prev[to] = from
-      }
+    const tested = new Map<Flat, Map<Flat, boolean>>()
+    const clear = (from: Flat, to: Flat) => {
+      const row = tested.get(from) ?? new Map<Flat, boolean>()
+      const before = row.get(to)
+      if (before !== undefined) return before
+      const ok = fits(from, to)
+      row.set(to, ok)
+      tested.set(from, row)
+      return ok
     }
-    if (prev[last] < 0) continue
-    const bends: Flat[] = []
-    for (let t = prev[last]; t > 0; t = prev[t]) bends.push(nodes[t])
-    return [...line.slice(0, i + 1), ...bends.reverse(), ...line.slice(j)]
+    const trace = () => bendsBetween(a, b, opening, crossed, pivots, clear)
+    let bends = trace()
+    if (!bends) {
+      const before = pivots.length
+      for (const p of pivots.slice()) {
+        if (Math.abs(dot(p, wall.normal) - wall.offset) > settings.clearance) continue
+        for (const d of [-planCell, planCell, -planCell / 2, planCell / 2]) {
+          const q = flat([p[0] + wall.along[0] * d, p[1] + wall.along[1] * d])
+          if (!crossed.some((x) => x !== null && Math.abs(dot(q, wall.along) - x) <= settings.person / 2))
+            continue
+          add(q, planCell / 3)
+        }
+      }
+      if (pivots.length > before) bends = trace()
+    }
+    if (bends) return [...line.slice(0, i + 1), ...bends, ...line.slice(j)]
   }
 }
 
 function findLine(walk: Walk, starts: number[], goals: number[]) {
   const { space, open, wide } = walk
+  let stopped: BlockedTurn | undefined
   for (let n = 0; n < 40; n++) {
     const path = findWidePath(walk, starts, goals)
     const any = path ? null : findPath(walk, starts, goals)
     const found = path ?? any?.path
-    if (!found) return { line: null, squeezed: true, cost: any?.cost ?? new Float64Array(0) }
+    if (!found) return { line: null, squeezed: true, cost: any?.cost ?? new Float64Array(0), stopped }
     const line = straighten(walk, thin(found.map((k) => centreOf(space.grid, k)))).map(flat)
     const surfaces = surfacesOn(space, line)
+    if (!surfaces.length && space.visits.size) {
+      const hit = atTurn(walk, line)
+      if (hit) surfaces.push(hit)
+    }
     if (!surfaces.length) return { line, squeezed: !path, cost: new Float64Array(0) }
     const another = path && !n && space.visits.size && scannedBend(walk, line, surfaces)
-    if (another) return { line: another, squeezed: false, cost: new Float64Array(0) }
+    if (another && !atTurn(walk, another))
+      return { line: another, squeezed: false, cost: new Float64Array(0) }
+    if (!stopped && space.visits.size) stopped = blockedTurn(space, line, surfaces)
     for (let k = 0; k < open.length; k++) {
       if (!open[k]) continue
       const at = centreOf(space.grid, k)
@@ -4435,7 +4602,7 @@ function findLine(walk: Walk, starts: number[], goals: number[]) {
       if (near < settings.person / 2) wide[k] = 0
     }
   }
-  return { line: null, squeezed: true, cost: findPath(walk, starts, goals).cost }
+  return { line: null, squeezed: true, cost: findPath(walk, starts, goals).cost, stopped }
 }
 
 const fencesIn = ({ walls, jambs }: Space) =>
@@ -4536,7 +4703,7 @@ function isWalledOff(space: Storey, thing: ThingReading, from: Flat, to: Flat) {
   return sightAlong(from, to).some((spot) => {
     if (top < 1 && isSolidAt(space, spot, [top + 0.1, top + 0.18], 1)) return true
     const k = cellAt(grid, spot)
-    return gap(spot, to) > 0.3 && grid.state[k] !== cellState.covered && isSolidAt(space, spot, [0.3, 0.5, 0.7, 0.9], 2)
+    return gap(spot, to) > 0.3 && grid.state[k] !== cellState.covered && isSolidAt(space, spot, routeHeights, 2)
   })
 }
 
@@ -4632,7 +4799,8 @@ function routeOver(home: Home, a: Spot, b: Spot) {
   const space = a.storey
   const walk = forRoute(space)
   const [starts, goals] = [onFloor(walk, a), onFloor(walk, b)]
-  const { line: shortest, squeezed, cost } = findLine(walk, starts, goals)
+  const { line: shortest, squeezed, cost, stopped } = findLine(walk, starts, goals)
+  if (!shortest && stopped) throw passageRefusal(space, stopped)
   if (squeezed) {
     const door = doorInTheWay(walk, a, b, starts, goals)
     if (door) throw door
@@ -4806,6 +4974,82 @@ function withoutDoors(space: Storey): Storey {
   return without
 }
 
+type BlockedTurn = { recordedPassage: NonNullable<ReturnType<typeof walkedEntrance>>; at: Flat }
+
+function blockedTurn(space: Storey, line: Flat[], spots: Flat[]): BlockedTurn | undefined {
+  for (const room of space.visits.keys()) {
+    const door = entranceOf(space, room)
+    if (!door || !isThrough(line, door)) continue
+    const at = spots.find((p) =>
+      door.openings.some((o) => gap(p, nearestOn(o.ends, p)) <= turnReach),
+    )
+    if (!at) continue
+    const recordedPassage = walkedEntrance(space, room)
+    if (recordedPassage) return { recordedPassage, at }
+  }
+}
+
+function sampleBox(photo: ViewPhoto, pixels: Pixel[]) {
+  const { imageWidth, imageHeight, turn, across, down } = photo
+  const x = pixels.map(([u]) => u)
+  const y = pixels.map(([, v]) => v)
+  const [a, b] = toUpright(photo, turn, [
+    Math.max(0, Math.floor((Math.min(...x) - 1) / across)),
+    Math.max(0, Math.floor((Math.min(...y) - 1) / down)),
+  ])
+  const [c, d] = toUpright(photo, turn, [
+    Math.min(imageWidth - 1, Math.ceil((Math.max(...x) + 1) / across)),
+    Math.min(imageHeight - 1, Math.ceil((Math.max(...y) + 1) / down)),
+  ])
+  return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]
+}
+
+function passageRefusal(space: Storey, { recordedPassage, at }: BlockedTurn) {
+  const passageViews = space.parts.flatMap((part) => {
+    const past = new Map<number, number>()
+    const pixels = new Map<number, Pixel[]>()
+    const hits: FrameHits = { votes: new Map(), offsets: [], past, pixels }
+    for (const height of routeHeights)
+      depthVotes(
+        part,
+        [at[0], floorOf(part) + height, at[1]],
+        settings.depthMargin,
+        'camera',
+        undefined,
+        hits,
+      )
+    const views = part.source.views
+      .map(({ frame, photo }) => ({
+        frame,
+        photo,
+        near: hits.votes.get(frame) ?? 0,
+        beyond: past.get(frame) ?? 0,
+      }))
+      .filter((v) => v.photo)
+      .filter((v) => v.near >= 2 || v.beyond >= 2)
+    const best = views.sort((a, b) => b.near - a.near || b.beyond - a.beyond)[0]
+    const picks = best && pixels.get(best.frame)
+    if (!best?.photo || !picks?.length) return []
+    const box = sampleBox(best.photo, picks)
+    return [
+      {
+        lookCloser: {
+          room: part.recordingId,
+          frame: best.frame,
+          ...(box[2] > box[0] && box[3] > box[1] ? { box } : {}),
+        },
+        depth: { near: best.near, beyond: best.beyond, sampled: routeHeights.length },
+      },
+    ]
+  })
+  const nextView = 'Film the floor and both edges of the doorway in one slow pass.'
+  return refuse(
+    'no_route',
+    `The camera passed ${recordedPassage.opening} both ways, but the floor and depth readings do not show a clear route near ${flat(at).join(', ')}. ${nextView}`,
+    { nextView, at: flat(at), recordedPassage, ...(passageViews.length ? { passageViews } : {}) },
+  )
+}
+
 function doorInTheWay(walk: Walk, a: Spot, b: Spot, starts: number[], goals: number[]) {
   const { space, wide } = walk
   const path = findWidePath(walkable(withoutDoors(space)), starts, goals, (k) => !wide[k])
@@ -4819,24 +5063,8 @@ function doorInTheWay(walk: Walk, a: Spot, b: Spot, starts: number[], goals: num
   })
   if (!met.length) return null
   const { at } = met[0]
-  for (const n of space.visits.keys()) {
-    const door = entranceOf(space, n)
-    if (
-      !door ||
-      !isThrough(
-        path.map((k) => centreOf(space.grid, k)),
-        door,
-      )
-    )
-      continue
-    if (!door.openings.some((o) => gap(at, nearestOn(o.ends, at)) <= settings.wallThickness)) continue
-    const nextView = 'Film the floor and both edges of the doorway in one slow pass.'
-    return refuse(
-      'no_route',
-      `The camera passed ${door.id} both ways, but the floor and depth readings do not show a clear route near ${flat(at).join(', ')}. ${nextView}`,
-      { nextView, at: flat(at), recordedPassage: walkedEntrance(space, n) },
-    )
-  }
+  const stopped = blockedTurn(space, path.map((k) => centreOf(space.grid, k)), [at])
+  if (stopped) return passageRefusal(space, stopped)
   const names = space.parts.filter((part) => met.some(({ parts }) => parts.includes(part))).map(({ name }) => name)
   const nextView = 'Open it and walk through while recording.'
   return refuse(
