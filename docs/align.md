@@ -24,7 +24,7 @@ Both recordings must be KUMO/1 scans with depth. A clip has no camera pose and g
 
 ## What comes back
 
-Check `method` first. Both `places align` and [`home`](home.md) make the same pair decision. With two long walks, `kumo-walk/1` checks the part the recordings share. Otherwise `kumo-align/4` checks a room. Both return a single rigid placement.
+Check `method` first. Both `places align` and [`home`](home.md) make the same pair decision. `kumo-walk/1` checks the shared part of two long walks or [a room pass and a long walk](#one-room-within-a-long-walk). `kumo-align/4` checks a room. Both return a single rigid placement.
 
 | Field | Meaning |
 | --- | --- |
@@ -68,6 +68,18 @@ Check for conflicting heights even when the floors line up. For example, the sam
 - `walk.localGap` calls out a cluster of image details that consistently land apart, even when nearby walls match. It gives the median gap in metres, a count of separated landmarks and a representative pair of `from` and `to` observations. Each has a zero-based `frame` and a 3D point `at` in **its own recording**. Look at those frames before using that part of the plan. Drift, a moved object or repeating details can all cause a gap. A null field means no cluster was detected. Other parts can still be off.
 - `uncertainty` estimates error around the shared part from the spread of the matches and depth residuals. It grows with distance from the pivot. A single placement cannot undo a changing tilt or drift along a walk. Check local disagreements and measure critical distances independently.
 
+### One room within a long walk
+
+Give `home` or `places align` a room scan and a longer walk, in either order. Use a moving pass with the floor, two wall directions and distinctive details visible. Kumo can place it even if the walk spent most of its time elsewhere.
+
+The pass needs at least 24 usable frames. Kumo takes up to 96 views spread over the camera path and facing directions. Every fourth view is reserved. Only image landmarks can place a pass. The [walk checks](#long-walks) still apply, and at least half the reserved pass views and a fifth of their sampled surfaces must agree. Kumo also checks the reserved pictures for at least six matching details within 8 cm, spread over three locations at least 40 cm apart and two frames per recording. Those pictures never supply the transform.
+
+On success, `walk.pass.recordingId` identifies the pass. `walk.pass.heldOut` reports the number of agreeing image details, distinct places and frames on each side. Its `pairs` lists up to three examples with zero-based `passFrame`, `walkFrame` and the number of matches. These counts describe support within the tolerance. For uncertainty, use the placement's bound at the point of interest.
+
+Before accepting a pass, Kumo also searches for distinctive image details more than 60 cm from the proposed positions. It checks the images used for fitting and those set aside earlier. The extra depth views stay depth only. It can veto the placement, never supply a new one. Even a sparsely recorded second room can make a join ambiguous. Inspect `alternativePass.pairs` when present. The second location may have too little depth to place either room confidently.
+
+A final check samples depth across both camera paths, including the views used to fit. If several separated views see through a substantial connected surface, Kumo can refuse with `contents_disagree`. Inspect `conflict.frame` in `conflict.recordingId` and `conflict.against` in the other recording. `conflict.at` gives the point in the coordinates of `conflict.recordingId`. A layout change, tracking drift or a different room could explain the disagreement. Smaller changes can pass this check. When the visual search finds too little to propose a placement, Kumo can still try the room survey. Its result also has to pass the search for a second location.
+
 ## Compare one part of a walk
 
 Ask “Do these two recordings agree around this doorway?” A pair of long walks can line up well at one end and still show a double wall at the other. Start with the join from [a home](home.md). Give its `showOverlap` to the `show_overlap` tool, or give the same two scan paths or room IDs to the command.
@@ -98,7 +110,7 @@ At least eight supporting details must fall inside both crops. A detail outside 
 
 **Keep the scope small.** Each `walk.local.views` entry gives a comparison transform from the first recording to the second, the frame ranges and the centre of the crop in each recording. The crop extends `radiusMetres` horizontally and two metres above and below each centre. `heldFrames` and `pictures` identify the actual checks and image pairs. The `pairs` in the command result include sample IDs and times. The command returns the original placement separately in `transform`. Local estimates never change a scan, a saved mapping, a route, a plan or its uncertainty. For a tight fit, measure in one scan and check with a tape.
 
-A refused whole join keeps its original error. `not_walks` needs two long scans. `no_local_view` means no local estimate passed. Look at the original frames around the gap. `unknown_view` returns the available IDs. The pictures contain camera images and belong with the private recordings.
+A refused whole join keeps its original error. `not_walks` needs at least one long walk. `no_local_view` means no local estimate passed. Look at the original frames around the gap. `unknown_view` returns the available IDs. The pictures contain camera images and belong with the private recordings.
 
 ## Check a return visit
 

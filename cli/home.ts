@@ -27,6 +27,7 @@ import {
   turnedRound,
 } from '../core/home.ts'
 import type { LocalView } from '../core/local.ts'
+import { supportsPass } from '../core/pass.ts'
 import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { registerWalks, walkMethod } from '../core/registration.ts'
@@ -216,6 +217,27 @@ function checkedSection(s: LocalView['from'], cuts: number[], count: number) {
 function checkedWalk(walk: Alignment['walk'], sampled: Alignment['sampled']) {
   if (!walk?.structural || !isNumbers([walk.regions, walk.p90Metres, walk.steps, walk.landmarks], 4))
     return false
+  if (walk.pass !== undefined) {
+    const { recordingId, heldOut } = walk.pass ?? {}
+    const [pass, long] =
+      sampled.from.recordingId === recordingId ? [sampled.from, sampled.to] : [sampled.to, sampled.from]
+    const inside = (n: number, count: number) => Number.isInteger(n) && n >= 0 && n < count
+    if (
+      recordingId !== pass.recordingId ||
+      !heldOut ||
+      ![heldOut.landmarks, heldOut.places, heldOut.passFrames, heldOut.walkFrames].every(Number.isSafeInteger) ||
+      !supportsPass(heldOut) ||
+      heldOut.passFrames > (pass.heldOutFrames ?? 0) ||
+      heldOut.walkFrames > (long.heldOutFrames ?? 0) ||
+      !Array.isArray(heldOut.pairs) ||
+      !heldOut.pairs.length ||
+      heldOut.pairs.length > 3 ||
+      !heldOut.pairs.every((pair) =>
+        inside(pair?.passFrame, pass.ofFrames) && inside(pair.walkFrame, long.ofFrames) &&
+        Number.isSafeInteger(pair.landmarks) && pair.landmarks > 0 && pair.landmarks <= heldOut.landmarks
+      )
+    ) return false
+  }
   const gap = walk.localGap
   if (gap !== null) {
     if (!gap || !isNumbers([gap.metres, gap.landmarks], 2)) return false
@@ -290,45 +312,47 @@ function prepare<T>(load: (scan: ScanFile['scan'], id: string) => Promise<T>) {
   }
 }
 
-function fitter(walksOnly: boolean) {
-  const read = prepare(readForAlignment)
+type Mode = 'walks' | 'rooms' | 'mixed'
+
+function fitter(mode: Mode) {
+  const read = prepare((scan, id) => readForAlignment(scan, id, mode === 'mixed'))
   const walk = prepare(readWalk)
   return async (from: Side, to: Side): Promise<Compared> => {
     try {
-      const found = walksOnly
+      const found = mode === 'walks'
         ? registerWalks(await walk(from), await walk(to))
         : alignRecordings(await read(from), await read(to))
       return { found }
     } catch (e) {
       if (!(e instanceof RecordingError)) throw e
-      const { nextView, look, check, candidates, heightDifferenceMetres } = (e instanceof Refusal ? e.details : {}) as
-        Partial<Refused & NonNullable<Refused['comparison']>>
+      const { nextView, look, check, candidates, heightDifferenceMetres, pass, conflict, alternativePass } =
+        (e instanceof Refusal ? e.details : {}) as Partial<Refused & NonNullable<Refused['comparison']>>
+      const comparison = check || candidates?.length || pass || alternativePass
+        ? { from: from.recordingId, to: to.recordingId, check, candidates, heightDifferenceMetres, pass, conflict, alternativePass }
+        : null
       return {
         refused: {
           code: e.issue.code,
           message: e.issue.message,
           nextView: nextView ?? null,
           ...(look ? { look: { frame: look.frame, at: look.at } } : {}),
-          ...(check || candidates?.length
-            ? { comparison: { from: from.recordingId, to: to.recordingId, check, candidates, heightDifferenceMetres } }
-            : {}),
+          ...(comparison ? { comparison } : {}),
         },
       }
     }
   }
 }
 
-async function fitForParent(walksOnly: boolean) {
-  const fit = fitter(walksOnly)
+async function fitForParent(mode: Mode) {
+  const fit = fitter(mode)
   for await (const line of createInterface({ input: process.stdin })) {
     const [from, to] = JSON.parse(line) as [Side, Side]
     process.stdout.write(`${JSON.stringify(await fit(from, to))}\n`)
   }
 }
 
-function helper(walksOnly: boolean) {
-  const args = ['--max-semi-space-size=4', fileURLToPath(import.meta.url), 'home', helperFlag]
-  if (walksOnly) args.push('--walks')
+function helper(mode: Mode) {
+  const args = ['--max-semi-space-size=4', fileURLToPath(import.meta.url), 'home', helperFlag, `--${mode}`]
   const child = spawn(process.execPath, args, {
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -390,12 +414,13 @@ async function compareAll(members: Input[], seconds: number | undefined, paralle
   const pairs = results.size + fresh
   const started = performance.now()
   const walksOnly = waiting.every(({ from, to }) => from.walk && to.walk)
-  const own = fitter(walksOnly)
-  const count = waiting.some(({ from, to }) => from.walk || to.walk)
+  const mode = walksOnly ? 'walks' : waiting.some(({ from, to }) => from.walk || to.walk) ? 'mixed' : 'rooms'
+  const own = fitter(mode)
+  const count = mode !== 'rooms'
     ? 1
     : Math.min(fresh, members.length, Math.max(1, Math.floor(availableParallelism() / 2)))
   const helpers =
-    count > 1 || (parallel && fresh > 0) ? Array.from({ length: count }, () => helper(walksOnly)) : []
+    count > 1 || (parallel && fresh > 0) ? Array.from({ length: count }, () => helper(mode)) : []
   const late = () => seconds !== undefined && performance.now() - started > seconds * 1000
   const work = async (fit: (from: Side, to: Side) => Promise<Compared | null>) => {
     for (let pair = waiting.shift(); pair; pair = late() ? undefined : waiting.shift()) {
@@ -434,8 +459,9 @@ async function readKept(key: string, from: Side, to: Side) {
 
 export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
   if (a.opened.recordingId === b.opened.recordingId) throw sameRecording()
-  if (!isWalk(a.scan) || !isWalk(b.scan))
-    throw new Refusal('not_walks', 'Give two long walks with depth. Use places align for a single room.', 'unavailable')
+  const first = isWalk(a.scan), second = isWalk(b.scan)
+  if (!first && !second)
+    throw new Refusal('not_walks', 'Include a long walk with depth. Use places align for two room scans.', 'unavailable')
   const side = async ({ opened, scan, path, stamp }: ScanFile) => ({
     path, stamp, recordingId: opened.recordingId,
     content: await cacheKey(opened.recordingId, (await recordingMark(opened, scan.source)) ?? '', stamp),
@@ -447,10 +473,9 @@ export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
   const back = await cacheKey(to.content, from.content)
   const reverse = settled.get(back) ?? (await readKept(back, to, from))
   if (reverse && 'found' in reverse) return { found: turnedRound(reverse.found), reused: true }
-  const found = registerWalks(
-    await readWalk(a.scan, from.recordingId),
-    await readWalk(b.scan, to.recordingId),
-  )
+  const found = first && second
+    ? registerWalks(await readWalk(a.scan, from.recordingId), await readWalk(b.scan, to.recordingId))
+    : alignRecordings(await readForAlignment(a.scan, from.recordingId), await readForAlignment(b.scan, to.recordingId))
   await Promise.all([requireCurrent(from), requireCurrent(to)])
   await keepComparison(key, { found })
   return { found, reused: false }
@@ -685,7 +710,8 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
 }
 
 export async function home(argv: string[]) {
-  if (argv[0] === helperFlag) return fitForParent(argv[1] === '--walks')
+  if (argv[0] === helperFlag)
+    return fitForParent(argv[1] === '--walks' ? 'walks' : argv[1] === '--rooms' ? 'rooms' : 'mixed')
   const { values, positionals } = parse(argv)
   const last = positionals.at(-1)
   const out = last && /\.(svg|png)$/i.test(last) ? resolve(positionals.pop() as string) : undefined

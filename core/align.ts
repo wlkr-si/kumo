@@ -2,6 +2,7 @@ import { cells, surfaceGrid } from './surfacegrid.ts'
 import type { Frame, Scan } from './capture.ts'
 import { type ColourFrame, depthFrame, isPose, isWalk, splitWalk, walkFrames } from './walkframes.ts'
 import { registerWalks, type WalkEvidence } from './registration.ts'
+import { locatePass } from './pass.ts'
 import { added, type mapSpace, reach, restsOn, rigid, type SpaceVersion } from './places.ts'
 import { Refusal } from './recording.ts'
 import {
@@ -250,11 +251,16 @@ function spread(frames: Pick<Frame, 'pose'>[]) {
   return chosen.sort((a, b) => a - b)
 }
 
-export async function readForAlignment(scan: Scan, recordingId: string) {
-  const walk = isWalk(scan) ? await walkFrames(scan, { choose: spread, columns: depthColumns }) : null
-  const views = walk?.room ?? []
-  if (!walk)
-    for (const index of spread(scan.frames)) {
+export async function readForAlignment(scan: Scan, recordingId: string, includePass = true) {
+  const long = isWalk(scan)
+  const indices = long ? [] : spread(scan.frames)
+  const pass =
+    includePass && indices.length >= 24 && new Set(indices).size === indices.length ? indices : undefined
+  const sampled =
+    long || pass ? await walkFrames(scan, { choose: spread, columns: depthColumns, pass }) : null
+  const views = sampled?.room ?? []
+  if (!sampled)
+    for (const index of indices) {
       const stride = Math.max(1, Math.round(scan.frames[index].width / depthColumns))
       views.push(await depthFrame(scan, index, { held: false, step: stride }))
     }
@@ -266,9 +272,16 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
     )
   const frames = scan.frames.length
   let room: Reading | undefined
+  const read = () => sampled && splitWalk(recordingId, frames, sampled.frames, sampled.extra, scan.frames)
+  let checked: ReturnType<typeof read>
   return {
     recordingId,
-    walk: walk ? splitWalk(recordingId, frames, walk.frames, walk.extra, scan.frames) : null,
+    walk: long ? read() : null,
+    pass: () => {
+      if (!pass) return null
+      checked ??= read()
+      return checked
+    },
     room: () => {
       if (!room) {
         room = readRoom(recordingId, frames, views)
@@ -2328,6 +2341,15 @@ const corner =
 export function alignRecordings(source: Prepared, target: Prepared): Alignment {
   if (source.recordingId === target.recordingId) throw sameRecording()
   if (source.walk && target.walk) return registerWalks(source.walk, target.walk)
+  if (source.walk || target.walk) {
+    const pass = source.walk ? target.pass() : source.pass()
+    if (pass)
+      return locatePass(source.walk ?? pass, target.walk ?? pass, pass, () => alignRooms(source, target))
+  }
+  return alignRooms(source, target)
+}
+
+function alignRooms(source: Prepared, target: Prepared): Alignment {
   const from = source.room()
   const to = target.room()
   const sampled = { from: sampledOf(from), to: sampledOf(to) }
@@ -2655,9 +2677,11 @@ export function inPlace(found: Alignment, target: Extract<Mapped, { known: true 
   const list = (frames: number[]) => frames.join(' ')
   const gap = found.walk?.localGap
   const caution = gap ? ` Local gap ${gap.metres} m in frames ${gap.from.frame} and ${gap.to.frame}.` : ''
+  const pass = found.walk?.pass
+  const images = pass ? ` Room pass checked with ${pass.heldOut.landmarks} details in held-out images.` : ''
   const proof = found.contents
     ? `Walls and floor kept out of the fit are ${checked.heldOut.shiftMetres} m off.${told('Held-out', checked.heldOut)}${told('Fit', checked.fit)} ${found.contents.agreeingSquareMetres} square metres of furniture agree and ${found.contents.disagreeingSquareMetres} do not. Clearest frames`
-    : `${found.walk?.landmarks} landmark matches and ${found.walk?.steps} stair matches. Held-out depth agrees in ${found.places} regions, median ${checked.heldOut.medianMetres} m. Conflicting share ${found.conflictShare}.${caution} Check frames`
+    : `${found.walk?.landmarks} landmark matches and ${found.walk?.steps} stair matches.${images} Held-out depth agrees in ${found.places} regions, median ${checked.heldOut.medianMetres} m. Conflicting share ${found.conflictShare}.${caution} Check frames`
   return {
     transform: rigid(joined(target.transform, found.transform)),
     pivot: centre.map((v) => round(v)),

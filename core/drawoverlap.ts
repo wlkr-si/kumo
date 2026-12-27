@@ -27,12 +27,15 @@ const limit =
 
 export function chooseOverlap(found: Alignment, id?: string) {
   const local = found.walk?.local
+  const pass = found.walk?.pass
   if (!local?.views.length)
     throw new Refusal(
       'no_local_view',
-      'The walks join, but there is no better local comparison confirmed by independent depth in both directions. Check a fixed corner in one recording.',
+      pass
+        ? 'The room pass joins without a separate local fit. Check the matching frames in pass.heldOut.pairs.'
+        : 'The walks join, but there is no better local comparison confirmed by independent depth in both directions. Check a fixed corner in one recording.',
       'unavailable',
-      { from: found.from, to: found.to, localGap: found.walk?.localGap, declined: local?.declined },
+      { from: found.from, to: found.to, localGap: found.walk?.localGap, declined: local?.declined, pass },
     )
   const view = local.views.find((v) => v.id === (id ?? local.gapView ?? local.views[0].id))
   if (!view)
