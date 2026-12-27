@@ -9,7 +9,8 @@ import { returnAlert } from './revisit.ts'
 import { observations, type Scan, transform as apply, type XYZ } from './capture.ts'
 import { spoken } from './brief.ts'
 import { roomSurface } from './geometry.ts'
-import { invert, type mapSpace, move, reach, type Stale } from './places.ts'
+import { invert, type mapSpace, move, type Stale } from './places.ts'
+import { doubtAt, errorBetween, joinErrors } from './relative.ts'
 import {
   cellState,
   centreOf,
@@ -128,16 +129,7 @@ const between = (a: Flat, b: Flat, t = 0.5): Flat => [a[0] + (b[0] - a[0]) * t, 
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) =>
   new Refusal(code, message, 'unavailable', details)
 
-export function doubtAt({ uncertainty }: Placement, at: number[]) {
-  return reach(
-    {
-      uncertaintyMetres: uncertainty.metresAtPivot,
-      uncertaintyDegrees: uncertainty.degrees,
-      pivot: uncertainty.pivot,
-    },
-    at,
-  )
-}
+export { doubtAt }
 
 export async function planForHome(opened: OpenedScan, scan: Scan, prepared?: PreparedPlan): Promise<HomePlan> {
   const ready = prepared ?? (await preparePlan(opened, scan))
@@ -3852,16 +3844,10 @@ export function distanceBetween(home: Home, a: Spot, b: Spot) {
   const metres = gap(from, to)
   const own = [middleDoubt(a.storey, one), middleDoubt(b.storey, other)]
   const joined = one.part !== other.part
-  const doubts = joined
-    ? [
-        { part: one.part, at: from },
-        { part: other.part, at: to },
-      ].map(({ part, at }) =>
-        doubtAt(part.placement, [at[0], apply(part.placement.transform, 0, part.ground, 0)[1], at[1]]),
-      )
-    : []
-  const unknown = doubts.includes(null)
-  const joinError = doubts.reduce<number>((sum, d) => sum + (d ?? 0), 0)
+  const centre = (part: Part, [x, z]: Flat): XYZ => [x, floorOf(part), z]
+  const joins = joinErrors(joined ? [errorBetween(home, one.part, other.part, centre(one.part, from), centre(other.part, to))] : [])
+  const unknown = joins.metres === null
+  const joinError = joins.metres ?? 0
   const spare = Math.hypot(...own.map((d) => d ?? 0), 0.02 * metres) + joinError
   const partly = [one, other].filter((_, n) => own[n] === null).map((t) => nameOf(t.part, t.id))
   const [low, high] = unknown || partly.length ? [null, null] : [Math.max(0, metres - spare), metres + spare]
@@ -3884,6 +3870,7 @@ export function distanceBetween(home: Home, a: Spot, b: Spot) {
     readIn: [...new Set([one.part.name, other.part.name])],
     acrossJoin: joined,
     joinErrorMetres: unknown ? null : round(joinError),
+    ...joins.evidence,
     ...(partly.length ? { seenOnlyInPart: partly } : {}),
   }
 }
@@ -4325,7 +4312,7 @@ function moveSpot(spot: Spot, storey: Storey): Spot {
 export function routeBetween(home: Home, a: Spot, b: Spot) {
   requireJoined(home, a, b, 'route')
   const { storey } = a
-  if (storey !== b.storey || !storey.doubted.length) return routeOver(a, b)
+  if (storey !== b.storey || !storey.doubted.length) return routeOver(home, a, b)
   const { parts, doubted } = storey
   const trusted = parts.filter((part) => !doubted.includes(part))
   const sets = [...(trusted.length ? [trusted] : []), ...doubted.map((part) => [part])]
@@ -4336,7 +4323,7 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
     if (![a, b].every((spot) => shows(own, spot))) continue
     const part = built[n]
     try {
-      const route = routeOver(moveSpot(a, part), moveSpot(b, part))
+      const route = routeOver(home, moveSpot(a, part), moveSpot(b, part))
       return { ...route, usedOnly: own.map((p) => p.name) }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error
@@ -4344,7 +4331,7 @@ export function routeBetween(home: Home, a: Spot, b: Spot) {
   }
   const doubt = doubtBetween(storey, parts)
   if (doubt) throw inDoubt(a, b, 'route', doubt)
-  return routeOver(a, b)
+  return routeOver(home, a, b)
 }
 
 export const mayBeGlass = 'Nobody walked through it while recording, so it may be glass.'
@@ -4381,7 +4368,7 @@ function forRoute(space: Storey) {
   return { ...walk, wide: walk.wide.slice(), open: walk.open.slice() }
 }
 
-function routeOver(a: Spot, b: Spot) {
+function routeOver(home: Home, a: Spot, b: Spot) {
   if (a.storey !== b.storey)
     throw refuse(
       'no_route',
@@ -4420,15 +4407,15 @@ function routeOver(a: Spot, b: Spot) {
     open = !by
   }
   const switches = switchesOf(space.parts, samples)
-  const doubts = switches.slice(1).map(({ part, at }, n) => {
-    const y = apply(part.placement.transform, 0, part.ground, 0)[1]
-    return [part, switches[n].part].map(({ placement }) => doubtAt(placement, [at[0], y, at[1]]))
-  })
-  const missing = doubts.flat().some((d) => d === null)
+  const joins = joinErrors(
+    switches.slice(1).map(({ part, at }, n) => errorBetween(home, switches[n].part, part, [at[0], floorOf(part), at[1]])),
+  )
+  const missing = joins.metres === null
   const used = [...new Set(switches.map((s) => s.part))]
   const caution = [cautionFor(space, used), goingRound(space, line[0], line[line.length - 1])].filter(Boolean).join('. ')
-  const joinError = doubts.flat().reduce<number>((sum, d) => sum + (d ?? 0), 0)
+  const joinError = joins.metres ?? 0
   const spare = 0.02 * metres + planCell + joinError
+  const low = Math.max(0, metres - spare)
   const through = space.doorways
     .map((door, n) => ({ door, n }))
     .filter(({ door }) =>
@@ -4448,9 +4435,9 @@ function routeOver(a: Spot, b: Spot) {
   const warned = glass.length ? `. It goes through ${listed(glass)}. ${mayBeGlass}`.replace(/\.$/, '') : ''
   return {
     metres: round(metres),
-    low: missing ? null : round(metres - spare),
+    low: missing ? null : round(low),
     high: missing ? null : round(metres + spare),
-    say: `${metres.toFixed(2)} m along the floor${missing ? `, ${unknownError}` : `, likely ${(metres - spare).toFixed(2)} to ${(metres + spare).toFixed(2)} m`}${narrow ? `. It is only about ${narrow.metres.toFixed(2)} m wide near ${narrow.at.join(', ')}, which is too narrow to walk through` : ''}${passage}${caution ? `. ${caution}` : ''}${warned}`,
+    say: `${metres.toFixed(2)} m along the floor${missing ? `, ${unknownError}` : `, likely ${low.toFixed(2)} to ${(metres + spare).toFixed(2)} m`}${narrow ? `. It is only about ${narrow.metres.toFixed(2)} m wide near ${narrow.at.join(', ')}, which is too narrow to walk through` : ''}${passage}${caution ? `. ${caution}` : ''}${warned}`,
     from: a.text,
     to: b.text,
     line,
@@ -4486,6 +4473,7 @@ function routeOver(a: Spot, b: Spot) {
     unknown: unknown.map((u) => ({ ...u, metres: round(u.metres) })).filter((u) => u.metres >= 0.02),
     ...(narrow ? { narrowest: narrow } : {}),
     joinErrorMetres: missing ? null : round(joinError),
+    ...joins.evidence,
     basis: `Along floor a camera saw, kept about 0.2 m or more from walls and furniture where there is room. A person is taken to need ${settings.person.toFixed(1)} m of width, except where a camera was carried through. It is not a promise that the way is clear at every height.`,
   }
 }
