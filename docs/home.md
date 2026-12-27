@@ -102,7 +102,15 @@ Each room and floor level has an `id`, such as `room-844485`. It comes from the 
 
 Each room gives the floor that was seen, its walls and things with the recordings that show them, `drawPlan` for [`draw_plan`](plan.md) and `viewRoom` for [`view_room`](view.md). Those two use the coordinates of that one recording. Everything else is in the shared frame of its group.
 
-Each opening says which rooms it joins, its width, and whether a camera went through it. An opening nobody walked through may be glass.
+Each opening says which rooms it joins, how much is known about its width and whether a camera went through it. An opening nobody walked through may be glass.
+
+### A door near the end of a hall
+
+A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. If the hall turns just inside the door, clear views through the turn can keep the entrance with its room.
+
+Two orange ticks mark an inferred frame. They locate the crossing. The distance between the side walls does not give the clear width of the doorway. The plan leaves it unknown.
+
+For these openings, `inferredFrame.sides` names the two walls. Pass each `inferredFrame.observations[].lookCloser` to `look_closer` for a photograph that contributed depth readings above the opening. Use `crossedAtFrame` in place of its `frame` to see the crossing. The same indices work with `./kumo picture ROOM NEW.png --frame N`. A camera can be looking away as it goes through.
 
 **What was seen is drawn, and nothing goes through it.** An open door can look like a short wall, a half wall or a narrow shelf beside the doorway. Kumo does not guess which it is. It takes a surface for an open door, and leaves it out, only in two cases:
 

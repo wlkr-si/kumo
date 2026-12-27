@@ -378,10 +378,16 @@ function drawStorey(
       wallSlabs.push(lineSlab([a, b], 2 * page.wall))
     }
   }
-  for (const { kind, wall, ends, id } of openings) {
+  for (const { kind, wall, ends, id, frame } of openings) {
     const [a, b] = ends.map(at)
     if (kind === 'opening') {
-      if (differing.has(id)) marks.push({ kind: 'line', id, points: [a, b], stroke: differ, width: 3.5 })
+      if (frame) {
+        for (const tip of [mix(a, b, 0.16), mix(a, b, 0.84)]) {
+          const tick: Point[] = [back(wall, tip, -5), back(wall, tip, 5)]
+          marks.push({ kind: 'line', id, points: tick, stroke: ink.inferred, width: 3 })
+          wallSlabs.push(lineSlab(tick, 4))
+        }
+      } else if (differing.has(id)) marks.push({ kind: 'line', id, points: [a, b], stroke: differ, width: 3.5 })
       continue
     }
     marks.push(
@@ -506,7 +512,7 @@ function drawStorey(
   for (const door of doorways) {
     const opening = bestReading(door)
     const [a, b] = opening.ends.map(at)
-    const text = `${openingMetres(opening.best).toFixed(2)} m`
+    const text = opening.frame ? 'Frame' : `${openingMetres(opening.best).toFixed(2)} m`
     const options = [1, -1].flatMap((sign) =>
       [30, 44].map((d) => {
         const [mx, my] = mix(a, b, 0.5)

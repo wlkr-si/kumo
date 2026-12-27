@@ -63,6 +63,7 @@ const settings = {
 }
 
 export type View = {
+  frame: number
   pose: number[]
   lens: [number, number, number, number]
   width: number
@@ -160,6 +161,7 @@ export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePla
     const [across, down] = [f.width / f.imageWidth / stride, f.height / f.imageHeight / stride]
     const [fx, fy, cx, cy] = f.intrinsics
     views.push({
+      frame: n,
       pose: f.pose,
       width,
       height,
@@ -445,6 +447,7 @@ export type HomeOpening = Span & {
   wall: HomeWall
   ends: [Flat, Flat]
   best: OpeningReading
+  frame?: FrameSupport
   readings: OpeningReading[]
   walked: Part[]
   other: HomeOpening | null
@@ -859,14 +862,23 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-function depthVotes(part: Part, [x, y, z]: XYZ, spare: number, axis: 'camera' | 'surface', normal?: Flat) {
+type FrameHits = { votes: Map<number, number>; offsets: number[] }
+
+function depthVotes(
+  part: Part,
+  [x, y, z]: XYZ,
+  spare: number,
+  axis: 'camera' | 'surface',
+  normal?: Flat,
+  support?: FrameHits,
+) {
   const m = part.into
   const [a, b, c] = apply(m, x, y, z)
   const nx = normal ? m[0] * normal[0] + m[8] * normal[1] : 0
   const nz = normal ? m[2] * normal[0] + m[10] * normal[1] : 0
   let past = 0,
     met = 0
-  for (const { pose, lens, width, height, depth } of part.source.views) {
+  for (const { frame, pose, lens, width, height, depth } of part.source.views) {
     const dx = a - pose[12],
       dy = b - pose[13],
       dz = c - pose[14]
@@ -888,7 +900,13 @@ function depthVotes(part: Part, [x, y, z]: XYZ, spare: number, axis: 'camera' | 
     if (axis === 'surface') {
       const beyond = (seen / k - 1) * across
       if (beyond > spare) past++
-      else if (beyond > -spare) met++
+      else if (beyond > -spare) {
+        met++
+        if (support) {
+          support.votes.set(frame, (support.votes.get(frame) ?? 0) + 1)
+          support.offsets.push(beyond)
+        }
+      }
     } else if (seen > k + spare) past++
     else if (seen > k - spare) met++
   }
@@ -1529,6 +1547,212 @@ const hasLintel = (parts: Part[], [x, z]: Flat) =>
     [2.1, 2.2, 2.3, 2.4].some((y) => throughAt(part, [x, floorOf(part) + y, z], 0.1) === 'met'),
   )
 
+type FrameSupport = {
+  corner: Flat
+  sides: string[]
+  observations: { room: string; frame: number; crossedAtFrame: number }[]
+}
+
+function frameAt(part: Part, ends: [Flat, Flat], normal: Flat) {
+  const across = gap(...ends)
+  const hits: FrameHits = { votes: new Map(), offsets: [] }
+  const sample = (t: number, heights: number[], support?: FrameHits) => {
+    const [x, z] = between(...ends, t)
+    return heights.map((y) => depthVotes(part, [x, floorOf(part) + y, z], 0.11, 'surface', normal, support))
+  }
+  const solid = ({ met, past }: { met: number; past: number }) => met > 0 && met >= past
+  const clear = ({ met, past }: { met: number; past: number }) => past > met
+  const middle = [0.35, 0.5, 0.65]
+  const lower = [0.5, 0.85, 1.2, 1.55, 1.82]
+  const top = [0.23, 0.365, 0.5, 0.635, 0.77].map((t) => sample(t, [2.1, 2.2, 2.3], hits))
+  if (top.filter((col) => col.filter(solid).length >= 2).length < 4) return null
+  const below = middle.map((t) => sample(t, lower))
+  if (below.some((col) => col.filter(clear).length < 3 || col.filter(solid).length > 1)) return null
+  if (below.filter((col) => clear(col[4])).length < 2) return null
+  const sides = [false, true].filter((back) =>
+    [0.13, 0.16, 0.2, 0.24].some(
+      (d) => sample(back ? 1 - d / across : d / across, lower).filter(solid).length >= 3,
+    ),
+  )
+  const { votes, offsets } = hits
+  const best = [...votes].sort((a, b) => b[1] - a[1])[0]
+  if (!sides.length || !best || best[1] < 4) return null
+  const behind = offsets.sort((a, b) => a - b)[offsets.length >> 1]
+  return { frame: best[0], behind, both: sides.length === 2, score: top.flat().filter(solid).length }
+}
+
+function crossedFrame(line: Line, ends: [Flat, Flat], parts: Part[], paths: Flat[][]) {
+  const { normal } = line
+  const evidence = parts.flatMap((part, n) => {
+    const overhead = frameAt(part, ends, normal)
+    if (!overhead) return []
+    const path = paths[n]
+    const at = path.findIndex(
+      (p, i) =>
+        i > 0 &&
+        gap(p, path[i - 1]) < settings.stride &&
+        crosses(p, path[i - 1], ...ends) &&
+        bodyThrough(line, path, i, part, parts),
+    )
+    return at < 0 ? [] : [{ part, crossedAtFrame: part.source.eyes[at].frame, ...overhead }]
+  })
+  if (!evidence.some((e) => e.both) || new Set(evidence.map((e) => e.part.recordingId)).size < 2) return null
+  if (evidence.reduce((sum, e) => sum + e.behind, 0) > 0.06 * evidence.length) return null
+  for (const part of parts) {
+    const spare = evidence.some((e) => e.part === part) ? 0.135 : 0.3
+    for (const t of [0.35, 0.5, 0.65]) {
+      const seen = lookAcross(part, between(...ends, t), spare, [0.5, 1, 1.5, 1.7, 1.82], normal)
+      if (seen.filter(({ met, past }) => met && met >= past).length >= 2) return null
+    }
+  }
+  return evidence
+}
+
+function frameOpening(
+  side: HomeWall,
+  other: HomeWall,
+  end: End,
+  line: Line,
+  span: Span,
+  evidence: NonNullable<ReturnType<typeof crossedFrame>>,
+) {
+  const { part } = end
+  const { from, to } = span
+  const source = side.readings.find((r) => r.part === part) ?? side.readings[0]
+  const id = `threshold-${source.id}${end === side.low ? 'a' : 'b'}`
+  const wall = settleWall([
+    {
+      part,
+      id,
+      ...line,
+      low: { part, is: 'corner', at: from },
+      high: { part, is: 'corner', at: to },
+      pieces: [],
+      openings: [],
+      labelled: false,
+      top: null,
+    },
+  ])
+  const how = 'The walks went under a frame between the side walls. The clear width is unknown.'
+  const opening = openingOf(
+    wall,
+    evidence.map((e) => ({ part: e.part, id, kind: 'opening', from, to, how })),
+  )
+  opening.id = nameOf(part, id)
+  opening.walked = evidence.map((e) => e.part)
+  opening.frame = {
+    corner: point(side, end.at),
+    sides: [side.id, other.id],
+    observations: evidence.map(({ part, frame, crossedAtFrame }) => ({
+      room: part.recordingId,
+      frame,
+      crossedAtFrame,
+    })),
+  }
+  return { opening, score: evidence.reduce((total, e) => total + e.score, 0) }
+}
+
+function hallFrames(walls: HomeWall[], parts: Part[]) {
+  const found: HomeOpening[] = []
+  if (new Set(parts.map((part) => part.recordingId)).size < 2) return found
+  const paths = parts.map(pathOf)
+  const nearOpening = (wall: HomeWall, at: number) =>
+    wall.openings.some((o) => o.from - 0.1 <= at && o.to + 0.1 >= at)
+  for (const side of walls)
+    for (const [end, sign] of [
+      [side.low, 1],
+      [side.high, -1],
+    ] as const) {
+      if (end.is !== 'corner' || side.maybeDoor || side.high.at - side.low.at < 1.1) continue
+      const corner = point(side, end.at)
+      const normal: Flat = [side.along[0] * sign, side.along[1] * sign]
+      const candidates: { opening: HomeOpening; score: number }[] = []
+      for (const other of walls) {
+        const facing = -dot(side.normal, other.normal)
+        if (facing < 0.98 || other.maybeDoor) continue
+        const width = (dot(corner, other.normal) - other.offset) / facing
+        const edge = dot(corner, other.along)
+        if (width < 0.7 || width > 1.55 || edge < other.low.at + 0.24 || edge > other.high.at - 0.24) continue
+        const reach = Math.min(1.5, side.high.at - side.low.at - 0.2)
+        for (let n = 0; (n * planCell) / 2 <= reach; n++) {
+          const at = end.at + (sign * n * planCell) / 2
+          const a = point(side, at)
+          const across = (dot(a, other.normal) - other.offset) / facing
+          if (across < 0.7 || across > 1.55) continue
+          const line = { normal, offset: dot(normal, a), along: side.normal }
+          const from = dot(a, line.along)
+          const to = from + across
+          const ends: [Flat, Flat] = [a, point(line, to)]
+          const far = dot(ends[1], other.along)
+          if (far < other.low.at || far > other.high.at || nearOpening(side, at) || nearOpening(other, far))
+            continue
+          const middle = between(...ends)
+          if (
+            walls.some(
+              (w) =>
+                Math.abs(dot(normal, w.normal)) > 0.9 &&
+                Math.abs(dot(middle, w.normal) - w.offset) < 0.35 &&
+                dot(middle, w.along) > w.low.at - 0.13 &&
+                dot(middle, w.along) < w.high.at + 0.13,
+            )
+          )
+            continue
+          const evidence = crossedFrame(line, ends, parts, paths)
+          if (evidence) candidates.push(frameOpening(side, other, end, line, { from, to }, evidence))
+        }
+      }
+      const best = candidates.sort((a, b) => b.score - a.score)[0]?.opening
+      if (!best) continue
+      const centre = between(...best.ends)
+      if (candidates.some((c) => gap(centre, between(...c.opening.ends)) > 0.4)) continue
+      if (!found.some((o) => gap(centre, between(...o.ends)) < 0.4)) found.push(best)
+    }
+  return found
+}
+
+function insideTurn(walls: HomeWall[], opening: HomeOpening, frames: HomeOpening[]) {
+  const { wall, ends, walked, other } = opening
+  if (!frames.length || walked.length < 2) return false
+  const guarded = (o: HomeOpening) =>
+    o.closed ||
+    o.kind !== 'opening' ||
+    o.shut.some((r) => r.metres > 0.4 * (o.to - o.from)) ||
+    o.readings.some((r) => r.kind === 'door')
+  if (guarded(opening) || (other && guarded(other))) return false
+  const turns = frames.some(({ wall: across, frame, ends: gate, walked: through }) => {
+    if (!frame || Math.abs(dot(across.normal, wall.along)) < 0.95) return false
+    if (walked.filter((part) => through.includes(part)).length < 2) return false
+    const near = ends.map((p) => gap(p, frame.corner))
+    if (Math.min(...near) > 0.27) return false
+    const side = dot(between(...gate), wall.normal) - wall.offset
+    return ends.every((end, i) =>
+      walls.some((w) => {
+        if (
+          dot(w.normal, wall.along) * (i ? -1 : 1) < 0.95 ||
+          Math.abs(dot(end, w.normal) - w.offset) > 0.25 ||
+          w.high.at - w.low.at < 0.6 ||
+          w.maybeDoor
+        )
+          return false
+        const direction = dot(wall.normal, w.along) * (near[i] < near[1 - i] ? -side : side)
+        const corner = direction > 0 ? w.low : w.high
+        return corner.is === 'corner' && Math.abs(dot(end, w.along) - corner.at) < 0.3
+      }),
+    )
+  })
+  return (
+    turns &&
+    [0.35, 0.5, 0.65].every((t) =>
+      walked.every((p) => {
+        const spot = between(...ends, t)
+        const head = sight(p, spot, [2.05, 2.15, 2.25, 2.35], wall.normal)
+        const below = sight(p, spot, [0.5, 0.8, 1.1, 1.4, 1.7], wall.normal)
+        return head.through >= 3 && !below.met && below.through >= 3
+      }),
+    )
+  )
+}
+
 function isPassage(walls: HomeWall[], parts: Part[], opening: HomeOpening) {
   const { kind, wall, ends, from, to, walked } = opening
   if (kind !== 'opening' || opening.closed || opening.shut.length) return false
@@ -1593,7 +1817,9 @@ export function layOut(parts: Part[]): Space {
   findWalked(all, parts)
   clearOpenings(walls, all, parts)
   shutOpenings(all, parts)
-  const openings = all.filter((opening) => !isPassage(walls, parts, opening))
+  const frames = hallFrames(walls, parts)
+  const openings = all.filter((opening) => !insideTurn(walls, opening, frames) && !isPassage(walls, parts, opening))
+  openings.push(...frames)
   const { x0, z0, x1, z1 } = extentOf(parts, walls)
   const columns = Math.ceil((x1 - x0 + 1) / planCell)
   const rows = Math.ceil((z1 - z0 + 1) / planCell)
@@ -1673,8 +1899,8 @@ export function layOut(parts: Part[]): Space {
 const depthTo = (wall: HomeWall, other: HomeOpening) => wall.offset - dot(between(...other.ends), wall.normal)
 
 function inDoorway(openings: HomeOpening[], spot: Flat, part: Part) {
-  return openings.some(({ wall, other, from, to, walked, clear, closed }) => {
-    if (closed || !(walked.length + clear.length) || walked.includes(part) || clear.includes(part)) return false
+  return openings.some(({ wall, other, from, to, walked, clear, closed, frame }) => {
+    if (frame || closed || !(walked.length + clear.length) || walked.includes(part) || clear.includes(part)) return false
     const at = dot(spot, wall.along)
     const behind = wall.offset - dot(spot, wall.normal)
     const deep = other ? depthTo(wall, other) : 0.15
@@ -1800,6 +2026,10 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
       if (far >= Math.min(0.3, ahead)) closed.push([point(wall, end.at), point(wall, end.at + sign * Math.min(far, ahead + 0.03))])
     }
   for (const opening of openings.filter(isOpen)) {
+    if (opening.frame) {
+      longer.set(opening, { from: opening.from - 0.03, to: opening.to + 0.03 })
+      continue
+    }
     const span = { from: opening.from - 0.08, to: opening.to + 0.08 }
     for (const [key, at, sign] of [
       ['from', opening.from, -1],
@@ -1829,14 +2059,16 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
 }
 
 function jambsOf(openings: HomeOpening[]) {
-  return openings.filter(isOpen).flatMap(({ ends, other, wall }) =>
-    ends.map((end): [Flat, Flat] => {
-      const deep = other ? depthTo(wall, other) : 0.15
-      const back: Flat = [end[0] - wall.normal[0] * deep, end[1] - wall.normal[1] * deep]
-      const near = other?.ends.find((p) => gap(p, back) < 0.12)
-      return [end, near ?? back]
-    }),
-  )
+  return openings
+    .filter((o) => !o.frame && isOpen(o))
+    .flatMap(({ ends, other, wall }) =>
+      ends.map((end): [Flat, Flat] => {
+        const deep = other ? depthTo(wall, other) : 0.15
+        const back: Flat = [end[0] - wall.normal[0] * deep, end[1] - wall.normal[1] * deep]
+        const near = other?.ends.find((p) => gap(p, back) < 0.12)
+        return [end, near ?? back]
+      }),
+    )
 }
 
 type Fences = { grid: Grid; right: Int16Array; down: Int16Array }
@@ -4199,7 +4431,22 @@ function describeStorey(storey: Storey) {
         id: door.id,
         kind: main.kind,
         joins: door.rooms.map(roomId),
-        say: best.width ? `${say(best.width)} wide` : `about ${(best.to - best.from).toFixed(2)} m wide`,
+        say: main.frame
+          ? best.how
+          : best.width
+            ? `${say(best.width)} wide`
+            : `about ${(best.to - best.from).toFixed(2)} m wide`,
+        ...(main.frame
+          ? {
+              inferredFrame: {
+                sides: main.frame.sides,
+                observations: main.frame.observations.map(({ room, frame, crossedAtFrame }) => ({
+                  lookCloser: { room, frame },
+                  crossedAtFrame,
+                })),
+              },
+            }
+          : {}),
         walked: door.walked.length > 0,
         ...(main.closed ? { drawnClosed: true } : {}),
         ...(door.walked.length ? { walkedIn: names(door.walked) } : {}),
