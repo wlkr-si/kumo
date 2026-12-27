@@ -1,5 +1,6 @@
 import type { Scan, XYZ } from './capture.ts'
 import { Refusal } from './recording.ts'
+import { checkSteps, cm, median, type Step, stepSummary } from './shift.ts'
 import { levelPoints, levelTolerance } from './overlap.ts'
 import { cameraPose, type DepthFrame, depthFrame, walkAxes, walkSelection } from './walkframes.ts'
 
@@ -18,11 +19,6 @@ const sides = ['earlier', 'later'] as const
 type Side = (typeof sides)[number]
 const horizontal = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[2] - b[2])
 const round = (n: number) => Number(n.toFixed(4)) || 0
-
-export function median(values: number[]) {
-  values.sort((a, b) => a - b)
-  return (values[(values.length - 1) >> 1] + values[values.length >> 1]) / 2
-}
 
 function middle(points: XYZ[]): XYZ {
   return [0, 1, 2].map((k) => median(points.map((p) => p[k]))) as XYZ
@@ -293,12 +289,11 @@ export async function readReturns(scan: Scan) {
   }
   const pairs = [...cells.values()].flatMap((cell) => pairsOf(cell, path))
   const views = select(pairs)
-  return { sampledFrames: path.length, comparedCells: pairs.length, views }
+  return { sampledFrames: path.length, comparedCells: pairs.length, views, motion: await checkSteps(scan) }
 }
 
 type Survey = Awaited<ReturnType<typeof readReturns>>
 
-export const cm = (n: number) => `${(100 * Math.abs(n)).toFixed(1)} cm`
 export const difference = (n: number) =>
   Math.abs(n) < 0.0005 ? 'Less than 0.1 cm apart' : `${cm(n)} ${n > 0 ? 'higher' : 'lower'} on return`
 
@@ -308,30 +303,60 @@ function describeVisit(view: ReturnView) {
   return { id, earlier, later, changeMetres, face, disagreement, patches: cells.length, say }
 }
 
+function describeStep({ id, from, to, distanceMetres }: Step) {
+  return { id, from, to, distanceMetres }
+}
+
 export async function returnAlert(scan: Scan) {
-  const view = (await readReturns(scan)).views[0]
-  return view?.disagreement ? describeVisit(view) : undefined
+  const { views, motion } = await readReturns(scan)
+  const visit = views[0]?.disagreement ? describeVisit(views[0]) : undefined
+  const steps = motion.evidence.map(({ step }) => describeStep(step))
+  const primary = visit ?? steps[0]
+  if (!primary) return
+  const shift = steps.map((s) => `${cm(s.distanceMetres)} between frames ${s.from} and ${s.to}`).join(', ')
+  const note = shift
+    ? `Possible tracking ${steps.length === 1 ? 'shift' : 'shifts'} of ${shift}. Check the original views.`
+    : ''
+  const say = [visit?.say, note].filter(Boolean).join(' ')
+  return { ...primary, steps, say }
 }
 
 export function chooseReturn(survey: Survey, id?: string) {
-  const { views, sampledFrames, comparedCells } = survey
-  const view = id === undefined ? views[0] : views.find((v) => v.id === id)
-  if (!view && id !== undefined)
+  const { views, sampledFrames, comparedCells, motion } = survey
+  const selected =
+    id ?? (views[0]?.disagreement ? views[0].id : (motion.evidence[0]?.step.id ?? views[0]?.id))
+  const view = views.find((v) => v.id === selected)
+  const shift = motion.evidence.find((e) => e.step.id === selected)
+  const steps = motion.evidence.map(({ step }) => describeStep(step))
+  if (!view && !shift && id !== undefined)
     throw new Refusal(
       'unknown_view',
-      'Choose a return view from this recording or omit --view to list the available views.',
+      'Choose a return visit or step from this recording, or omit --view to list the available views.',
       'request',
-      { views: views.map((v) => v.id) },
+      { views: [...views, ...steps].map((v) => v.id) },
     )
-  const say = view
-    ? describeVisit(view).say
-    : 'There are too few consistent observations to compare a broad surface on separate visits. Look for a walk that comes back to the same clear floor from several positions.'
+  const say = shift
+    ? stepSummary(shift.step)
+    : view
+      ? describeVisit(view).say
+      : 'There are too few consistent observations to compare a broad surface on separate visits or verify a sudden shift. Look for a walk that comes back to the same clear floor from several positions.'
   return {
     use: 'comparison-only',
-    status: !view ? 'insufficient_overlap' : view.disagreement ? 'disagreement' : 'close_here',
+    status: shift
+      ? 'possible_shift'
+      : !view
+        ? 'insufficient_overlap'
+        : view.disagreement
+          ? 'disagreement'
+          : 'close_here',
     sampledFrames,
     comparedCells,
-    selected: view?.id ?? null,
+    selected: selected ?? null,
+    steps,
+    step: shift?.step,
+    points: shift?.points,
+    motionBreaks: motion.breaks,
+    testedSteps: motion.tested,
     views: views.map(describeVisit),
     view: view ?? null,
     say,

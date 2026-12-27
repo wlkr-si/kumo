@@ -1,8 +1,24 @@
 import type { Scan, XYZ } from './capture.ts'
 import { nearbyDetails } from './landmarks.ts'
 import { quality } from './quality.ts'
-import { cm, median, type ReturnView } from './revisit.ts'
-import { cameraPose, depthFrame, greyscale, isPose, type WalkFrame } from './walkframes.ts'
+import type { ReturnView } from './revisit.ts'
+import { checkEdges, supportsShift } from './edgecheck.ts'
+import {
+  cameraPose,
+  depthFrame,
+  greyscale,
+  isPose,
+  motionBreaks,
+  unexpectedMovement,
+  type WalkFrame,
+} from './walkframes.ts'
+
+export function median(values: number[]) {
+  values.sort((a, b) => a - b)
+  return (values[(values.length - 1) >> 1] + values[values.length >> 1]) / 2
+}
+
+export const cm = (n: number) => `${(100 * Math.abs(n)).toFixed(1)} cm`
 
 type Pairs = ReturnType<typeof nearbyDetails>
 const round = (x: number) => Number(x.toFixed(4)) || 0
@@ -56,6 +72,65 @@ async function detail(scan: Scan, index: number): Promise<WalkFrame> {
   const image = await depthFrame(scan, index, { held: false })
   const { rgba: _, ...frame } = image
   return { ...frame, pose: cameraPose(frame.pose), grey: greyscale(image) }
+}
+
+async function inspectStep(scan: Scan, to: number, predicted: XYZ) {
+  const from = to - 1
+  const first = await detail(scan, from)
+  const last = await detail(scan, to)
+  const pairs = nearbyDetails(first, last)
+  const move = displacement(pairs)
+  if (!move) return null
+  const change = move.map(round) as XYZ
+  const distance = Math.hypot(...change)
+  if (distance < 0.08 || distance > 0.4 || gap(change, predicted) > Math.min(0.08, 0.45 * distance))
+    return null
+  const fit = check(pairs, change)
+  if (!fit || pairs.filter((p) => Math.hypot(...p.change) < 0.04).length >= 3) return null
+  const a = await detail(scan, from - 1)
+  const b = await detail(scan, to + 1)
+  const forward = checkEdges(a, b, change)
+  if (!supportsShift(forward)) return null
+  const reverse = checkEdges(b, a, change.map((n) => -n) as XYZ)
+  if (!supportsShift(reverse)) return null
+  const points = pairs.filter((p) => gap(p.change, change) <= reach).map(({ a, b }) => ({ a, b }))
+  const step = {
+    id: `step-${to}`,
+    from,
+    to,
+    fromTime: scan.frames[from].time,
+    toTime: scan.frames[to].time,
+    distanceMetres: round(distance),
+    change,
+    fit,
+    check: { from: a.index, to: b.index, forward, reverse },
+  }
+  return { step, points }
+}
+
+export type ShiftEvidence = NonNullable<Awaited<ReturnType<typeof inspectStep>>>
+export type Step = ShiftEvidence['step']
+
+export async function checkSteps(scan: Scan) {
+  const breaks = motionBreaks(scan.frames)
+  const candidates = breaks
+    .flatMap((to, i) => {
+      if (breaks[i - 1] === to - 1 || breaks[i + 1] === to + 1) return []
+      const predicted = unexpectedMovement(scan.frames, to)
+      return predicted ? [{ to, predicted }] : []
+    })
+    .sort((a, b) => Math.hypot(...b.predicted) - Math.hypot(...a.predicted))
+    .slice(0, 8)
+  const evidence: ShiftEvidence[] = []
+  for (const { to, predicted } of candidates) {
+    const result = await inspectStep(scan, to, predicted)
+    if (result) evidence.push(result)
+  }
+  return { breaks, tested: candidates.map((c) => c.to), evidence }
+}
+
+export function stepSummary({ from, to, distanceMetres, fit, check }: Step) {
+  return `Between frames ${from} and ${to}, ${fit.agreeing} of ${fit.matched} details shifted together by ${cm(distanceMetres)}. This could be a tracking jump. The offset also lined up more edges with matching depth in frames ${check.from} and ${check.to} in both directions. Motion in the scene is possible. Use this only to compare these frames. The walk and all placements are unchanged.`
 }
 
 async function candidates(scan: Scan, start: number, end: number) {

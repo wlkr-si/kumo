@@ -58,9 +58,9 @@ export function chooseOverlap(found: Alignment, id?: string) {
   }
 }
 
-export type OverlapSource = { frames: DepthFrame[]; pictures: Exposure[] }
+export type OverlapSource = { frames: DepthFrame[]; pictures: OverlapExposure[] }
 
-type Exposure = {
+export type OverlapExposure = {
   sample: DepthFrame
   frame: Frame
   picture: Photograph
@@ -77,7 +77,7 @@ function brightness(picture: Photograph, [x, y]: Pixel) {
   return (rgb[i] + 2 * rgb[i + 1] + rgb[i + 2]) / 4
 }
 
-function project(source: Exposure, point: XYZ): Pixel | null {
+function project(source: OverlapExposure, point: XYZ): Pixel | null {
   const { frame: f, sample } = source
   const m = sample.pose
   const x = point[0] - m[12],
@@ -95,19 +95,25 @@ function project(source: Exposure, point: XYZ): Pixel | null {
   return [(u * source.picture.width) / f.imageWidth, (v * source.picture.height) / f.imageHeight]
 }
 
-function photos(
+export function comparePhotos(
   raster: Raster,
-  a: Exposure,
-  b: Exposure,
+  a: OverlapExposure,
+  b: OverlapExposure,
   global: number[],
-  view: LocalView,
-  wide: number,
-  offset: number,
+  local: number[],
+  {
+    left: first,
+    right,
+    top: start,
+    wide,
+    tall,
+  }: { left: number; right: number; top: number; wide: number; tall: number },
+  view?: LocalView,
 ) {
   const { frame: f, sample: depth, picture, turn } = b
-  const transforms = [invert(global), invert(view.transform)]
+  const transforms = [invert(global), invert(local)]
   const [width, height] = uprightSize(f, turn)
-  const scale = Math.max(wide / width, page.tall / height)
+  const scale = Math.max(wide / width, tall / height) * (view ? 1 : 1.65)
   const [fx, fy, cx, cy] = f.intrinsics
   const shared = (x: number, y: number) => {
     const i = clamp(Math.round((x * depth.width) / f.imageWidth), depth.width - 1)
@@ -115,7 +121,7 @@ function photos(
     const d = depth.depth[j * depth.width + i]
     if (!d) return null
     const p = apply(depth.pose, ((x - cx) * d) / fx, ((cy - y) * d) / fy, -d)
-    if (!withinView(p, view.to, view.radiusMetres)) return null
+    if (view && !withinView(p, view.to, view.radiusMetres)) return null
     const u = project(a, apply(transforms[0], ...p))
     const v = project(a, apply(transforms[1], ...p))
     return u && v ? [u, v] : null
@@ -129,14 +135,25 @@ function photos(
         v = (y * f.imageHeight) / depth.height
       if (!shared(u, v)) continue
       const [i, j] = toUpright(f, turn, [u, v])
-      col += i
-      row += j
-      n++
+      let weight = 1
+      if (!view) {
+        const px = (u * picture.width) / f.imageWidth,
+          py = (v * picture.height) / f.imageHeight
+        const dx = picture.width / depth.width,
+          dy = picture.height / depth.height
+        const contrast =
+          Math.abs(brightness(picture, [px + dx, py]) - brightness(picture, [px - dx, py])) +
+          Math.abs(brightness(picture, [px, py + dy]) - brightness(picture, [px, py - dy]))
+        weight += Math.min(48, contrast)
+      }
+      col += i * weight
+      row += j * weight
+      n += weight
     }
   const left = clamp((n ? col / n : width / 2) - wide / scale / 2, width - wide / scale)
-  const top = clamp((n ? row / n : height / 2) - page.tall / scale / 2, height - page.tall / scale)
+  const top = clamp((n ? row / n : height / 2) - tall / scale / 2, height - tall / scale)
   let compared = 0
-  for (let j = 0; j < page.tall; j++)
+  for (let j = 0; j < tall; j++)
     for (let i = 0; i < wide; i++) {
       const [x, y] = toStored(f, turn, [left + i / scale, top + j / scale])
       const reference = brightness(picture, [
@@ -146,14 +163,14 @@ function photos(
       const seen = shared(x, y)
       if (seen) compared++
       for (let k = 0; k < 2; k++) {
-        const index = 4 * ((page.photo + j) * page.width + (k ? page.right : page.left) + offset + i)
+        const index = 4 * ((start + j) * raster.width + (k ? right : first) + i)
         const tint = seen ? brightness(a.picture, seen[k]) : 200 + 0.17 * reference
         raster.rgba[index] = seen ? reference : tint
         raster.rgba[index + 1] = tint
         raster.rgba[index + 2] = tint
       }
     }
-  return { comparedPixels: compared, totalPixels: wide * page.tall, crop: { left, top, scale, turn } }
+  return { comparedPixels: compared, totalPixels: wide * tall, crop: { left, top, scale, turn } }
 }
 
 function uprights(source: OverlapSource, side: LocalView['from'], radius: number) {
@@ -245,9 +262,18 @@ export function drawOverlap(a: OverlapSource, b: OverlapSource, found: Alignment
   }
   const raster = { width, height, rgba }
   const column = view.pictures.length === 1 ? wide : (wide - 8) / 2
-  const projection = a.pictures.map((first, i) =>
-    photos(raster, first, b.pictures[i], global, view, column, i * (column + 8)),
-  )
+  const projection = a.pictures.map((first, i) => {
+    const offset = i * (column + 8)
+    return comparePhotos(
+      raster,
+      first,
+      b.pictures[i],
+      global,
+      view.transform,
+      { left: left + offset, right: right + offset, top: page.photo, wide: column, tall: page.tall },
+      view,
+    )
+  })
   const plan = plans(raster, a, b, global, view)
   const marks: Mark[] = []
   const label = (

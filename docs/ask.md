@@ -20,7 +20,7 @@ The plan and the views use the recording's own coordinates, so a desk on the pla
 
 Expect each size with its likely range and the frames it was read from. "At least" means the scan stopped or a side was hidden. Hatching means nobody looked there. The reply should list those gaps, and a wall, door or ceiling that was never recorded stays unknown.
 
-For a walk, ask “Did the height change when I came back to the same spot?” The app can [show both visits](align.md#check-a-return-visit) with `show_revisit` and point to the original frames. It can check a single walk even if the other scans could not be joined.
+For a walk, ask “Did the height change when I came back to the same spot?” or “Did the scan shift when I turned?” The app can [compare return visits and check for tracking shifts](align.md#check-a-return-visit) with `show_revisit` and point to the original frames. It can check a single walk even if the other scans could not be joined.
 
 ### What it can work from
 
