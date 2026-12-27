@@ -42,6 +42,7 @@ const settings = {
   widest: 150,
   farthest: 1e5,
   block: 0.4,
+  viewGap: 0.15,
   readAhead: 4,
   mostClumps: 400,
   floorArea: 0.8,
@@ -578,6 +579,65 @@ function outOfView({ at, half }: Block, m: number[], planes: number[][]) {
   return false
 }
 
+function depthCoverage(
+  frame: Scan['frames'][number],
+  depth: Float32Array,
+  confidence: Uint8Array,
+  usable: (d: number, level: number) => boolean,
+) {
+  const { width, height, pose: m } = frame
+  const [fx, fy, cx, cy] = frame.intrinsics
+  const sx = width / frame.imageWidth
+  const sy = height / frame.imageHeight
+  const tile = 8
+  const columns = Math.ceil(width / tile)
+  const rows = Math.ceil(height / tile)
+  const low = new Float32Array(columns * rows).fill(Infinity)
+  const high = new Float32Array(low.length)
+  for (let y = 0; y < height; y++) {
+    const row = Math.floor(y / tile) * columns
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      const d = depth[i]
+      if (!usable(d, confidence[i])) continue
+      const k = row + Math.floor(x / tile)
+      if (d < low[k]) low[k] = d
+      if (d > high[k]) high[k] = d
+    }
+  }
+  const pad = 1e-7
+  const slack = settings.viewGap + pad
+  return ({ at, half }: Block) => {
+    const dx = at[0] - m[12],
+      dy = at[1] - m[13],
+      dz = at[2] - m[14]
+    const centre = (k: number) => m[k] * dx + m[k + 1] * dy + m[k + 2] * dz
+    const radius = (k: number) =>
+      Math.abs(m[k]) * half[0] + Math.abs(m[k + 1]) * half[1] + Math.abs(m[k + 2]) * half[2] + pad
+    const z = -centre(8),
+      r = radius(8)
+    const near = Math.max(settings.near, z - r)
+    const far = Math.min(settings.far, z + r)
+    if (near > far) return false
+    const first = (a: number, c: number, scale: number) =>
+      Math.floor(((c + a / (a < 0 ? near : far)) * scale + 0.5 - pad) / tile)
+    const last = (a: number, c: number, scale: number) =>
+      Math.floor(((c + a / (a > 0 ? near : far)) * scale + 0.5 + pad) / tile)
+    const x = fx * centre(0),
+      y = -fy * centre(4)
+    const u = Math.abs(fx) * radius(0),
+      v = Math.abs(fy) * radius(4)
+    const left = Math.max(0, first(x - u, cx, sx))
+    const right = Math.min(columns - 1, last(x + u, cx, sx))
+    const top = Math.max(0, first(y - v, cy, sy))
+    const bottom = Math.min(rows - 1, last(y + v, cy, sy))
+    for (let j = top; j <= bottom; j++)
+      for (let k = j * columns + left; k <= j * columns + right; k++)
+        if (low[k] <= far + slack && high[k] >= near - slack) return true
+    return false
+  }
+}
+
 async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays> {
   p.step = Math.max(1, Math.ceil((p.count * scan.frames.length) / settings.mostChecks))
   const frames = scan.frames.flatMap((frame, index) => (index % p.step ? [] : [frame]))
@@ -621,10 +681,11 @@ async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays
       plane(4, -fy * sy, cy * sy + 0.5),
       plane(4, fy * sy, h - 0.5 - cy * sy),
     ]
+    const covers = p.count > 4 * w * h ? depthCoverage(f, depth, confidence, usable) : null
     const first = index & ~31,
       bit = 1 << (index & 31)
     for (const block of blocks) {
-      if (outOfView(block, m, planes)) continue
+      if (outOfView(block, m, planes) || (covers && !covers(block))) continue
       const { ids, spots, masks } = block
       const last = masks[masks.length - 1]
       let bits = last?.first === first ? last.bits : null
@@ -640,10 +701,10 @@ async function look(scan: Scan, p: Patches, minConfidence: number): Promise<Rays
         const pixel = v * w + u,
           d = depth[pixel]
         const gap = Math.abs(d - z)
-        if (gap > 0.15 || !usable(d, confidence[pixel])) continue
+        if (gap > settings.viewGap || !usable(d, confidence[pixel])) continue
         const toward = -(spots[6 * n + 3] * dx + spots[6 * n + 4] * dy + spots[6 * n + 5] * dz)
         let facing = toward / Math.sqrt(dx * dx + dy * dy + dz * dz)
-        const allowed = () => Math.min(0.15, 0.02 + 0.01 * z + (0.7 * z) / (fx * sx * facing))
+        const allowed = () => Math.min(settings.viewGap, 0.02 + 0.01 * z + (0.7 * z) / (fx * sx * facing))
         if (Math.abs(facing - 0.08) < hair || Math.abs(gap - allowed()) < hair)
           facing = toward / Math.hypot(dx, dy, dz)
         if (facing < 0.08 || gap > allowed()) continue

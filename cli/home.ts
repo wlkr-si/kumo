@@ -551,8 +551,11 @@ export async function loadHome(
     else available++
   }
   const ready = async () => {
-    if (++indexed === inputs.length && together && inputs.every((input) => input.walk))
+    if (++indexed === inputs.length && together && inputs.every((input) => input.walk)) {
       matching = compareAll(inputs, seconds, true).catch((failed) => ({ failed }))
+      if (inputs.length > 2 && availableParallelism() >= 10 && process.availableMemory() >= 12 * 2 ** 30)
+        for (let n = 2; n < Math.min(4, inputs.length); n++) release()
+    }
     if (available) available--
     else await new Promise<void>((go) => queue.push(go))
     return release

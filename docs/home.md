@@ -84,7 +84,11 @@ A computed join is temporary. To keep a join in a place, use `./kumo places alig
 
 ## First and repeat requests
 
-Kumo builds each recording's plan and checks every pair unless both placements are already saved. With enough memory and processor cores it can reconstruct two recordings at once. For short rooms it also limits the number of simultaneous comparisons to the number of recordings, and releases each worker when it runs out of pairs. When all the inputs are long walks it can also start comparing them while those plans are being built. For these comparisons Kumo skips the single-room model. It uses a smaller depth buffer only if every depth in that view has exactly the same value in both formats. Long walks share their sampled views across comparisons and compare one pair at a time. In an AI app Kumo starts no new pair after 90 seconds. If it returns `still_comparing`, ask again with the same recordings to continue.
+Kumo builds each recording's plan and checks every pair unless both placements are already saved. On a computer with at least four available cores and 4 GiB of available memory, Kumo can build two plans at once. If every recording is a long walk and at least ten cores and 12 GiB are available, it can build up to four.
+
+For short rooms it also limits the number of simultaneous comparisons to the number of recordings, and releases each worker when it runs out of pairs.
+
+When all the inputs are long walks it can also start comparing them while those plans are being built. For these comparisons Kumo skips the single-room model. It uses a smaller depth buffer only if every depth in that view has exactly the same value in both formats. Long walks share their sampled views across comparisons and compare one pair at a time. In an AI app Kumo starts no new pair after 90 seconds. If it returns `still_comparing`, ask again with the same recordings to continue.
 
 The `plan` command and `draw_plan` reuse these plans. You can also draw a room first. Kumo then adds any missing door and return-visit checks the first time you include that room in a home.
 
