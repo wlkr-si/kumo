@@ -106,7 +106,13 @@ Each room and floor level has an `id`, such as `room-844485`. It comes from the 
 
 Each room gives the floor that was seen, its walls and things with the recordings that show them, `drawPlan` for [`draw_plan`](plan.md) and `viewRoom` for [`view_room`](view.md). Those two use the coordinates of that one recording. Everything else is in the shared frame of its group.
 
+A small room with furniture can have little visible floor. Kumo usually needs a square metre of bare floor to start a room. When it sees at least half that much and the floor under things brings the footprint to a square metre, it can use a round trip through a doorway. It checks for a wall above the opening and follows the camera onto measured floor on both sides. Covered and unseen areas stay out of the visible floor total.
+
+In such a room, `walkedEntrance` gives the opening ID, the recording ID, `enteredAtFrame` and `leftAtFrame`. Pass its `lookCloser` to `look_closer` for a photo inside. To see a crossing, substitute either crossing frame in that request. A single view looking in from the hall cannot establish a visit.
+
 Each opening says which rooms it joins, how much is known about its width and whether a camera went through it. An opening nobody walked through may be glass.
+
+If a straight leg of a route clips an obstacle at a walked entrance, Kumo can use turns from the two recorded crossings. The new legs must stay on the walkable grid, avoid walls and pass a closer depth check. `route.through[].recordedPassage` points to the same visit. It tells you that someone carried a camera through. Check the clear width in person before moving anything through it. If Kumo cannot confirm a path, `no_route` can include the visit for inspection.
 
 ### See through a doorway
 
