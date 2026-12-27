@@ -40,7 +40,7 @@ A recording can connect two others that share no views. For example, a walk up t
 
 If `walk.localGap` is present, the join's `say` line names the size of the gap and the two frames to check. Use the recording on that row for `localGap.from` and its neighbour in `to` for `localGap.to`. Apply each recording's own `placement.transform` to its point before comparing the two on the plan. For a tight fit, measure in the room itself.
 
-If a join includes `showOverlap`, pass it directly to `show_overlap` to [compare the two walks](align.md#compare-one-part-of-a-walk). For a specific gap, check that `walk.local.gapView` names the chosen view. Other views can cover a different room. Each comparison keeps the whole-home drawing and its error estimates intact.
+If a join includes `showOverlap`, pass it directly to `show_overlap` to [compare the two walks](align.md#compare-one-part-of-a-walk). For a specific gap, check that `walk.local.gapView` names the chosen view. Other views can cover a different room. Stay within both coloured frame ranges and the crop. The marks across the bars show abrupt camera movement. Each comparison keeps the whole-home drawing and its error estimates intact.
 
 Kumo also checks whether a long walk saw a different height when it returned to one area. Report `revisit.say` when present, even on a saved or refused join. Pass `showRevisit` to `show_revisit` to [inspect both visits](align.md#check-a-return-visit). The check never changes the drawing or the join. An absent warning leaves unexamined parts of the walk unknown.
 

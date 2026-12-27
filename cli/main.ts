@@ -94,7 +94,7 @@ const usage = [
   '          --ref JSON_OR_FILE draws a saved plan again from its reference.',
   '  ./kumo revisit WALK [NEW.png|NEW.svg] [--view ID] [--json]     Check heights on a second visit in one walk.',
   '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
-  '          Give two long scans or their room IDs. Omit the output to list views. No mapping changes. See docs/align.md.',
+  '          Give two long scans or their room IDs. Omit the output to list frame ranges. No mapping changes. See docs/align.md.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--json]  Several recordings on one',
   '          plan with rooms, openings, gaps and a route along the floor. SPOT is a room, a thing ID or X,Z.',
   '          JSON cost reports plans built, plans reused and pairs compared. Exit 1 no_route or rooms_not_joined.',

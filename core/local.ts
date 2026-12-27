@@ -4,17 +4,22 @@ import { apart, compare, patches, rotate } from './overlap.ts'
 import { invert, rigid } from './places.ts'
 import type { Walk, WalkFrame } from './walkframes.ts'
 
+type Tally = { agreedBefore: number; agreedAfter: number; freeBefore: number; freeAfter: number }
+type Extension = Tally & {
+  firstFrame: number
+  lastFrame: number
+  fittingFrames: number[]
+  heldFrames: number[]
+}
 type Section = { firstFrame: number; lastFrame: number; frame: number; centre: XYZ }
 
-type Side = Section & {
-  heldFrames: number[]
-  supportingFrames: number[]
-  uprightSamples: number
-  agreedBefore: number
-  agreedAfter: number
-  freeBefore: number
-  freeAfter: number
-}
+type Side = Section &
+  Tally & {
+    heldFrames: number[]
+    supportingFrames: number[]
+    uprightSamples: number
+    extensions: Extension[]
+  }
 
 export type LocalView = {
   id: string
@@ -30,6 +35,7 @@ export type LocalView = {
 export type LocalComparison = {
   use: 'comparison-only'
   gapView: string | null
+  motionBreaks: { from: number[]; to: number[] }
   views: LocalView[]
   declined: { from: number; to: number; reason: string }[]
 }
@@ -38,6 +44,7 @@ export function reversedLocal(local: LocalComparison): LocalComparison {
   return {
     use: local.use,
     gapView: local.gapView,
+    motionBreaks: { from: local.motionBreaks.to, to: local.motionBreaks.from },
     views: local.views.map(({ from, to, transform, pictures, ...rest }) => ({
       ...rest,
       from: to,
@@ -57,26 +64,31 @@ const quantile = (values: number[], q = 0.5) => values.sort((a, b) => a - b)[Mat
 const mean = (points: XYZ[]) =>
   [0, 1, 2].map((k) => points.reduce((s, p) => s + p[k], 0) / points.length) as XYZ
 
-function path(fit: WalkFrame[]) {
+function path({ fit, breaks }: Walk) {
+  const stretches = new Map<number, number>()
+  let current = 0
   const positions = new Map<number, number>()
   let length = 0
   for (const [i, f] of fit.entries()) {
+    while (current < breaks.length && breaks[current] <= f.index) current++
+    stretches.set(f.index, current)
     const a = f.pose,
       b = fit[Math.max(0, i - 1)].pose
     length += Math.hypot(a[12] - b[12], a[13] - b[13], a[14] - b[14])
     positions.set(f.index, length)
   }
   const at = (frame: number) => positions.get(frame) as number
+  const linked = (i: number, j: number) => stretches.get(i) === stretches.get(j)
   const section = (indices: number[], frame: number, centre: XYZ): Section | null => {
     const seen = new Set(indices)
     const cameras = fit.filter((f) => seen.has(f.index))
     if (cameras.length < 4 || !cameras.some((a) => cameras.some((b) => apart(a, b)))) return null
     const start = Math.min(...indices.map(at)) - 0.8,
       end = Math.max(...indices.map(at)) + 0.8
-    const nearby = fit.filter((f) => at(f.index) >= start && at(f.index) <= end)
+    const nearby = fit.filter((f) => linked(frame, f.index) && at(f.index) >= start && at(f.index) <= end)
     return { firstFrame: nearby[0].index, lastFrame: nearby[nearby.length - 1].index, frame, centre }
   }
-  return { at, section }
+  return { at, section, linked }
 }
 
 function coherent(group: Match[], global: number[]) {
@@ -130,9 +142,9 @@ type Proposal = Pick<LocalView, 'transform' | 'crossCheck' | 'radiusMetres'> & {
   to: Section
 }
 
-function propose(groups: Match[][], source: Walk, target: Walk, global: number[]) {
-  const a = path(source.fit),
-    b = path(target.fit)
+type Path = ReturnType<typeof path>
+
+function propose(groups: Match[][], source: Walk, target: Walk, global: number[], a: Path, b: Path) {
   const links = groups
     .slice(0, 128)
     .map((g) => coherent(g, global))
@@ -143,6 +155,8 @@ function propose(groups: Match[][], source: Walk, target: Walk, global: number[]
     for (const [start] of links) {
       const near = links.filter(
         ([p]) =>
+          a.linked(start.from, p.from) &&
+          b.linked(start.to, p.to) &&
           Math.abs(a.at(start.from) - a.at(p.from)) <= reach &&
           Math.abs(b.at(start.to) - b.at(p.to)) <= reach,
       )
@@ -241,10 +255,132 @@ export function withinView(point: XYZ, section: Section, radius: number) {
   return Math.abs(point[1] - section.centre[1]) <= 2 && across(point, section.centre) <= radius
 }
 
+const tally = (): Tally => ({ agreedBefore: 0, agreedAfter: 0, freeBefore: 0, freeAfter: 0 })
+
+function agrees(hit: ReturnType<typeof compare>) {
+  return hit.met > 0 && hit.met >= hit.past && hit.error <= 0.045
+}
+
+function improvement(
+  frame: WalkFrame,
+  target: WalkFrame[],
+  section: Section,
+  radius: number,
+  global: number[],
+  local: number[],
+) {
+  const score = tally()
+  const free = new Set<WalkFrame>()
+  for (const { point, n } of patches(frame, 32)) {
+    if (Math.abs(n[1]) > 0.25 || !withinView(point, section, radius)) continue
+    const a = compare(target, apply(global, ...point), rotate(global, n), free)
+    const b = compare(target, apply(local, ...point), rotate(local, n), free)
+    if (agrees(a)) score.agreedBefore++
+    if (agrees(b)) score.agreedAfter++
+    if (a.past) score.freeBefore++
+    if (b.past) score.freeAfter++
+  }
+  return score
+}
+
+function through({ freeBefore, freeAfter, agreedAfter }: Tally) {
+  return freeAfter > freeBefore + Math.max(4, 0.05 * agreedAfter)
+}
+
+function loses({ agreedBefore, agreedAfter }: Tally) {
+  return agreedBefore - agreedAfter > Math.max(5, 0.1 * agreedBefore)
+}
+
+function clearer({ freeBefore, freeAfter, agreedAfter }: Tally) {
+  return freeAfter <= 0.25 * agreedAfter && freeAfter <= freeBefore + Math.max(3, 0.015 * agreedAfter)
+}
+
+function confirm(extra: WalkFrame[], score: (f: WalkFrame) => Tally) {
+  if (!extra.length) return null
+  const total = tally()
+  let wins = 0,
+    losses = 0
+  for (const frame of extra) {
+    const check = score(frame)
+    if (through(check)) return null
+    if (loses(check)) losses++
+    if (check.agreedAfter - check.agreedBefore >= Math.max(5, 0.1 * check.agreedBefore)) wins++
+    total.agreedBefore += check.agreedBefore
+    total.agreedAfter += check.agreedAfter
+    total.freeBefore += check.freeBefore
+    total.freeAfter += check.freeAfter
+  }
+  const gained = total.agreedAfter - total.agreedBefore
+  if (wins < 2 * losses || gained < Math.max(6, 0.1 * total.agreedBefore) || !clearer(total)) return null
+  return total
+}
+
+function extend(
+  path: Path,
+  source: Walk,
+  target: Walk,
+  section: Section,
+  other: Section,
+  radius: number,
+  global: number[],
+  local: number[],
+) {
+  const opposite = target.fit.filter((f) => inSection(f, other))
+  const fit =
+    opposite.length > 18
+      ? Array.from({ length: 18 }, (_, i) => opposite[Math.round((i * (opposite.length - 1)) / 17)])
+      : opposite
+  const check = target.held.filter((f) => inSection(f, other))
+  const out = { ...section, extensions: [] as Extension[] }
+  for (const key of ['firstFrame', 'lastFrame'] as const) {
+    const step = key === 'firstFrame' ? -1 : 1
+    const origin = section[key]
+    const distance = (index: number) => step * (path.at(index) - path.at(origin))
+    const adjacent = source.fit.filter(
+      (f) =>
+        path.linked(origin, f.index) &&
+        step * (f.index - origin) > 0 &&
+        distance(f.index) <= Math.min(4.5, radius * 1.5),
+    )
+    if (step < 0) adjacent.reverse()
+    const fittingFrames: number[] = []
+    let end = origin,
+      misses = 0
+    for (const frame of adjacent.slice(0, 16)) {
+      if (distance(frame.index) - distance(end) > 1.8) break
+      const votes = improvement(frame, fit, section, radius, global, local)
+      if (loses(votes) || through(votes)) break
+      if (
+        votes.agreedAfter - votes.agreedBefore >= Math.max(5, 0.08 * votes.agreedBefore) &&
+        votes.freeAfter <= 0.25 * votes.agreedAfter
+      ) {
+        fittingFrames.push(frame.index)
+        end = frame.index
+        misses = 0
+      } else if (++misses > 1) break
+    }
+    if (end === origin) continue
+    const firstFrame = Math.min(origin, end),
+      lastFrame = Math.max(origin, end)
+    const extra = source.held.filter((f) => f.index > firstFrame && f.index < lastFrame)
+    const score = confirm(extra, (f) => improvement(f, check, section, radius, global, local))
+    if (!score) continue
+    out[key] = end
+    out.extensions.push({
+      firstFrame,
+      lastFrame,
+      fittingFrames,
+      heldFrames: extra.map((f) => f.index),
+      ...score,
+    })
+  }
+  return out
+}
+
 function checkSide(
   source: WalkFrame[],
   target: WalkFrame[],
-  section: Section,
+  section: Section & { extensions: Extension[] },
   radius: number,
   global: number[],
   local: number[],
@@ -269,9 +405,9 @@ function checkSide(
       const b = compare(target, apply(local, ...point), rotate(local, n), free)
       if (a.past) freeBefore++
       if (b.past) freeAfter++
-      const before = a.met && a.met >= a.past && a.error <= 0.045
+      const before = agrees(a)
       if (before) agreedBefore++
-      if (!b.met || b.met < b.past || b.error > 0.045) continue
+      if (!agrees(b)) continue
       agreedAfter++
       if (b.offset && Math.abs(b.offset.gap) <= 0.045) {
         const votes = shared.get(f.index) ?? new Map<number, number>()
@@ -306,8 +442,44 @@ function checkSide(
     Math.max(...heights) - Math.min(...heights) >= 0.8 &&
     gained.some((p) => across(gained[0], p) >= 1.2)
   const better = agreedAfter >= agreedBefore + Math.max(12, 0.1 * agreedBefore)
-  const clear = freeAfter <= 0.25 * agreedAfter && freeAfter <= freeBefore + Math.max(3, 0.015 * agreedAfter)
+  const clear = clearer(side)
   return { side, enough, better, clear, shared }
+}
+
+function picturesFor(
+  first: ReturnType<typeof checkSide>,
+  second: ReturnType<typeof checkSide>,
+  a: WalkFrame[],
+  b: WalkFrame[],
+) {
+  const pairs = []
+  for (const from of a) {
+    if (!first.side.supportingFrames.includes(from.index)) continue
+    for (const to of b) {
+      if (!second.side.supportingFrames.includes(to.index)) continue
+      const direct = first.shared.get(from.index)?.get(to.index) ?? 0
+      const reverse = second.shared.get(to.index)?.get(from.index) ?? 0
+      if (direct + reverse < 12) continue
+      pairs.push({ from, to, score: Math.sqrt(direct * reverse) + (direct + reverse) / 8 })
+    }
+  }
+  const [best, ...others] = pairs.sort((p, q) => q.score - p.score)
+  if (!best) return []
+  const cosine = (x: WalkFrame, y: WalkFrame) =>
+    x.pose[8] * y.pose[8] + x.pose[9] * y.pose[9] + x.pose[10] * y.pose[10]
+  const pictures = [{ from: best.from.index, to: best.to.index }]
+  let top = 0
+  for (const { from, to, score } of others) {
+    if (score < best.score * 0.12) break
+    if (from === best.from || to === best.to) continue
+    const sameDirection = Math.max(cosine(best.from, from), cosine(best.to, to))
+    const rank = score * (1.5 - 0.5 * sameDirection)
+    if (rank > top) {
+      top = rank
+      pictures[1] = { from: from.index, to: to.index }
+    }
+  }
+  return pictures
 }
 
 function covers(view: LocalView, gap: LocalGap) {
@@ -339,8 +511,28 @@ export function compareLocally(
   global: number[],
   gap: LocalGap | null,
 ) {
-  const local: LocalComparison = { use: 'comparison-only', gapView: null, views: [], declined: [] }
-  for (const p of propose(groups, source, target, global)) {
+  const local: LocalComparison = {
+    use: 'comparison-only',
+    gapView: null,
+    motionBreaks: { from: source.breaks, to: target.breaks },
+    views: [],
+    declined: [],
+  }
+  const x = path(source),
+    y = path(target)
+  for (const basis of propose(groups, source, target, global, x, y)) {
+    const from = extend(x, source, target, basis.from, basis.to, basis.radiusMetres, global, basis.transform)
+    const to = extend(
+      y,
+      target,
+      source,
+      basis.to,
+      basis.from,
+      basis.radiusMetres,
+      invert(global),
+      invert(basis.transform),
+    )
+    const p = { ...basis, from, to }
     const a = source.held.filter((f) => inSection(f, p.from))
     const b = target.held.filter((f) => inSection(f, p.to))
     const left = checkSide(a, b, p.from, p.radiusMetres, global, p.transform)
@@ -357,19 +549,7 @@ export function compareLocally(
       local.declined.push({ from: p.from.frame, to: p.to.frame, reason })
       continue
     }
-    const pairs = []
-    for (const from of left.side.supportingFrames)
-      for (const to of right.side.supportingFrames) {
-        const direct = left.shared.get(from)?.get(to) ?? 0
-        const reverse = right.shared.get(to)?.get(from) ?? 0
-        if (direct + reverse < 12) continue
-        pairs.push({ from, to, score: Math.sqrt(direct * reverse) + (direct + reverse) / 8 })
-      }
-    const pictures: LocalView['pictures'] = []
-    for (const { from, to, score } of pairs.sort((a, b) => b.score - a.score)) {
-      if (pictures.length === 2 || score < pairs[0].score * 0.12) break
-      if (!pictures.some((p) => p.from === from || p.to === to)) pictures.push({ from, to })
-    }
+    const pictures = picturesFor(left, right, a, b)
     if (!pictures.length) {
       local.declined.push({ from: p.from.frame, to: p.to.frame, reason: 'limited_views' })
       continue

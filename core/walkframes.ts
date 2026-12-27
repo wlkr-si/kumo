@@ -216,7 +216,72 @@ export async function depthFrame(
   return { index, pose: f.pose, lens, width, height, depth, rgba, held }
 }
 
-export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFrame[], extraDepthFrames = 0) {
+type Motion = { seconds: number; velocity: XYZ }
+type CameraReading = Pick<Frame, 'pose' | 'time'>
+
+const middle = (a: XYZ, b: XYZ): XYZ => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+const difference = (a: XYZ, b: XYZ) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+function movement(a: CameraReading, b: CameraReading): Motion | null {
+  const seconds = b.time - a.time
+  if (!(seconds > 0) || seconds > 0.55 || !isPose(a) || !isPose(b)) return null
+  const x = cameraPose(a.pose),
+    y = cameraPose(b.pose)
+  return {
+    seconds,
+    velocity: [(y[12] - x[12]) / seconds, (y[13] - x[13]) / seconds, (y[14] - x[14]) / seconds],
+  }
+}
+
+function abrupt(before: Motion, step: Motion, after: Motion, variation = 0) {
+  const expected = middle(before.velocity, after.velocity)
+  const spread = Math.max(variation, difference(before.velocity, after.velocity)) * step.seconds
+  const distance = difference(step.velocity, expected) * step.seconds
+  return distance > 0.08 + spread && distance > 2 * spread
+}
+
+export function motionBreaks(path: readonly CameraReading[]) {
+  const breaks: number[] = []
+  let prior: Motion | null = null,
+    left: Motion | null = null,
+    step: Motion | null = null,
+    right: Motion | null = null
+  for (let i = 1; i <= path.length; i++) {
+    const next = i < path.length ? movement(path[i - 1], path[i]) : null
+    if (left && step && right) {
+      const variation =
+        prior || next
+          ? Math.min(
+              prior ? difference(prior.velocity, left.velocity) : Infinity,
+              next ? difference(right.velocity, next.velocity) : Infinity,
+            )
+          : 0
+      const single = abrupt(left, step, right, variation)
+      const pair =
+        next &&
+        abrupt(left, step, next) &&
+        abrupt(left, right, next) &&
+        difference(middle(step.velocity, right.velocity), middle(left.velocity, next.velocity)) *
+          Math.max(step.seconds, right.seconds) <
+          0.04
+      if ((single || pair) && breaks.at(-1) !== i - 2) breaks.push(i - 2)
+      if (pair) breaks.push(i - 1)
+    }
+    prior = left
+    left = step
+    step = right
+    right = next
+  }
+  return breaks
+}
+
+export function splitWalk(
+  recordingId: string,
+  ofFrames: number,
+  frames: WalkFrame[],
+  extraDepthFrames = 0,
+  trace: readonly CameraReading[] = [],
+) {
   let samples = 0
   for (const { depth } of frames) for (let i = 0; i < depth.length; i++) if (depth[i]) samples++
   if (samples < 200)
@@ -230,6 +295,7 @@ export function splitWalk(recordingId: string, ofFrames: number, frames: WalkFra
   const held = views.filter((f) => f.held)
   return {
     recordingId,
+    breaks: motionBreaks(trace),
     fit: views.filter((f) => !f.held),
     held,
     sampled: {
@@ -254,7 +320,7 @@ export async function readWalk(scan: Scan, recordingId: string) {
       'unavailable',
     )
   const { frames, extra } = await walkFrames(scan)
-  return splitWalk(recordingId, scan.frames.length, frames, extra)
+  return splitWalk(recordingId, scan.frames.length, frames, extra, scan.frames)
 }
 
 export function repeatedDetail(): never {

@@ -843,7 +843,7 @@ function createServer() {
     'show_overlap',
     {
       description:
-        'Compare how two long walks line up in one small area. Give the two recording IDs from a draw_home join, in the order of the join. Choose view from walk.local.views or pass a join’s showOverlap directly. Returns the same camera views and upright surfaces under the whole placement and the local estimate. Show the image and say line. Red and cyan can reflect a change in light, an occlusion, motion or drift. Never use a local comparison to place the home or to measure across walks.',
+        'Compare how two long walks line up in one small area. Give the two recording IDs from a draw_home join, in the order of the join. Choose view from walk.local.views or pass a join’s showOverlap directly. Returns the same camera views and upright surfaces under the whole placement and the local estimate. Show the image and say line. Use only the coloured ranges inside the crop. Brown ticks flag abrupt camera motion. Red and cyan can reflect a change in light, an occlusion, motion or drift. Never use a local comparison to place the home or to measure across walks.',
       annotations,
       inputSchema: z.strictObject({ from: room, to: room, view: z.string().optional() }),
     },

@@ -12,7 +12,7 @@ import { type DepthFrame, worldPoint } from './walkframes.ts'
 
 const page = {
   width: 1360,
-  height: 1210,
+  height: 1392,
   left: 40,
   right: 692,
   wide: 628,
@@ -42,10 +42,12 @@ export function chooseOverlap(found: Alignment, id?: string) {
   const { beforeMetres, afterMetres } = view.crossCheck
   const note =
     found.walk?.localGap && view.id !== local.gapView ? ' This view does not cover the reported gap.' : ''
-  const say = `The median landmark gap in ${view.id} goes from ${cm(beforeMetres)} to ${cm(afterMetres)} when each pair of camera frames is left out of its own local fit.${note} ${limit}`
+  const range = (s: LocalView['from']) => `${s.firstFrame}–${s.lastFrame}`
+  const say = `The median landmark gap in ${view.id} goes from ${cm(beforeMetres)} to ${cm(afterMetres)} when each pair of camera frames is left out of its own local fit. Use this comparison only inside the crop at frames ${range(view.from)} of the first walk and ${range(view.to)} of the second.${note} ${limit}`
   return {
     from: found.from,
     to: found.to,
+    ofFrames: { from: found.sampled.from.ofFrames, to: found.sampled.to.ofFrames },
     transform: found.transform,
     uncertainty: found.uncertainty,
     localGap: found.walk?.localGap,
@@ -77,7 +79,7 @@ function brightness(picture: Photograph, [x, y]: Pixel) {
 
 function project(source: Exposure, point: XYZ): Pixel | null {
   const { frame: f, sample } = source
-  const m = f.pose
+  const m = sample.pose
   const x = point[0] - m[12],
     y = point[1] - m[13],
     z = point[2] - m[14]
@@ -112,7 +114,7 @@ function photos(
     const j = clamp(Math.round((y * depth.height) / f.imageHeight), depth.height - 1)
     const d = depth.depth[j * depth.width + i]
     if (!d) return null
-    const p = apply(f.pose, ((x - cx) * d) / fx, ((cy - y) * d) / fy, -d)
+    const p = apply(depth.pose, ((x - cx) * d) / fx, ((cy - y) * d) / fy, -d)
     if (!withinView(p, view.to, view.radiusMetres)) return null
     const u = project(a, apply(transforms[0], ...p))
     const v = project(a, apply(transforms[1], ...p))
@@ -232,7 +234,8 @@ function plans(raster: Raster, a: OverlapSource, b: OverlapSource, global: numbe
   return { pixelsPerMetre, from: source.points.length, to: target.points.length }
 }
 
-export function drawOverlap(a: OverlapSource, b: OverlapSource, global: number[], view: LocalView) {
+export function drawOverlap(a: OverlapSource, b: OverlapSource, found: Alignment, view: LocalView) {
+  const { transform: global, sampled } = found
   const { width, height, left, right, wide } = page
   const rgba = new Uint8Array(width * height * 4).fill(255)
   for (let i = 0; i < rgba.length; i += 4) {
@@ -321,15 +324,59 @@ export function drawOverlap(a: OverlapSource, b: OverlapSource, global: number[]
   key(559, '#14889a', 'Second walk')
   key(754, '#143030', 'Overlap')
   rule(1114)
+  label(left, 1152, 'Where the local estimate applies', 23, ink.text, true)
+  const cuts = found.walk?.local.motionBreaks
+  const hasCuts = cuts && (cuts.from.length || cuts.to.length)
+  const tick = (x: number, y: number) =>
+    marks.push({
+      kind: 'line',
+      points: [
+        [x, y - 12],
+        [x, y + 12],
+      ],
+      width: 3,
+      stroke: '#9a462f',
+    })
+  const checkAt = (x: number, y: number) =>
+    marks.push({ kind: 'dot', at: [x, y], radius: 4.3, fill: ink.text, halo: ink.paper })
+  checkAt(hasCuts ? 810 : 1095, 1152)
+  label(hasCuts ? 826 : 1111, 1152, 'Depth support', 18, ink.edge)
+  if (hasCuts) {
+    tick(1032, 1152)
+    label(1048, 1152, 'Abrupt camera movement', 18, ink.edge)
+  }
+  for (const side of ['from', 'to'] as const) {
+    const y = side === 'from' ? 1207 : 1256
+    const span = view[side]
+    const count = sampled[side].ofFrames
+    const x = (frame: number) => 207 + (846 * frame) / Math.max(1, count - 1)
+    const bar = (start: number, end: number, stroke: string) =>
+      marks.push({
+        kind: 'line',
+        points: [
+          [x(start), y],
+          [x(end), y],
+        ],
+        width: 13,
+        stroke,
+      })
+    label(left, y, side === 'from' ? 'First walk' : 'Second walk', 19, ink.edge)
+    bar(0, count - 1, ink.furniture)
+    bar(span.firstFrame, span.lastFrame, side === 'from' ? '#dd6931' : '#14889a')
+    for (const frame of span.supportingFrames) checkAt(x(frame), y)
+    for (const col of new Set(cuts?.[side].map((i) => Math.round(x(i))))) tick(col, y)
+    label(width - left, y, `Frames ${span.firstFrame}–${span.lastFrame}`, 19, ink.text, true, 'end')
+  }
+  rule(1293)
   label(
     left,
-    1146,
+    1327,
     `Median gap across ${check.count} landmarks, each checked without its pair of camera frames.`,
     20,
     ink.text,
     true,
   )
-  label(left, 1180, limit, 19, ink.edge)
+  label(left, 1361, limit, 19, ink.edge)
   const drawing: Drawing = { width, height, background: ink.paper, marks }
   return { raster, drawing, projection, plan }
 }
