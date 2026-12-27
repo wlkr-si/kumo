@@ -152,7 +152,11 @@ export function placeAt(camera: PerspectiveCamera, x: number, y: number, depth: 
   const [fx, fy, cx, cy] = camera.intrinsics
   const u = ((x - cx) * depth) / fx,
     v = ((cy - y) * depth) / fy
-  return [0, 1, 2].map((k) => m[12 + k] + m[k] * u + m[4 + k] * v - m[8 + k] * depth) as XYZ
+  return [
+    m[12] + m[0] * u + m[4] * v - m[8] * depth,
+    m[13] + m[1] * u + m[5] * v - m[9] * depth,
+    m[14] + m[2] * u + m[6] * v - m[10] * depth,
+  ]
 }
 
 export function describeCamera({ pose, height, width, intrinsics }: PerspectiveCamera) {

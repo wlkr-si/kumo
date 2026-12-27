@@ -16,7 +16,7 @@ import {
   worstDoubt,
 } from './home.ts'
 import { roomFor } from './layout.ts'
-import { buildMassing, boxOf, cellIs, cleaned, drawMassing, hatched, looked, type Massing, type Simple, type Solid, onWall, spareOf, type Surfaces, surfacesOf, within } from './massing.ts'
+import { buildMassing, boxOf, cellIs, cleaned, drawMassing, hatched, insideBox, looked, type Massing, measureMassing, type Simple, type Solid, onWall, spareOf, type Surfaces, surfacesOf, within } from './massing.ts'
 import { uprightCamera } from './overlay.ts'
 import { type Flat, planCell } from './plan.ts'
 import { type Document, empty, geometryOf } from './proposal.ts'
@@ -60,7 +60,7 @@ export const walkLooks = ['detailed', 'architectural'] as const
 export type WalkLook = (typeof walkLooks)[number]
 export const walkStates = ['now', 'proposed'] as const
 export type WalkState = (typeof walkStates)[number]
-export type Source = { part: Part; opened: OpenedScan; scan: Scan; cloud: RoomCloud }
+export type Source = { part: Part; opened: OpenedScan; scan: Scan }
 export type Layout = {
   part: Part
   document: Document
@@ -128,7 +128,7 @@ function inHome(part: Part, cloud: RoomCloud): RoomCloud {
 
 const recorded = (part: Part) => part.source.plan.recordedAt
 
-type Piece = { part: Part; cloud: RoomCloud }
+type Piece = { part: Part; cloud: RoomCloud; of: Int32Array; surfaces: Surfaces }
 
 function goneSince({ things, walls }: Storey, pieces: Piece[]) {
   return things.flatMap((thing) => {
@@ -136,12 +136,12 @@ function goneSince({ things, walls }: Storey, pieces: Piece[]) {
     const by = thing.missingIn.find((part) => recorded(part) > last)
     if (!by) return []
     let [empty, there] = [0, 0]
-    for (const { part, cloud } of pieces) {
+    const covers = insideBox({ ...thing, bottom: thing.bottom + 0.05 })
+    for (const { part, surfaces } of pieces) {
       if (!thing.readings.some((r) => r.part === part)) continue
-      const surfaces = surfacesOf(cloud)
       for (let n = 0; n < surfaces.count; n++) {
         const { at, normal } = surfaces.entry(n)
-        if (!within({ ...thing, bottom: thing.bottom + 0.05 }, at, 0.03) || walls.some((wall) => isAtWall(wall, at, 0.08))) continue
+        if (!covers(at, 0.03) || walls.some((wall) => isAtWall(wall, at, 0.08))) continue
         const { past, met } = looked([by], at, normal)
         if (past > met) empty++
         else if (met) there++
@@ -153,39 +153,51 @@ function goneSince({ things, walls }: Storey, pieces: Piece[]) {
 
 function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): { cloud: RoomCloud; from: Uint8Array } {
   const { leaves, openings, parts } = storey
-  const entries = pieces.map(({ cloud }) => {
-    const of = new Int32Array(cloud.radii.length)
-    return { of, surfaces: surfacesOf(cloud, of) }
-  })
-  const blockOf = ([x, y, z]: XYZ) => [x, y, z].map((v) => Math.floor(v / settings.block)).join()
-  const quality = entries.map(({ surfaces }) => {
+  if (pieces.length === 1) {
+    const { cloud } = pieces[0]
+    return { cloud: { ...cloud, reached: [] }, from: new Uint8Array(cloud.radii.length) }
+  }
+  const blockOf = ([x, y, z]: XYZ) =>
+    `${Math.floor(x / settings.block)},${Math.floor(y / settings.block)},${Math.floor(z / settings.block)}`
+  const quality = pieces.map(({ surfaces }) => {
     const blocks = new Map<string, [number, number]>()
     for (let n = 0; n < surfaces.count; n++) {
       const { at, radius, count } = surfaces.entry(n)
-      const block = blocks.get(blockOf(at)) ?? [0, 0]
+      const key = blockOf(at)
+      const block = blocks.get(key) ?? [0, 0]
       block[0] += radius * count
       block[1] += count
-      blocks.set(blockOf(at), block)
+      blocks.set(key, block)
     }
     return blocks
   })
-  const fineness = (n: number, at: XYZ) => {
-    const [sum, count] = quality[n].get(blockOf(at)) ?? [Infinity, 1]
-    return sum / count
+  const fineness = (n: number, key: string) => {
+    const block = quality[n].get(key)
+    return block ? block[0] / block[1] : Infinity
   }
   const spares = pieces.map(({ part }) => spareOf(part))
-  const dropped = entries.map(({ surfaces }) => new Uint8Array(surfaces.count))
-  const covers = entries.map(() => new Map<number, { by: number; entries: number[] }[]>())
-  for (const [i, { surfaces }] of entries.entries()) {
-    const { part } = pieces[i]
+  let cells = 0
+  const base = pieces.map(({ surfaces }) => {
+    const start = cells
+    cells += surfaces.count
+    return start
+  })
+  const dropped = new Uint8Array(cells)
+  const first = new Uint32Array(cells + 1)
+  const covers: number[] = []
+  const nearby: number[] = []
+  for (const [i, { part, surfaces }] of pieces.entries()) {
     const others = parts.filter((other) => other !== part)
     const doors = [
       ...leaves.flatMap(({ part: own, by, ends }) => (own === part && by && by !== 'label' ? [ends] : [])),
       ...openings.filter((o) => isOpen(o) && [o, ...(o.other ? [o.other] : [])].some((x) => x.shut.some((s) => s.part === part))).map((o) => o.ends),
     ]
-    const left = gone.filter(({ thing }) => thing.readings.some((r) => r.part === part))
-    if (pieces.length < 2) continue
+    const left = gone
+      .filter(({ thing }) => thing.readings.some((r) => r.part === part))
+      .map(({ thing, by }) => ({ thing, by, covers: insideBox(thing) }))
     for (let n = 0; n < surfaces.count; n++) {
+      const id = base[i] + n
+      first[id] = covers.length
       const { at, normal } = surfaces.entry(n)
       const flat: Flat = [at[0], at[2]]
       const byDoor = doors.some(([a, b]) => {
@@ -195,38 +207,39 @@ function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): { cloud: 
       if (byDoor && Math.abs(normal[1]) < 0.7) {
         const { past, met } = looked(others, at, normal)
         if (past && !met) {
-          dropped[i][n] = 2
+          dropped[id] = 2
           continue
         }
       }
-      if (left.some(({ thing, by }) => at[1] > thing.bottom + 0.03 && within(thing, at, 0.04) && looked([by], at, null).past > 0)) {
-        dropped[i][n] = 2
+      if (left.some(({ thing, by, covers }) => at[1] > thing.bottom + 0.03 && covers(at, 0.04) && looked([by], at, null).past > 0)) {
+        dropped[id] = 2
         continue
       }
-      const mine = fineness(i, at)
-      for (const [j, other] of entries.entries()) {
+      const key = blockOf(at)
+      const mine = fineness(i, key)
+      for (let j = 0; j < pieces.length; j++) {
         if (j === i) continue
-        const theirs = fineness(j, at)
+        const theirs = fineness(j, key)
         const better = theirs < settings.better * mine || (theirs * settings.better <= mine && j < i)
         if (!better) continue
-        const found = other.surfaces.near(at, normal, settings.same + spares[i] + spares[j])
-        if (!found.length) continue
-        dropped[i][n] = 1
-        const list = covers[i].get(n) ?? []
-        list.push({ by: j, entries: found })
-        covers[i].set(n, list)
+        nearby.length = 0
+        pieces[j].surfaces.near(at, normal, settings.same + spares[i] + spares[j], undefined, nearby)
+        for (const k of nearby) covers.push(base[j] + k)
       }
+      if (covers.length > first[id]) dropped[id] = 1
     }
   }
-  for (const [i, cover] of covers.entries())
-    for (const [n, list] of cover)
-      if (list.every(({ by, entries: found }) => found.every((k) => dropped[by][k]))) dropped[i][n] = 0
-  const keep = pieces.map(({ cloud }, i) => {
-    const kept: number[] = []
-    for (let k = 0; k < cloud.radii.length; k++) if (!dropped[i][entries[i].of[k]]) kept.push(k)
-    return kept
-  })
-  const total = keep.reduce((sum, list) => sum + list.length, 0)
+  first[cells] = covers.length
+  for (let id = 0; id < cells; id++) {
+    if (dropped[id] !== 1) continue
+    let other = first[id]
+    while (other < first[id + 1] && dropped[covers[other]]) other++
+    if (other === first[id + 1]) dropped[id] = 0
+  }
+  let total = 0
+  for (const [i, { of }] of pieces.entries()) {
+    for (let k = 0; k < of.length; k++) if (!dropped[base[i] + of[k]]) total++
+  }
   const out: RoomCloud = {
     ...pieces[0].cloud,
     positions: new Float32Array(3 * total),
@@ -238,8 +251,9 @@ function merged(storey: Storey, pieces: Piece[], gone: Scene['gone']): { cloud: 
   }
   const from = new Uint8Array(total)
   let to = 0
-  for (const [i, { cloud }] of pieces.entries())
-    for (const k of keep[i]) {
+  for (const [i, { cloud, of }] of pieces.entries())
+    for (let k = 0; k < of.length; k++) {
+      if (dropped[base[i] + of[k]]) continue
       from[to] = i
       for (let c = 0; c < 3; c++) {
         out.positions[3 * to + c] = cloud.positions[3 * k + c]
@@ -263,7 +277,36 @@ function placed(shape: Shape, m: number[]): Shape {
   return { ...shape, box, pieces: shape.pieces.map(move), whole: { ...shape.whole, box } as Shape['whole'] }
 }
 
-export async function buildScene(storey: Storey, sources: Source[], layouts: Layout[]): Promise<Scene> {
+const clearsRoom = (document: Document) => document.takeOut?.length || document.equipment.some((e) => e.moves)
+
+function placedLayouts(layouts: Layout[]): Pick<Scene, 'shapes' | 'lines' | 'spots'> {
+  const drawn = layouts.map(({ part, document }) => ({
+    m: part.placement.transform,
+    shapes: shapesOf(document),
+    geometry: geometryOf(document),
+  }))
+  return {
+    shapes: drawn.flatMap(({ m, shapes }) => shapes.map((shape) => placed(shape, m))),
+    lines: drawn.flatMap(({ m, geometry }) =>
+      geometry.paths.map(({ id, name, vertices }) => ({
+        id,
+        name,
+        at: vertices.map((v) => apply(m, ...v.at)),
+      })),
+    ),
+    spots: drawn.flatMap(({ m, geometry }) =>
+      geometry.points.map(({ id, label, at }) => ({ id, name: label, at: apply(m, ...at) })),
+    ),
+  }
+}
+
+export function withAdditions(now: Scene, layouts: Layout[]): Scene | null {
+  if (now.state !== 'now' || !layouts.length || layouts.some(({ document }) => clearsRoom(document)))
+    return null
+  return { ...now, state: 'proposed', ...placedLayouts(layouts) }
+}
+
+export async function buildScene(storey: Storey, sources: (Source & { cloud: RoomCloud })[], layouts: Layout[]): Promise<Scene> {
   const taken = new Set<HomeThing>()
   const clouds = new Map(sources.map(({ part, cloud }) => [part, cloud]))
   const onWallFace = (at: XYZ, facing: Flat) =>
@@ -288,7 +331,8 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     const cleaner = clearing(await roomFor(opened, scan), document)
     if (!cleaner.ids.length) return []
     const own = storey.things.filter((thing) => thing.readings.some((r) => r.part === part && cleaner.ids.includes(r.id)))
-    const isWall = (at: XYZ, facing: Flat) => onWallFace(at, facing) && !own.some((thing) => within(thing, at, 0.03))
+    const boxes = own.map(insideBox)
+    const isWall = (at: XYZ, facing: Flat) => onWallFace(at, facing) && !boxes.some((contains) => contains(at, 0.03))
     for (const other of storey.parts) {
       const m = product(part.into, other.placement.transform)
       strip(other, (p, at, facing) => cleaner.test(other === part ? p : apply(m, ...p)) && !isWall(at, facing))
@@ -298,12 +342,12 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
   }
   const remains = (thing: HomeThing) => {
     if (thing.kind === 'table') return
-    const box = { ...thing, bottom: thing.bottom - 0.05 }
+    const contains = insideBox({ ...thing, bottom: thing.bottom - 0.05 })
     for (const part of storey.parts)
-      strip(part, (_, at, facing) => within(box, at, at[1] < thing.bottom + 0.02 ? 0.012 : 0.03) && !onWallFace(at, facing))
+      strip(part, (_, at, facing) => contains(at, at[1] < thing.bottom + 0.02 ? 0.012 : 0.03) && !onWallFace(at, facing))
   }
   for (const { part, document } of layouts) {
-    if (!(document.takeOut?.length || document.equipment.some((e) => e.moves))) continue
+    if (!clearsRoom(document)) continue
     const ids = await clear(part, document)
     const own = storey.things.filter((thing) => thing.readings.some((r) => r.part === part && ids.includes(r.id)))
     for (const thing of own) {
@@ -316,12 +360,15 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
       if (also.length) await clear(other, { ...empty, takeOut: also } as Document)
     }
   }
-  const pieces = sources.map(({ part }) => ({ part, cloud: inHome(part, clouds.get(part) as RoomCloud) }))
+  const pieces = sources.map(({ part }) => {
+    const cloud = inHome(part, clouds.get(part) as RoomCloud)
+    const of = new Int32Array(cloud.radii.length)
+    return { part, cloud, of, surfaces: surfacesOf(cloud, of) }
+  })
   const gone = goneSince(storey, pieces)
   const { cloud, from } = merged(storey, pieces, gone)
-  const surfaces = surfacesOf(cloud)
+  const surfaces = pieces.length === 1 ? pieces[0].surfaces : surfacesOf(cloud)
   const without = new Set([...taken, ...gone.map(({ thing }) => thing)])
-  const drawn = layouts.map(({ part, document }) => ({ m: part.placement.transform, shapes: shapesOf(document), geometry: geometryOf(document) }))
   return {
     state: layouts.length ? 'proposed' : 'now',
     cloud,
@@ -331,11 +378,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
     wider: { ...cloud, radii: cloud.radii.map((v) => v * settings.wider) },
     surfaces,
     massing: buildMassing(storey, surfaces, cloud, (thing) => without.has(thing)),
-    shapes: drawn.flatMap(({ m, shapes }) => shapes.map((shape) => placed(shape, m))),
-    lines: drawn.flatMap(({ m, geometry }) =>
-      geometry.paths.map(({ id, name, vertices }) => ({ id, name, at: vertices.map((v) => apply(m, ...v.at)) })),
-    ),
-    spots: drawn.flatMap(({ m, geometry }) => geometry.points.map(({ id, label, at }) => ({ id, name: label, at: apply(m, ...at) }))),
+    ...placedLayouts(layouts),
     taken: [...taken],
     along: [...along],
     gone,
@@ -344,7 +387,7 @@ export async function buildScene(storey: Storey, sources: Source[], layouts: Lay
 
 export type Shown = { width: number; height: number; rgba: Uint8Array; depth: Float32Array; is: Uint8Array; by?: Part[] }
 
-function detailed(camera: PerspectiveCamera, { cloud, flipped, wider, from, parts }: Scene, drawn: Shown): Shown {
+function detailed(camera: PerspectiveCamera, { cloud, flipped, wider, from, parts }: Scene, drawn: Pick<Shown, 'width' | 'is'>): Shown {
   const picture = render(camera, { look: 'colour', cloud }, null, {
     wider,
     close: (seen, width, height) => {
@@ -378,6 +421,29 @@ function detailed(camera: PerspectiveCamera, { cloud, flipped, wider, from, part
   return { width, height, rgba, depth, is, by }
 }
 
+function maskBehind(
+  { width, height, is, depth }: Pick<Simple, 'width' | 'height' | 'is' | 'depth'>,
+  scan: Shown,
+) {
+  const behind = new Uint8Array(depth.length)
+  const unsure = (k: number) => is[k] === cellIs.unseen || is[k] === cellIs.worked
+  for (let k = 0; k < depth.length; k++)
+    if (scan.is[k] === cellIs.seen && unsure(k) && scan.depth[k] > depth[k] * 1.03 + settings.leftOut)
+      behind[k] = 1
+  const covered = cleaned(behind, width, height, Math.max(1, Math.round(width / 200)), 0.6)
+  for (let k = 0; k < depth.length; k++) {
+    if (!covered[k]) continue
+    if (!unsure(k)) covered[k] = 0
+    else if (scan.is[k] === cellIs.seen) {
+      scan.is[k] = cellIs.unseen
+      scan.depth[k] = depth[k]
+      const rgb = hatched(k % width, Math.floor(k / width), cellIs.unseen, width)
+      for (let c = 0; c < 3; c++) scan.rgba[4 * k + c] = Math.round(rgb[c])
+    }
+  }
+  return covered
+}
+
 function agreed(made: Simple, scan: Shown): Shown {
   const { width, height, rgba, depth, is, plain, mixed, block } = made
   const total = depth.length
@@ -390,29 +456,23 @@ function agreed(made: Simple, scan: Shown): Shown {
     0.5,
   )
   const before = new Uint8Array(total)
-  const behind = new Uint8Array(total)
   const unsure = (k: number) => is[k] === cellIs.unseen || is[k] === cellIs.worked
   for (let k = 0; k < total; k++) {
     if (scan.is[k] !== cellIs.seen) continue
-    const free = !block[k] && (is[k] === cellIs.seen || is[k] === cellIs.door) && scan.depth[k] > depth[k] * 1.03 + settings.free
+    const free =
+      !block[k] &&
+      (is[k] === cellIs.seen || is[k] === cellIs.door) &&
+      scan.depth[k] > depth[k] * 1.03 + settings.free
     before[k] = Number(free || scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
-    behind[k] = Number(unsure(k) && scan.depth[k] > depth[k] * 1.03 + settings.leftOut)
   }
   const more = cleaned(before, width, height, reach(200), 0.6)
-  const covered = cleaned(behind, width, height, reach(200), 0.6)
+  const covered = maskBehind(made, scan)
   for (let y = 0, k = 0; y < height; y++)
     for (let x = 0; x < width; x++, k++) {
       const paintAs = (to: Uint8Array, rgb: ArrayLike<number>) => {
         for (let c = 0; c < 3; c++) to[4 * k + c] = Math.round(rgb[c])
       }
-      if (covered[k] && unsure(k)) {
-        if (scan.is[k] === cellIs.seen) {
-          scan.is[k] = cellIs.unseen
-          scan.depth[k] = depth[k]
-          paintAs(scan.rgba, hatched(x, y, cellIs.unseen, width))
-        }
-        continue
-      }
+      if (covered[k]) continue
       if (more[k] && scan.is[k] === cellIs.seen) {
         is[k] = cellIs.leftOut
         depth[k] = scan.depth[k]
@@ -570,7 +630,7 @@ function goalsIn(storey: Storey, { massing, surfaces }: Scene, room: number): Go
 
 function showsIn(camera: PerspectiveCamera, scene: Scene, { things, walls }: Goals) {
   const small = cellSized(camera, 96)
-  const { depth, on } = drawMassing(small, scene.massing)
+  const { depth, on } = measureMassing(small, scene.massing)
   const { faces } = scene.massing
   const sizes = new Map<string, number>()
   for (const n of on) if (n >= 0 && faces[n].of === 'block') sizes.set(faces[n].id, (sizes.get(faces[n].id) ?? 0) + 1)
@@ -668,17 +728,33 @@ export function evidenceAt(storey: Storey, scene: Scene, { camera, shot }: Stati
   const found = known.at.get(key)
   if (found) return found
   const small = cellSized(camera, measuredWidth)
-  const scan = shown ?? look(small, { ...scene, shapes: [] }).detailed
+  let scan = shown
+  if (!scan) {
+    const surfaces = measureMassing(small, scene.massing)
+    scan = detailed(small, scene, surfaces)
+    maskBehind(surfaces, scan)
+  }
   const { is, depth, width } = scan
-  const boxes = scene.massing.blocks.filter(({ listed: own }) => own).map(({ thing }) => ({ thing, box: bodyOf(thing) }))
-  const counts = new Map<HomeThing, number>()
-  for (let k = 0; k < is.length; k++) {
+  const boxes = scene.massing.blocks
+    .filter(({ listed }) => listed)
+    .map(({ thing }) => ({ thing, contains: insideBox(bodyOf(thing)), count: 0 }))
+  const things = new Set<HomeThing>()
+  const enough = settings.pictured * is.length
+  for (let k = 0; k < is.length && boxes.length; k++) {
     if (is[k] !== cellIs.seen) continue
     const at = placeAt(small, k % width, Math.floor(k / width), depth[k])
-    if (storey.walls.some((wall) => isAtWall(wall, at, 0.03))) continue
-    for (const { thing, box } of boxes) if (within(box, at, 0.03)) counts.set(thing, (counts.get(thing) ?? 0) + 1)
+    let clear = false
+    for (let n = boxes.length - 1; n >= 0; n--) {
+      const box = boxes[n]
+      if (!box.contains(at, 0.03)) continue
+      if (!clear && storey.walls.some((wall) => isAtWall(wall, at, 0.03))) break
+      clear = true
+      if (++box.count > enough) {
+        things.add(box.thing)
+        boxes.splice(n, 1)
+      }
+    }
   }
-  const things = new Set([...counts].filter(([, count]) => count > settings.pictured * is.length).map(([thing]) => thing))
   const made = { things, agreement: agreementAt(camera, known.landmarks, scan, joinDoubt(storey.parts)) }
   known.at.set(key, made)
   return made
@@ -697,10 +773,11 @@ export function thingsMissed(storey: Storey, scene: Scene, stations: Station[]) 
     .filter(({ thing, listed: known }) => known && thing.room >= 0 && !shown.has(thing) && ![...shown].some((other) => beside(thing, other, settings.fragment)))
     .map(({ thing }) => thing)
   const recorded = missed.map(() => 0)
+  const boxes = missed.map((thing) => insideBox(bodyOf(thing)))
   if (missed.length)
     for (let n = 0; n < surfaces.count; n++) {
       const { at } = surfaces.entry(n)
-      for (const [k, thing] of missed.entries()) if (within(bodyOf(thing), at, 0.03)) recorded[k]++
+      for (let k = 0; k < boxes.length; k++) if (boxes[k](at, 0.03)) recorded[k]++
     }
   return missed.filter((_, k) => recorded[k] >= settings.recorded).sort((a, b) => a.room - b.room)
 }

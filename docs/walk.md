@@ -66,6 +66,8 @@ Sentences name a room and a kind of thing, and the JSON has the IDs. They mentio
 
 `reference` holds the title, the place, the recordings and how they were joined, the path and what was said about it, every camera and the revision of each layout. A saved walk never gains or loses a recording. The same version of Kumo on the same Mac draws the same bytes from it.
 
+When you ask `walk_home` for another stop, the agent server can reuse the most recent floor in memory. It checks the files, room identities and placements again. Adding equipment or a path uses the same recorded surfaces. Moving or removing a scanned object makes Kumo check those surfaces again for that layout. No extra copy of the scene is written to disk.
+
 ## How far to trust it
 
 This was checked on generated homes against their exact shapes, with noise, half open doors and clutter, not on a measured real home. No walk drew a doorway shut or a wall where there was none, apart from edges: the side of a doorway can be a few centimetres off, and about 1 in 14 was more than 5 cm off, 32 cm at worst. The answer says so whenever the scan shows that side. A sparse part of a wall can be hatched although a frame saw it from a flat angle.
