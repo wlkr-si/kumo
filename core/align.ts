@@ -1,3 +1,4 @@
+import { camerasAt } from './camera.ts'
 import { selectInPlace } from './order.ts'
 import { cells, surfaceGrid } from './surfacegrid.ts'
 import type { Frame, Scan } from './capture.ts'
@@ -716,41 +717,8 @@ function meets({ pose, width, height, lens, depth }: View, x: number, y: number,
 }
 
 function byPosition(views: View[]) {
-  const spans = views.map(({ pose, width, height, lens }) => {
-    const edge = (k: number) =>
-      0.25 * (Math.abs(pose[k]) + Math.abs(pose[k + 1]) + Math.abs(pose[k + 2])) + 1e-7
-    return {
-      rx: edge(0),
-      ry: edge(4),
-      rz: edge(8),
-      u: Math.max(Math.abs(lens[2]), Math.abs(width - lens[2])) / Math.abs(lens[0]),
-      v: Math.max(Math.abs(lens[3]), Math.abs(height - lens[3])) / Math.abs(lens[1]),
-    }
-  })
-  const seen = new Map<number, View[]>()
-  return (x: number, y: number, z: number) => {
-    const a = Math.floor(2 * x),
-      b = Math.floor(2 * y),
-      c = Math.floor(2 * z)
-    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= 32768) return look(views, x, y, z)
-    const key = (a * 65536 + b) * 65536 + c
-    let possible = seen.get(key)
-    if (!possible) {
-      if (seen.size >= 16384) return look(views, x, y, z)
-      possible = views.filter(({ pose: m }, i) => {
-        const dx = a / 2 + 0.25 - m[12],
-          dy = b / 2 + 0.25 - m[13],
-          dz = c / 2 + 0.25 - m[14]
-        const { rx, ry, rz, u, v } = spans[i]
-        const depth = -(m[8] * dx + m[9] * dy + m[10] * dz)
-        if (depth + rz < nearest || depth - rz > farthest) return false
-        if (Math.abs(m[0] * dx + m[1] * dy + m[2] * dz) > rx + u * (depth + rz)) return false
-        return Math.abs(m[4] * dx + m[5] * dy + m[6] * dz) <= ry + v * (depth + rz)
-      })
-      seen.set(key, possible)
-    }
-    return look(possible, x, y, z)
-  }
+  const candidates = camerasAt(views, nearest, farthest)
+  return (x: number, y: number, z: number) => look(candidates(x, y, z), x, y, z)
 }
 
 function look(views: View[], x: number, y: number, z: number) {

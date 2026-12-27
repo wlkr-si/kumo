@@ -1,4 +1,5 @@
 import { type Alignment, type Candidate, inPlace } from './align.ts'
+import { camerasAt } from './camera.ts'
 import type { Approach } from './approach.ts'
 import type { Overlap } from './overlap.ts'
 import { reversedLocal } from './local.ts'
@@ -27,6 +28,7 @@ import { type OpenedScan, Refusal, sha256 } from './recording.ts'
 const settings = {
   views: 120,
   viewColumns: 80,
+  nearestView: 0.3,
   sameWall: 0.12,
   meetingWall: 0.06,
   strayWall: 0.2,
@@ -921,6 +923,18 @@ function sightAlong(a: Flat, b: Flat) {
 
 type FrameHits = { votes: Map<number, number>; offsets: number[]; step?: number; past?: Map<number, number> }
 
+const byCamera = new WeakMap<View[], (x: number, y: number, z: number) => View[]>()
+
+function nearbyViews(views: View[], x: number, y: number, z: number) {
+  if (views.length < 12) return views
+  let lookup = byCamera.get(views)
+  if (!lookup) {
+    lookup = camerasAt(views, settings.nearestView)
+    byCamera.set(views, lookup)
+  }
+  return lookup(x, y, z)
+}
+
 function depthVotes(
   part: Part,
   [x, y, z]: XYZ,
@@ -935,12 +949,12 @@ function depthVotes(
   const nz = normal ? m[2] * normal[0] + m[10] * normal[1] : 0
   let past = 0,
     met = 0
-  for (const { frame, pose, lens, width, height, depth } of part.source.views) {
+  for (const { frame, pose, lens, width, height, depth } of nearbyViews(part.source.views, a, b, c)) {
     const dx = a - pose[12],
       dy = b - pose[13],
       dz = c - pose[14]
     const k = -(dx * pose[8] + dy * pose[9] + dz * pose[10])
-    if (k < 0.3) continue
+    if (k < settings.nearestView) continue
     const i = dx * pose[0] + dy * pose[1] + dz * pose[2]
     const u = Math.round(lens[2] + (lens[0] * i) / k)
     if (u < 0 || u >= width) continue

@@ -23,6 +23,54 @@ export type PlanCamera = {
 export type Camera = PerspectiveCamera | PlanCamera
 export type Projected = { x: number; y: number; depth: number; inside: boolean }
 
+type DepthCamera = {
+  pose: ArrayLike<number>
+  width: number
+  height: number
+  lens: [number, number, number, number]
+}
+
+export function camerasAt<T extends DepthCamera>(views: T[], nearest: number, farthest = Infinity) {
+  const spans = views.map(({ pose, width, height, lens }) => {
+    const edge = (k: number) =>
+      0.25 * (Math.abs(pose[k]) + Math.abs(pose[k + 1]) + Math.abs(pose[k + 2])) + 1e-7
+    return {
+      rx: edge(0),
+      ry: edge(4),
+      rz: edge(8),
+      u: (Math.max(Math.abs(lens[2]), Math.abs(width - lens[2])) + 0.5) / Math.abs(lens[0]),
+      v: (Math.max(Math.abs(lens[3]), Math.abs(height - lens[3])) + 0.5) / Math.abs(lens[1]),
+    }
+  })
+  const seen = new Map<number, T[]>()
+  return (x: number, y: number, z: number) => {
+    const a = Math.floor(2 * x),
+      b = Math.floor(2 * y),
+      c = Math.floor(2 * z)
+    const extent = Math.max(Math.abs(a), Math.abs(b), Math.abs(c))
+    if (!Number.isFinite(extent) || extent >= 32768) return views
+    const key = (a * 65536 + b) * 65536 + c
+    let possible = seen.get(key)
+    if (!possible) {
+      if (seen.size >= 16384) return views
+      possible = views.filter(({ pose: m }, i) => {
+        const dx = a / 2 + 0.25 - m[12],
+          dy = b / 2 + 0.25 - m[13],
+          dz = c / 2 + 0.25 - m[14]
+        const { rx, ry, rz, u, v } = spans[i]
+        if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > 65536) return true
+        const depth = -(m[8] * dx + m[9] * dy + m[10] * dz)
+        if (depth + rz < nearest || depth - rz > farthest) return false
+        if (Math.abs(m[0] * dx + m[1] * dy + m[2] * dz) > rx + u * (depth + rz)) return false
+        if (Math.abs(m[4] * dx + m[5] * dy + m[6] * dz) > ry + v * (depth + rz)) return false
+        return true
+      })
+      seen.set(key, possible)
+    }
+    return possible
+  }
+}
+
 export function project(camera: Camera, [x, y, z]: XYZ): Projected | null {
   const { width, height } = camera
   const within = (u: number, v: number) => u >= -0.5 && v >= -0.5 && u < width - 0.5 && v < height - 0.5
