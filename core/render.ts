@@ -263,9 +263,25 @@ function drawCloud(
       nz = m[8] * n[at] + m[9] * n[at + 1] + m[10] * n[at + 2]
     const tilt = rest && nz < 0 ? Math.min(nz, -0.3 * size) : Math.max(nz, 0.3 * size)
     const limit = radius * radius
+    const clip = x1 - x0 >= 11 && tilt !== 0
+    const slopeX = clip ? nx / tilt : 0,
+      slopeY = clip ? ny / tilt : 0
+    const scale = 1 / (1 + slopeX * slopeX)
+    const stretch = 1 + slopeY * slopeY * scale
+    const skew = slopeX * slopeY * scale
     for (let y = y0; y <= y1; y++) {
       const oy = ((v - y) * d) / fy
-      for (let x = x0; x <= x1; x++) {
+      let start = x0,
+        end = x1
+      if (clip) {
+        const span = (limit * 1.0000001 - oy * oy * stretch) * scale
+        if (span < 0) continue
+        const half = (Math.sqrt(span) * fx) / d + 1e-7
+        const middle = u - (skew * oy * fx) / d
+        start = Math.max(x0, Math.ceil(middle - half))
+        end = Math.min(x1, Math.floor(middle + half))
+      }
+      for (let x = start; x <= end; x++) {
         const to = y * width + x
         if (only && !only[to]) continue
         if (rest && (source[to] >= 0 || leftOut[to])) continue

@@ -448,23 +448,19 @@ function agreed(made: Simple, scan: Shown): Shown {
   const { width, height, rgba, depth, is, plain, mixed, block } = made
   const total = depth.length
   const reach = (share: number) => Math.max(1, Math.round(width / share))
-  const seen = cleaned(
-    Uint8Array.from(scan.is, (v) => Number(v === cellIs.seen)),
-    width,
-    height,
-    reach(120),
-    0.5,
-  )
+  const painted = new Uint8Array(total)
   const before = new Uint8Array(total)
   const unsure = (k: number) => is[k] === cellIs.unseen || is[k] === cellIs.worked
   for (let k = 0; k < total; k++) {
     if (scan.is[k] !== cellIs.seen) continue
+    painted[k] = 1
     const free =
       !block[k] &&
       (is[k] === cellIs.seen || is[k] === cellIs.door) &&
       scan.depth[k] > depth[k] * 1.03 + settings.free
     before[k] = Number(free || scan.depth[k] < depth[k] * 0.97 - settings.leftOut)
   }
+  const seen = cleaned(painted, width, height, reach(120), 0.5)
   const more = cleaned(before, width, height, reach(200), 0.6)
   const covered = maskBehind(made, scan)
   for (let y = 0, k = 0; y < height; y++)
@@ -740,18 +736,33 @@ export function evidenceAt(storey: Storey, scene: Scene, { camera, shot }: Stati
     .map(({ thing }) => ({ thing, contains: insideBox(bodyOf(thing)), count: 0 }))
   const things = new Set<HomeThing>()
   const enough = settings.pictured * is.length
-  for (let k = 0; k < is.length && boxes.length; k++) {
+  const step = 0.5
+  const near: typeof boxes = []
+  let remaining = boxes.length
+  let centre: XYZ | undefined
+  for (let k = 0; k < is.length && remaining; k++) {
     if (is[k] !== cellIs.seen) continue
     const at = placeAt(small, k % width, Math.floor(k / width), depth[k])
+    if (
+      !centre ||
+      Math.abs(at[0] - centre[0]) > step ||
+      Math.abs(at[1] - centre[1]) > step ||
+      Math.abs(at[2] - centre[2]) > step
+    ) {
+      centre = at
+      near.length = 0
+      for (const box of boxes) if (box.count <= enough && box.contains(at, 2 * step)) near.push(box)
+    }
     let clear = false
-    for (let n = boxes.length - 1; n >= 0; n--) {
-      const box = boxes[n]
+    for (let n = near.length - 1; n >= 0; n--) {
+      const box = near[n]
       if (!box.contains(at, 0.03)) continue
       if (!clear && storey.walls.some((wall) => isAtWall(wall, at, 0.03))) break
       clear = true
       if (++box.count > enough) {
         things.add(box.thing)
-        boxes.splice(n, 1)
+        near.splice(n, 1)
+        remaining--
       }
     }
   }

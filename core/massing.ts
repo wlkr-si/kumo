@@ -204,22 +204,29 @@ export class Surfaces {
       : 63
     const s = this.sums,
       cells = this.cells
-    const firstI = Math.floor((i - reach) / span),
-      lastI = Math.floor((i + reach) / span)
-    const firstJ = Math.floor((j - reach) / span),
-      lastJ = Math.floor((j + reach) / span)
-    const firstK = Math.floor((k - reach) / span),
-      lastK = Math.floor((k + reach) / span)
+    const extra = Math.max(0, a * a + b * b + c * c - 1)
+    const across = Math.sqrt(beside * beside + within * within * extra)
+    const extent = (component: number) =>
+      Math.min(reach, Math.ceil((Math.abs(component) * within + across) / v + 1e-6))
+    const ri = normal ? extent(a) : reach,
+      rj = normal ? extent(b) : reach,
+      rk = normal ? extent(c) : reach
+    const firstI = Math.floor((i - ri) / span),
+      lastI = Math.floor((i + ri) / span)
+    const firstJ = Math.floor((j - rj) / span),
+      lastJ = Math.floor((j + rj) / span)
+    const firstK = Math.floor((k - rk) / span),
+      lastK = Math.floor((k + rk) / span)
     if (![firstI, firstJ, firstK, lastI, lastJ, lastK].every(Number.isSafeInteger)) return false
     for (let bx = firstI; bx <= lastI; bx++) {
-      const minI = Math.max(i - reach, bx * span),
-        maxI = Math.min(i + reach, bx * span + span - 1)
+      const minI = Math.max(i - ri, bx * span),
+        maxI = Math.min(i + ri, bx * span + span - 1)
       for (let by = firstJ; by <= lastJ; by++) {
-        const minJ = Math.max(j - reach, by * span),
-          maxJ = Math.min(j + reach, by * span + span - 1)
+        const minJ = Math.max(j - rj, by * span),
+          maxJ = Math.min(j + rj, by * span + span - 1)
         for (let bz = firstK; bz <= lastK; bz++) {
-          const minK = Math.max(k - reach, bz * span),
-            maxK = Math.min(k + reach, bz * span + span - 1)
+          const minK = Math.max(k - rk, bz * span),
+            maxK = Math.min(k + rk, bz * span + span - 1)
           for (let n = this.heads[this.slot(bx, by, bz)]; n >= 0; n = cells[5 * n + 4]) {
             const m = 5 * n
             if (
