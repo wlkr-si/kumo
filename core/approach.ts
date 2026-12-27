@@ -3,12 +3,17 @@ import { type Frame, observations, type Scan, transform, type XYZ } from './capt
 import { bestReading, type Doorway, floorOf, type Home, type Part, walkedCrossings } from './home.ts'
 import { cameraPose, isPose } from './walkframes.ts'
 
-export type Approach = {
+type DoorPhoto = {
   from: string
   to: string
   lookCloser: { room: string; frame: number }
   crossedAtFrame: number
+  pathOffsetMetres?: number
 }
+
+export type Approach = DoorPhoto & { reverse?: DoorPhoto }
+
+type Picked = { score: number; photo: DoorPhoto }
 
 type Crossing = ReturnType<typeof walkedCrossings>[number]
 type Shot = Crossing['before'][number]
@@ -29,12 +34,18 @@ function frameOf({ pose, width, height, imageWidth, imageHeight, intrinsics }: F
   }
 }
 
-function framing(scan: Scan, crossing: Crossing, shot: Shot, centre: XYZ) {
+function framing(scan: Scan, crossing: Crossing, shot: Shot, row: XYZ[]) {
   const { frame, across, distance } = shot
   const f = scan.frames[frame]
   if (!f.jpegBytes || !isPose(f) || scan.frames[crossing.crossedAtFrame].time - f.time > 14) return null
   if (distance < 0.72 || distance > 3.6 || across < 0.55 * distance) return null
   const camera = frameOf(f)
+  const [[a, , b], , centre, , [u, , v]] = row
+  const dx = u - a,
+    dz = v - b
+  const sx = camera.pose[8],
+    sz = camera.pose[10]
+  if (!(Math.abs(sx * dz - sz * dx) > 0.5 * Math.hypot(sx, sz) * Math.hypot(dx, dz))) return null
   const { width, height } = f
   const [x, y, z] = centre
   const middle = project(camera, centre)
@@ -52,8 +63,18 @@ async function support(
   scan: Scan,
   { frame, camera, across }: NonNullable<ReturnType<typeof framing>>,
   grid: XYZ[][],
+  middle?: XYZ[],
 ) {
   const { depth, confidence } = await observations(scan, scan.frames[frame], false)
+  const sample = (point: XYZ) => {
+    const p = project(camera, point)
+    if (!p?.inside) return
+    const at = Math.round(p.y) * camera.width + Math.round(p.x)
+    if (confidence[at] !== 1 && confidence[at] !== 2) return
+    const d = depth.getFloat32(4 * at, true)
+    if (!(d > 0 && Number.isFinite(d))) return
+    return { at, beyond: (d / p.depth - 1) * across }
+  }
   let rows = 0,
     past = 0,
     deep = 0,
@@ -62,14 +83,10 @@ async function support(
   for (const row of grid) {
     let clear = 0
     for (const [column, point] of row.entries()) {
-      const p = project(camera, point)
-      if (!p?.inside) continue
-      const at = Math.round(p.y) * camera.width + Math.round(p.x)
-      if ((confidence[at] !== 1 && confidence[at] !== 2) || pixels.has(at)) continue
+      const hit = sample(point)
+      if (!hit || pixels.has(hit.at)) continue
+      const { at, beyond } = hit
       pixels.add(at)
-      const d = depth.getFloat32(4 * at, true)
-      if (!(d > 0 && Number.isFinite(d))) continue
-      const beyond = (d / p.depth - 1) * across
       if (beyond > 0.5) deep++
       if (beyond > 0.22) {
         clear++
@@ -79,10 +96,21 @@ async function support(
     if (clear >= 3) rows++
     past += clear
   }
-  return rows >= 4 && past >= 18 && deep >= 12 && centre >= 3 ? past : 0
+  if (rows < 4 || past < 18 || deep < 12 || centre < 3) return 0
+  if (middle) {
+    const visible = new Set<number>()
+    for (const p of middle) {
+      const hit = sample(p)
+      if (!hit) continue
+      if (hit.beyond < 0.1) return 0
+      if (hit.beyond > 0.22) visible.add(hit.at)
+    }
+    if (visible.size < 3) return 0
+  }
+  return past
 }
 
-async function choose(scan: Scan, part: Part, crossing: Crossing) {
+async function choose(scan: Scan, part: Part, crossing: Crossing, alongPath = false) {
   const { door, before, crossedAtFrame, from, to } = crossing
   let earliest = crossing.arrivedAtFrame
   while (earliest > before[before.length - 1].frame) {
@@ -93,31 +121,38 @@ async function choose(scan: Scan, part: Part, crossing: Crossing) {
   if (earliest >= crossedAtFrame) return
   const [[x, z], [u, v]] = bestReading(door).ends
   const ground = floorOf(part)
-  const grid = [0.55, 0.85, 1.1, 1.4, 1.65].map((h) =>
-    [0.3, 0.4, 0.5, 0.6, 0.7].map((t) => transform(part.into, x + (u - x) * t, ground + h, z + (v - z) * t)),
-  )
+  const width = Math.hypot(u - x, v - z)
+  const limit = Math.min(0.2, 0.15 / width)
+  const shift = alongPath ? Math.max(-limit, Math.min(limit, crossing.position - 0.5)) : 0
+  const offset = Math.abs(shift) * width
+  if (alongPath && (width < 0.45 || offset < 0.045)) return
+  const heights = [0.55, 0.85, 1.1, 1.4, 1.65]
+  const at = (h: number, t: number) => transform(part.into, x + (u - x) * t, ground + h, z + (v - z) * t)
+  const grid = heights.map((h) => [0.3, 0.4, 0.5, 0.6, 0.7].map((t) => at(h, t + shift)))
+  const middle = alongPath ? heights.map((h) => at(h, 0.5)) : undefined
   const frames = before
     .flatMap((shot) => {
       if (shot.frame < earliest) return []
-      const candidate = framing(scan, crossing, shot, grid[2][2])
+      const candidate = framing(scan, crossing, shot, grid[2])
       return candidate ? [candidate] : []
     })
     .sort((a, b) => b.score - a.score)
-  let best: { score: number; photo: Approach } | undefined
+  let best: Picked | undefined
   for (const candidate of frames.slice(0, 8)) {
     if (best && candidate.score + 1 <= best.score) break
-    const past = await support(scan, candidate, grid)
-    const score = candidate.score + past / 25
+    const past = await support(scan, candidate, grid, middle)
+    const score = candidate.score + past / 25 - Math.abs(shift)
     if (!past || (best && score <= best.score)) continue
     const lookCloser = { room: part.recordingId, frame: candidate.frame }
-    best = { score, photo: { from, to, lookCloser, crossedAtFrame } }
+    const photo: DoorPhoto = { from, to, lookCloser, crossedAtFrame }
+    if (alongPath) photo.pathOffsetMetres = +offset.toFixed(3)
+    best = { score, photo }
   }
   return best
 }
 
 export async function approachPhotos(home: Home, visit: Visit) {
-  const photos = new Map<Doorway, Approach>()
-  const scores = new Map<Doorway, number>()
+  const views: (Picked & { door: Doorway })[] = []
   for (const group of home.groups)
     for (const storey of group.storeys)
       for (const part of storey.parts) {
@@ -125,12 +160,20 @@ export async function approachPhotos(home: Home, visit: Visit) {
         if (!crossings.length) continue
         await visit(part.recordingId, async (scan) => {
           for (const crossing of crossings) {
-            const best = await choose(scan, part, crossing)
-            if (!best || best.score <= (scores.get(crossing.door) ?? -Infinity)) continue
-            scores.set(crossing.door, best.score)
-            photos.set(crossing.door, best.photo)
+            const best = (await choose(scan, part, crossing)) ?? (await choose(scan, part, crossing, true))
+            if (best) views.push({ ...best, door: crossing.door })
           }
         })
       }
+  const photos = new Map<Doorway, Approach>()
+  const used = new Set<string>()
+  for (const { door, photo } of views.sort((a, b) => b.score - a.score)) {
+    const other = photos.get(door)
+    if (other && (other.reverse || other.from !== photo.to || other.to !== photo.from)) continue
+    const key = `${photo.lookCloser.room}:${photo.lookCloser.frame}`
+    if (used.has(key)) continue
+    used.add(key)
+    photos.set(door, other ? { ...other, reverse: photo } : photo)
+  }
   return photos
 }

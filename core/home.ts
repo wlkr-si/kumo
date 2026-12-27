@@ -631,6 +631,49 @@ function along(wall: Line, other: WallReading): Span {
 
 const reachOf = ({ low, high }: Pick<WallReading, 'low' | 'high'>): Span => ({ from: low.at, to: high.at })
 
+function sharedCrossings(a: WallReading, b: WallReading) {
+  if (a.part.recordingId === b.part.recordingId) return false
+  const crossed = (wall: WallReading) => {
+    const { part } = wall
+    const openings = wall.openings.filter(
+      (o) =>
+        o.kind === 'opening' && !o.fromWalk && o.to - o.from >= 0.35 && o.to - o.from <= settings.widestDoor,
+    )
+    if (openings.length < 2) return []
+    const path = pathOf(part)
+    return path.flatMap((p, i) => {
+      if (
+        !i ||
+        part.source.eyes[i].frame !== part.source.eyes[i - 1].frame + 1 ||
+        gap(path[i - 1], p) >= settings.stride
+      )
+        return []
+      const t = crossingOf(wall, path[i - 1], p)
+      if (t === null) return []
+      const opening = openings.find((o) => t > o.from && t < o.to)
+      if (!opening || !bodyThrough(wall, path, i, part, [part])) return []
+      return [{ ...onLine(a, wall, opening), at: dot(point(wall, t), a.along) }]
+    })
+  }
+  const first = crossed(a),
+    second = crossed(b)
+  const matches = first.filter((x) =>
+    second.some((y) => {
+      const common = shared(x, y)
+      return (
+        common >= 0.3 &&
+        common >= 0.65 * Math.max(x.to - x.from, y.to - y.from) &&
+        x.at > y.from &&
+        x.at < y.to &&
+        y.at > x.from &&
+        y.at < x.to &&
+        Math.abs(x.at - y.at) <= settings.strayWall
+      )
+    }),
+  )
+  return matches.some((x) => matches.some((y) => y.from - x.to >= settings.widestDoor))
+}
+
 function sameWall(wall: WallReading[], other: WallReading) {
   if (wall.some((mine) => mine.part === other.part && shared(reachOf(mine), along(mine, other)) > 0.1))
     return -Infinity
@@ -644,7 +687,16 @@ function sameWall(wall: WallReading[], other: WallReading) {
     const doubt = joinDoubt(mine.part, other.part)
     if (apart(near) > (both < 1 ? settings.meetingWall : settings.sameWall) + doubt) continue
     const strays = Math.max(...[over.from, over.to, mine.low.at, mine.high.at].map(apart))
-    if (strays > settings.strayWall + doubt) continue
+    if (strays > settings.strayWall + doubt) {
+      const left = Math.max(mine.low.at, over.from)
+      const right = Math.min(mine.high.at, over.to)
+      if (
+        both < 2 ||
+        Math.max(apart(left), apart(right)) > settings.strayWall ||
+        !sharedCrossings(mine, other)
+      )
+        continue
+    }
     const long = Math.min(mine.high.at - mine.low.at, over.to - over.from)
     if (both < Math.min(0.3, long / 2) && !(both > -settings.touching && openEnds(mine) && openEnds(other)))
       continue
@@ -1827,12 +1879,35 @@ function insideTurn(walls: HomeWall[], opening: HomeOpening, frames: HomeOpening
   )
 }
 
+function framedBehind({ other, walked }: HomeOpening) {
+  if (!other?.cut || other.closed || other.shut.length) return false
+  const both = walked.filter((part) => other.walked.includes(part))
+  if (new Set(both.map((part) => part.recordingId)).size < 2) return false
+  const columns = [0.35, 0.425, 0.5, 0.575, 0.65].map((t) => between(...other.ends, t))
+  let framed = false
+  for (const part of both) {
+    let supports = 0,
+      clear = 0
+    for (const position of columns) {
+      const lower = sight(part, position, [0.5, 0.8, 1.1, 1.4, 1.7], other.wall.normal)
+      if (lower.met) return false
+      const top = sight(part, position, [2.05, 2.15, 2.25, 2.35], other.wall.normal)
+      if (top.met >= 3 && lower.through >= 3) supports++
+      if (!top.met && top.through >= 3) clear++
+    }
+    if (clear >= 3) return false
+    if (supports === columns.length) framed = true
+  }
+  return framed
+}
+
 function isPassage(walls: HomeWall[], parts: Part[], opening: HomeOpening) {
   const { kind, wall, ends, from, to, walked } = opening
   if (kind !== 'opening' || opening.closed || opening.shut.length) return false
   if (opening.readings.some((r) => r.kind === 'door')) return false
   const solid = wall.seen.reduce((sum, span) => sum + span.to - span.from, 0)
   const framed = hasLintel(parts, between(...ends))
+  if (framedBehind(opening)) return false
   if (!framed && (to - from > settings.widestDoor || solid < to - from)) return true
   const isLow = (at: number) => {
     if (!wall.seen.some((span) => at > span.from && at < span.to)) return false
@@ -2941,6 +3016,7 @@ export function walkedCrossings(storey: Storey, part: Part) {
     to: string
     crossedAtFrame: number
     arrivedAtFrame: number
+    position: number
     before: { frame: number; across: number; distance: number }[]
   }[] = []
   if (storey.doubted.includes(part)) return steps
@@ -2993,6 +3069,7 @@ export function walkedCrossings(storey: Storey, part: Part) {
           to: rooms[to].id,
           crossedAtFrame: part.source.eyes[i].frame,
           arrivedAtFrame,
+          position: (at - opening.from) / (opening.to - opening.from),
           before,
         })
     }

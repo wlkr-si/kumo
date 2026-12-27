@@ -112,11 +112,17 @@ Each opening says which rooms it joins, how much is known about its width and wh
 
 When a camera walked between two rooms, the opening can include an `approach`. Pass `approach.lookCloser` to `look_closer` for a photo from a few steps back. Its `from` and `to` are the room IDs in the direction the camera walked, which can be the reverse of your route. In the same recording, `crossedAtFrame` is the first frame on the far side. The camera may have turned by then.
 
-Kumo checks the camera path on both sides, framing and depth through the middle of the opening at several heights. A photo is optional. An unwalked opening, an unknown room on either side or a poor view gets no suggestion. The photo shows what was visible then. It cannot tell you the clear width or whether the way is open now.
+If the recordings support a view in the other direction, `approach.reverse` has its own room IDs, `lookCloser` and `crossedAtFrame`. Choose the direction that matches the route. Always use the recording ID inside the chosen `lookCloser`, since the return may be in another recording.
+
+Kumo checks the camera path on both sides, which way the lens points and depth at several heights. If two crossings compete for the same photo, it goes to the better view. When the centre of the mapped opening falls near a jamb in one recording, Kumo can check a strip closer to the camera path. `pathOffsetMetres` reports the distance from the centre, up to 15 cm or a fifth of the span, whichever is smaller. This check still requires a clear view through the centre. It leaves the plan and width alone.
+
+A photo is optional. An unwalked opening, an unknown room on either side or a poor view gets no suggestion. The photo shows what was visible then. It cannot tell you the clear width or whether the way is open now.
 
 ### One crossing with several readings
 
 A label may cover only part of an opening. A walk may also pick up the same opening from its other side. Kumo counts a crossing once when two recordings crossed the wider gap and a camera step crosses both readings on the same wall. The openings must link the same two rooms. A closed door, a conflicting back face or a choice between two wider openings keeps them separate.
+
+A shorter recording can end partway down a long wall. If the wall readings would diverge beyond the part both cameras saw, Kumo can use the shared part when both paths cross two distinct matching gaps. A single crossing cannot justify that match. When both cameras cross an opening, the far side can show a lintel that the near side missed. Kumo checks for depth below the lintel and for conflicting views before using it to separate rooms.
 
 For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `lookCloser` request for the step they share. `readings` keeps the sizes and limits reported by the source recordings. They describe what each camera saw. The clear width stays unknown. The plan, route and walkthrough use a single doorway. The other IDs still work as endpoints.
 
