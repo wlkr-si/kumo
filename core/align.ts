@@ -1,3 +1,4 @@
+import { cells, surfaceGrid } from './surfacegrid.ts'
 import type { Frame, Scan } from './capture.ts'
 import { type ColourFrame, depthFrame, isPose, isWalk, splitWalk, walkFrames } from './walkframes.ts'
 import { registerWalks, type WalkEvidence } from './registration.ts'
@@ -24,6 +25,7 @@ const fine = 0.025
 const middle = 0.05
 const coarse = 0.1
 const fairAngle = 0.25
+const logChannel = Float64Array.from({ length: 256 }, (_, i) => Math.log(12 + i))
 const mostSurfels = 800000
 const blockSize = 0.4
 const columnSize = 0.8
@@ -37,7 +39,7 @@ type View = {
   lens: [number, number, number, number]
   depth: Float32Array
 }
-type Surface = {
+type Surface = ReturnType<typeof surfaceGrid> & {
   size: number
   count: number
   at: Float32Array
@@ -46,13 +48,13 @@ type Surface = {
   slope: Float32Array
   edge: Float32Array
   trust: Float32Array
-  find: (x: number, y: number, z: number) => number
 }
 type Room = { low: Vec; size: number; shape: Vec; free: Uint8Array }
 export type Reading = {
   recordingId: string
   frames: number
   views: View[]
+  sightline: (x: number, y: number, z: number) => number
   samples: number
   limited: boolean
   fine: Surface
@@ -78,29 +80,6 @@ const rotate = (m: ArrayLike<number>, x: number, y: number, z: number): Vec => [
   m[1] * x + m[5] * y + m[9] * z,
   m[2] * x + m[6] * y + m[10] * z,
 ]
-
-function cells(capacity: number) {
-  const mask = 2 ** Math.ceil(Math.log2(capacity * 2)) - 1
-  const slots = new Int32Array(mask + 1).fill(-1)
-  const keys = new Int32Array(capacity * 3)
-  const seek = (x: number, y: number, z: number) => {
-    let at = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask
-    for (;;) {
-      const s = slots[at]
-      if (s < 0 || (keys[3 * s] === x && keys[3 * s + 1] === y && keys[3 * s + 2] === z)) return at
-      at = (at + 1) & mask
-    }
-  }
-  return {
-    find: (x: number, y: number, z: number) => slots[seek(x, y, z)],
-    add: (x: number, y: number, z: number, index: number) => {
-      slots[seek(x, y, z)] = index
-      keys[3 * index] = x
-      keys[3 * index + 1] = y
-      keys[3 * index + 2] = z
-    },
-  }
-}
 
 function gather(size: number, capacity: number) {
   const { find, add } = cells(capacity)
@@ -142,7 +121,6 @@ function gather(size: number, capacity: number) {
     }
   }
   const finish = (steady: number, least: number): Surface => {
-    const kept = cells(Math.max(1, count))
     let n = 0
     for (let i = 0; i < count; i++) {
       const length = Math.hypot(normal[3 * i], normal[3 * i + 1], normal[3 * i + 2])
@@ -153,24 +131,19 @@ function gather(size: number, capacity: number) {
         tone[3 * n + k] = tone[3 * i + k]
       }
       trust[n] = trust[i]
-      kept.add(
-        Math.floor(at[3 * n] / size),
-        Math.floor(at[3 * n + 1] / size),
-        Math.floor(at[3 * n + 2] / size),
-        n,
-      )
       n++
     }
+    const positions = at.slice(0, 3 * n)
     const surface = {
       size,
       count: n,
-      at: at.slice(0, 3 * n),
+      at: positions,
       normal: normal.slice(0, 3 * n),
       tone: tone.slice(0, 3 * n),
       slope: new Float32Array(3 * n),
       edge: new Float32Array(n),
       trust: trust.slice(0, n),
-      find: kept.find,
+      ...surfaceGrid(positions, size, size >= middle),
     }
     texture(surface)
     return surface
@@ -198,36 +171,36 @@ function solve(a: number[][], b: number[]) {
 }
 
 function texture(s: Surface) {
+  const nearby = new Int32Array(27)
   const { size, at, normal, tone, slope, edge } = s
   for (let i = 0; i < s.count; i++) {
     const [px, py, pz] = [at[3 * i], at[3 * i + 1], at[3 * i + 2]]
     const [nx, ny, nz] = [normal[3 * i], normal[3 * i + 1], normal[3 * i + 2]]
     const [cx, cy, cz] = [Math.floor(px / size), Math.floor(py / size), Math.floor(pz / size)]
     let [xx, xy, xz, yy, yz, zz, bx, by, bz, bend, shade, met] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    for (let a = -1; a <= 1; a++)
-      for (let b = -1; b <= 1; b++)
-        for (let c = -1; c <= 1; c++) {
-          const j = s.find(cx + a, cy + b, cz + c)
-          if (j < 0 || j === i) continue
-          const facing = nx * normal[3 * j] + ny * normal[3 * j + 1] + nz * normal[3 * j + 2]
-          met++
-          bend += 1 - Math.max(0, facing)
-          if (facing < 0.8) continue
-          const dx = at[3 * j] - px
-          const dy = at[3 * j + 1] - py
-          const dz = at[3 * j + 2] - pz
-          const dl = tone[3 * j] - tone[3 * i]
-          shade += Math.abs(tone[3 * j + 1] - tone[3 * i + 1]) + Math.abs(tone[3 * j + 2] - tone[3 * i + 2])
-          xx += dx * dx
-          xy += dx * dy
-          xz += dx * dz
-          yy += dy * dy
-          yz += dy * dz
-          zz += dz * dz
-          bx += dx * dl
-          by += dy * dl
-          bz += dz * dl
-        }
+    const count = s.near(cx, cy, cz, nearby)
+    for (let p = 0; p < count; p++) {
+      const j = nearby[p]
+      if (j === i) continue
+      const facing = nx * normal[3 * j] + ny * normal[3 * j + 1] + nz * normal[3 * j + 2]
+      met++
+      bend += 1 - Math.max(0, facing)
+      if (facing < 0.8) continue
+      const dx = at[3 * j] - px
+      const dy = at[3 * j + 1] - py
+      const dz = at[3 * j + 2] - pz
+      const dl = tone[3 * j] - tone[3 * i]
+      shade += Math.abs(tone[3 * j + 1] - tone[3 * i + 1]) + Math.abs(tone[3 * j + 2] - tone[3 * i + 2])
+      xx += dx * dx
+      xy += dx * dy
+      xz += dx * dz
+      yy += dy * dy
+      yz += dy * dz
+      zz += dz * dz
+      bx += dx * dl
+      by += dy * dl
+      bz += dz * dl
+    }
     if (met < 3) continue
     const stiff = xx + yy + zz
     const soft = size * size * 0.2
@@ -296,14 +269,24 @@ export async function readForAlignment(scan: Scan, recordingId: string) {
   return {
     recordingId,
     walk: walk ? splitWalk(recordingId, frames, walk.frames, walk.extra, scan.frames) : null,
-    room: () => (room ??= readRoom(recordingId, frames, views)),
+    room: () => {
+      if (!room) {
+        room = readRoom(recordingId, frames, views)
+        views.length = 0
+      }
+      return room
+    },
   }
 }
 
 export type Prepared = Awaited<ReturnType<typeof readForAlignment>>
 
 function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): Reading {
-  const cloud = gather(fine, Math.min(mostSurfels, chosen.length * depthColumns * depthColumns))
+  const available = chosen.reduce((sum, f) => sum + f.depth.length, 0)
+  const cloud = gather(
+    fine,
+    Math.min(mostSurfels, chosen.length * depthColumns * depthColumns, Math.max(1, available)),
+  )
   const flat = gather(coarse, mostSurfels / 8)
   const views: View[] = []
   let samples = 0
@@ -318,7 +301,9 @@ function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): R
         const d = depth[i]
         if (!d) continue
         points.set(apply(pose, ((x - lens[2]) * d) / lens[0], ((lens[3] - y) * d) / lens[1], -d), 3 * i)
-        const [r, g, b] = [0, 1, 2].map((k) => Math.log(12 + rgba[4 * i + k]))
+        const r = logChannel[rgba[4 * i]],
+          g = logChannel[rgba[4 * i + 1]],
+          b = logChannel[rgba[4 * i + 2]]
         tones[3 * i] = (r + g + b) / 3
         tones[3 * i + 1] = r - g
         tones[3 * i + 2] = b - g
@@ -328,9 +313,11 @@ function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): R
       if (!facing[3 * i] && !facing[3 * i + 1] && !facing[3 * i + 2]) continue
       const sure = 1 / (1 + (depth[i] / 2.5) ** 4)
       cloud.put(points, facing, tones, 3 * i, sure)
-      const away = [0, 1, 2].map((k) => points[3 * i + k] - pose[12 + k])
-      if (Math.abs(facing[3 * i + 1]) > 0.8 && Math.abs(away[1]) > fairAngle * Math.hypot(...away))
-        flat.put(points, facing, tones, 3 * i, sure)
+      if (Math.abs(facing[3 * i + 1]) > 0.8) {
+        const y = points[3 * i + 1] - pose[13]
+        if (Math.abs(y) > fairAngle * Math.hypot(points[3 * i] - pose[12], y, points[3 * i + 2] - pose[14]))
+          flat.put(points, facing, tones, 3 * i, sure)
+      }
       samples++
     }
     views.push({ index, pose, width, height, lens, depth })
@@ -344,11 +331,14 @@ function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): R
     )
   const next = coarser(surface, middle)
   const wide = coarser(next, coarse)
-  const shell = findShell(next, (at) => look(views, ...at))
+  const sightline = byPosition(views)
+  const shell = findShell(next, (at) => sightline(...at))
+  const fixed = { fine: fixedIn(surface, shell), middle: fixedIn(next, shell), coarse: fixedIn(wide, shell) }
   return {
     recordingId,
     frames,
     views,
+    sightline,
     samples,
     limited: cloud.limited(),
     fine: surface,
@@ -357,8 +347,8 @@ function readRoom(recordingId: string, frames: number, chosen: ColourFrame[]): R
     level: flat.finish(0.8, 1),
     room: carve(views, wide),
     shell,
-    furniture: furnitureIn(next, shell, fixedIn(next, shell)),
-    fixed: { fine: fixedIn(surface, shell), middle: fixedIn(next, shell), coarse: fixedIn(wide, shell) },
+    furniture: furnitureIn(next, shell, fixed.middle),
+    fixed,
   }
 }
 
@@ -371,6 +361,14 @@ function normals(
 ) {
   const out = new Float32Array(points.length)
   const reach = 2
+  const steps: number[] = [],
+    lengths: number[] = []
+  for (let b = -reach; b <= reach; b++)
+    for (let a = -reach; a <= reach; a++)
+      if (a || b) {
+        steps.push(b * width + a)
+        lengths.push(Math.hypot(a, b))
+      }
   for (let y = reach; y < height - reach; y++)
     for (let x = reach; x < width - reach; x++) {
       const i = y * width + x
@@ -378,14 +376,13 @@ function normals(
       if (!d) continue
       const step = 0.04 + 0.05 * d
       let sound = true
-      for (let b = -reach; b <= reach && sound; b++)
-        for (let a = -reach; a <= reach; a++) {
-          const o = depth[i + b * width + a]
-          if (!o || Math.abs(o - d) > step * Math.max(1, Math.hypot(a, b))) {
-            sound = false
-            break
-          }
+      for (let k = 0; k < steps.length; k++) {
+        const other = depth[i + steps[k]]
+        if (!other || Math.abs(other - d) > step * lengths[k]) {
+          sound = false
+          break
         }
+      }
       if (!sound) continue
       const across = [0, 0, 0]
       const down = [0, 0, 0]
@@ -412,8 +409,10 @@ function normals(
         Math.abs(n[0] * fold[3] + n[1] * fold[4] + n[2] * fold[5]) / Math.hypot(...down),
       )
       if (bent > 0.35) continue
-      const look = [0, 1, 2].map((k) => pose[12 + k] - points[3 * i + k])
-      const toward = (n[0] * look[0] + n[1] * look[1] + n[2] * look[2]) / Math.hypot(...look)
+      const dx = pose[12] - points[3 * i],
+        dy = pose[13] - points[3 * i + 1],
+        dz = pose[14] - points[3 * i + 2]
+      const toward = (n[0] * dx + n[1] * dy + n[2] * dz) / Math.hypot(dx, dy, dz)
       if (Math.abs(toward) < 0.15) continue
       out.set(toward > 0 ? n : n.map((v) => -v), 3 * i)
     }
@@ -508,8 +507,32 @@ function nudge(m: Move, step: number[], c: Vec): Move {
 
 const middleOf = (values: Float32Array, n: number) => {
   if (!n) return 0
-  const sorted = values.slice(0, n).sort()
-  return sorted[n >> 1]
+  const target = n >> 1
+  for (let i = 0; i < n; i++)
+    if (!Number.isFinite(values[i]) || Object.is(values[i], -0)) return values.subarray(0, n).sort()[target]
+  let lo = 0,
+    hi = n - 1
+  let budget = 4 * n
+  while (hi - lo > 18 && budget > hi - lo) {
+    budget -= hi - lo
+    const mid = (lo + hi) >> 1
+    const pivot = values[mid]
+    let a = lo,
+      b = hi
+    while (a <= b) {
+      while (values[a] < pivot) a++
+      while (values[b] > pivot) b--
+      if (a > b) break
+      const temp = values[a]
+      values[a++] = values[b]
+      values[b--] = temp
+    }
+    if (target <= b) hi = b
+    else if (target >= a) lo = a
+    else return values[target]
+  }
+  values.subarray(lo, hi + 1).sort()
+  return values[target]
 }
 
 type FitOptions = { rounds: number; freedom: 3 | 4 | 6; pivot: Vec; columns?: Int32Array; only?: Uint8Array }
@@ -524,6 +547,7 @@ function fit(
   const { rounds, freedom, pivot, columns, only } = options
   const reach = target.size * 1.5
   const n = list.length
+  const nearby = new Int32Array(27)
   const pair = new Int32Array(n)
   const buffer = new Float32Array(n)
   const flat = new Float32Array(n)
@@ -541,7 +565,7 @@ function fit(
         source.normal[3 * i + 1],
         source.normal[3 * i + 2],
       )
-      const best = closest(target, x, y, z, nx, ny, nz, reach, only)
+      const best = closest(target, x, y, z, nx, ny, nz, reach, nearby, only)
       pair[k] = best
       if (best < 0) continue
       const [dx, dy, dz] = [x - target.at[3 * best], y - target.at[3 * best + 1], z - target.at[3 * best + 2]]
@@ -670,26 +694,26 @@ function closest(
   ny: number,
   nz: number,
   reach: number,
+  nearby: Int32Array,
   only?: Uint8Array,
 ) {
   const { size, at, normal } = s
   const [cx, cy, cz] = [Math.floor(x / size), Math.floor(y / size), Math.floor(z / size)]
   let best = -1
   let least = reach * reach
-  for (let a = -1; a <= 1; a++)
-    for (let b = -1; b <= 1; b++)
-      for (let c = -1; c <= 1; c++) {
-        const j = s.find(cx + a, cy + b, cz + c)
-        if (j < 0 || (only && !only[j])) continue
-        const dx = x - at[3 * j]
-        const dy = y - at[3 * j + 1]
-        const dz = z - at[3 * j + 2]
-        const far = dx * dx + dy * dy + dz * dz
-        if (far >= least) continue
-        if (nx * normal[3 * j] + ny * normal[3 * j + 1] + nz * normal[3 * j + 2] < 0.7) continue
-        least = far
-        best = j
-      }
+  const count = s.near(cx, cy, cz, nearby)
+  for (let p = 0; p < count; p++) {
+    const j = nearby[p]
+    if (only && !only[j]) continue
+    const dx = x - at[3 * j]
+    const dy = y - at[3 * j + 1]
+    const dz = z - at[3 * j + 2]
+    const far = dx * dx + dy * dy + dz * dz
+    if (far >= least) continue
+    if (nx * normal[3 * j] + ny * normal[3 * j + 1] + nz * normal[3 * j + 2] < 0.7) continue
+    least = far
+    best = j
+  }
   return best
 }
 
@@ -703,6 +727,44 @@ function meets({ pose, width, height, lens, depth }: View, x: number, y: number,
   const d = depth[v * width + u]
   const slack = 0.08 + 0.03 * ahead
   return !d || d < ahead - slack ? 0 : d > ahead + slack ? -1 : 1
+}
+
+function byPosition(views: View[]) {
+  const spans = views.map(({ pose, width, height, lens }) => {
+    const edge = (k: number) =>
+      0.25 * (Math.abs(pose[k]) + Math.abs(pose[k + 1]) + Math.abs(pose[k + 2])) + 1e-7
+    return {
+      rx: edge(0),
+      ry: edge(4),
+      rz: edge(8),
+      u: Math.max(Math.abs(lens[2]), Math.abs(width - lens[2])) / Math.abs(lens[0]),
+      v: Math.max(Math.abs(lens[3]), Math.abs(height - lens[3])) / Math.abs(lens[1]),
+    }
+  })
+  const seen = new Map<number, View[]>()
+  return (x: number, y: number, z: number) => {
+    const a = Math.floor(2 * x),
+      b = Math.floor(2 * y),
+      c = Math.floor(2 * z)
+    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= 32768) return look(views, x, y, z)
+    const key = (a * 65536 + b) * 65536 + c
+    let possible = seen.get(key)
+    if (!possible) {
+      if (seen.size >= 16384) return look(views, x, y, z)
+      possible = views.filter(({ pose: m }, i) => {
+        const dx = a / 2 + 0.25 - m[12],
+          dy = b / 2 + 0.25 - m[13],
+          dz = c / 2 + 0.25 - m[14]
+        const { rx, ry, rz, u, v } = spans[i]
+        const depth = -(m[8] * dx + m[9] * dy + m[10] * dz)
+        if (depth + rz < nearest || depth - rz > farthest) return false
+        if (Math.abs(m[0] * dx + m[1] * dy + m[2] * dz) > rx + u * (depth + rz)) return false
+        return Math.abs(m[4] * dx + m[5] * dy + m[6] * dz) <= ry + v * (depth + rz)
+      })
+      seen.set(key, possible)
+    }
+    return look(possible, x, y, z)
+  }
 }
 
 function look(views: View[], x: number, y: number, z: number) {
@@ -751,45 +813,77 @@ function seenClear(views: View[], [x, y, z]: Vec, [nx, ny, nz]: Vec, rule = sure
   return through > met
 }
 
-function judge(source: Surface, list: Int32Array, move: Move, target: Reading, quick: boolean, gain: Vec) {
+function probes(source: Surface, list: Int32Array) {
+  return {
+    source,
+    list,
+    turn: new Float64Array(6 * list.length),
+    states: new Int8Array(list.length),
+    nearby: new Int32Array(27),
+  }
+}
+
+type Probes = ReturnType<typeof probes>
+
+function rotated(probe: Probes, m: Move) {
+  const { source, list, turn } = probe
+  for (let k = 0; k < list.length; k++) {
+    const i = 3 * list[k],
+      p = 6 * k
+    for (let j = 0; j < 3; j++) {
+      turn[p + j] = m[j] * source.at[i] + m[j + 4] * source.at[i + 1] + m[j + 8] * source.at[i + 2]
+      turn[p + 3 + j] =
+        m[j] * source.normal[i] + m[j + 4] * source.normal[i + 1] + m[j + 8] * source.normal[i + 2]
+    }
+  }
+  return probe
+}
+
+function judge(source: Surface, list: Int32Array, move: Move, target: Reading, gain: Vec) {
+  return compareSamples(rotated(probes(source, list), move), move, target, false, gain)
+}
+
+function compareSamples(
+  { source, list, turn, states, nearby }: Probes,
+  move: Move,
+  target: Reading,
+  quick: boolean,
+  gain: Vec,
+) {
   const level = quick ? target.coarse : target.middle
   const { low, size, shape, free } = target.room
   const cell = level.size
   const slack = quick ? 0.08 : 0.04
   const [shadeSlack, hueSlack] = quick ? [0.6, 0.4] : [0.5, 0.35]
-  const states = new Int8Array(list.length)
+  states.fill(0)
   for (let k = 0; k < list.length; k++) {
     const i = list[k]
-    const [x, y, z] = apply(move, source.at[3 * i], source.at[3 * i + 1], source.at[3 * i + 2])
-    const [nx, ny, nz] = rotate(
-      move,
-      source.normal[3 * i],
-      source.normal[3 * i + 1],
-      source.normal[3 * i + 2],
-    )
+    const offset = 6 * k
+    const x = turn[offset] + move[12],
+      y = turn[offset + 1] + move[13],
+      z = turn[offset + 2] + move[14]
+    const nx = turn[offset + 3],
+      ny = turn[offset + 4],
+      nz = turn[offset + 5]
     const [cx, cy, cz] = [Math.floor(x / cell), Math.floor(y / cell), Math.floor(z / cell)]
     let agree = false
     let touching = false
-    for (let a = -1; a <= 1 && !agree; a++)
-      for (let b = -1; b <= 1 && !agree; b++)
-        for (let c = -1; c <= 1; c++) {
-          if (quick && Math.abs(a) + Math.abs(b) + Math.abs(c) > 1) continue
-          const j = level.find(cx + a, cy + b, cz + c)
-          if (j < 0) continue
-          const [ax, ay, az] = [level.normal[3 * j], level.normal[3 * j + 1], level.normal[3 * j + 2]]
-          const off =
-            (x - level.at[3 * j]) * ax + (y - level.at[3 * j + 1]) * ay + (z - level.at[3 * j + 2]) * az
-          if (nx * ax + ny * ay + nz * az < 0.7 || Math.abs(off) > slack) continue
-          touching = true
-          const shade = Math.abs(source.tone[3 * i] - level.tone[3 * j] - gain[0])
-          const hue =
-            Math.abs(source.tone[3 * i + 1] - level.tone[3 * j + 1] - gain[1]) +
-            Math.abs(source.tone[3 * i + 2] - level.tone[3 * j + 2] - gain[2])
-          if (shade < shadeSlack && hue < hueSlack) {
-            agree = true
-            break
-          }
-        }
+    const count = level.near(cx, cy, cz, nearby, quick)
+    for (let p = 0; p < count; p++) {
+      const j = nearby[p]
+      const [ax, ay, az] = [level.normal[3 * j], level.normal[3 * j + 1], level.normal[3 * j + 2]]
+      const off = (x - level.at[3 * j]) * ax + (y - level.at[3 * j + 1]) * ay + (z - level.at[3 * j + 2]) * az
+      if (nx * ax + ny * ay + nz * az < 0.7 || Math.abs(off) > slack) continue
+      touching = true
+      const shade = Math.abs(source.tone[3 * i] - level.tone[3 * j] - gain[0])
+      const hue =
+        Math.abs(source.tone[3 * i + 1] - level.tone[3 * j + 1] - gain[1]) +
+        Math.abs(source.tone[3 * i + 2] - level.tone[3 * j + 2] - gain[2])
+      if (shade < shadeSlack && hue < hueSlack) {
+        agree = true
+        break
+      }
+    }
     if (agree) states[k] = 1
     else if (touching) states[k] = quick ? -1 : -2
     else if (quick) {
@@ -798,27 +892,27 @@ function judge(source: Surface, list: Int32Array, move: Move, target: Reading, q
       const c = Math.floor((z - low[2]) / size)
       if (a >= 0 && b >= 0 && c >= 0 && a < shape[0] && b < shape[1] && c < shape[2])
         states[k] = free[(a * shape[1] + b) * shape[2] + c] > 1 ? -1 : 0
-    } else states[k] = Math.min(0, look(target.views, x, y, z))
+    } else states[k] = Math.min(0, target.sightline(x, y, z))
   }
   return states
 }
 
 const spare = [0, 1, 2].map(() => new Float32Array(200))
 
-function tint(source: Surface, list: Int32Array, move: Move, level: Surface): Vec {
+function tint({ source, list, turn }: Probes, move: Move, level: Surface): Vec {
   const every = Math.max(1, Math.floor(list.length / 200))
   let n = 0
   for (let k = 0; k < list.length && n < 200; k += every) {
     const i = list[k]
-    const [x, y, z] = apply(move, source.at[3 * i], source.at[3 * i + 1], source.at[3 * i + 2])
+    const offset = 6 * k
+    const x = turn[offset] + move[12],
+      y = turn[offset + 1] + move[13],
+      z = turn[offset + 2] + move[14]
     const j = level.find(Math.floor(x / level.size), Math.floor(y / level.size), Math.floor(z / level.size))
     if (j < 0) continue
-    const [nx, ny, nz] = rotate(
-      move,
-      source.normal[3 * i],
-      source.normal[3 * i + 1],
-      source.normal[3 * i + 2],
-    )
+    const nx = turn[offset + 3],
+      ny = turn[offset + 4],
+      nz = turn[offset + 5]
     if (nx * level.normal[3 * j] + ny * level.normal[3 * j + 1] + nz * level.normal[3 * j + 2] < 0.7) continue
     for (let c = 0; c < 3; c++) spare[c][n] = source.tone[3 * i + c] - level.tone[3 * j + c]
     n++
@@ -1001,6 +1095,7 @@ function propose(a: Reading, b: Reading, allowed: (i: number) => boolean) {
 function comb(a: Reading, b: Reading, quick: Int32Array, centre: Vec, rise: number) {
   const list = spaced([...quick], 400)
   const { low, size, shape } = a.room
+  const sample = probes(b.middle, list)
   const turns = headings(a.coarse, b.coarse)
   const [wide, deep] = [shape[0] * size, shape[2] * size]
   const pace = Math.max(0.1, Math.sqrt((wide * deep * turns.length) / 60000))
@@ -1016,11 +1111,12 @@ function comb(a: Reading, b: Reading, quick: Int32Array, centre: Vec, rise: numb
       move[14] = low[2] + (v + 0.5) * pace - cz
       return move
     }
+    rotated(sample, turn)
     const scores = new Float32Array(across * along)
     for (let u = 0; u < across; u++)
       for (let v = 0; v < along; v++) {
         const move = place(u, v)
-        const states = judge(b.middle, list, move, a, true, tint(b.middle, list, move, a.coarse))
+        const states = compareSamples(sample, move, a, true, tint(sample, move, a.coarse))
         let sum = 0
         for (let k = 0; k < states.length; k++)
           if (states[k]) sum += (0.15 + b.middle.edge[list[k]]) * (states[k] > 0 ? 1 : -0.6)
@@ -1290,6 +1386,7 @@ function locate(
 ) {
   const s = source.middle
   const few = spaced([...list.middle], 250)
+  const sample = rotated(probes(s, few), move)
   const pace = 0.08
   const wide = Math.round(reach / pace)
   const tried: { x: number; z: number; far: number; score: number }[] = []
@@ -1299,7 +1396,7 @@ function locate(
       const [x, z] = [u * pace, v * pace]
       const far = Math.hypot(x, z)
       if (far > reach) continue
-      const states = judge(s, few, shifted(move, x, z), target, true, gain)
+      const states = compareSamples(sample, shifted(move, x, z), target, true, gain)
       let score = 0
       for (let k = 0; k < states.length; k++)
         if (states[k]) score += (0.15 + s.edge[few[k]]) * (states[k] > 0 ? 1 : -0.6)
@@ -1315,7 +1412,7 @@ function locate(
   const second = first && fit(source.fine, list.fine, target.fine, first.move, { rounds: 10, freedom, pivot })
   const last = second ?? first
   if (!last) return null
-  const states = judge(s, list.middle, last.move, target, false, gain)
+  const states = judge(s, list.middle, last.move, target, gain)
   let [agree, conflict] = [0, 0]
   for (const state of states) {
     if (state > 0) agree++
@@ -1378,7 +1475,7 @@ function movedIn(source: Reading, target: Reading, move: Move, gain: Vec) {
       0.48,
     )
     if (!found?.found || found.metres < 0.025 || found.rise > mostRise || !rich(source.middle, list)) continue
-    const here = judge(source.middle, spaced(own, 600), move, target, false, gain)
+    const here = judge(source.middle, spaced(own, 600), move, target, gain)
     const [stay, gone] = [here.filter((v) => v > 0).length, here.filter((v) => v < 0).length]
     if (found.metres < 0.08 || stay < 0.7 * (stay + gone))
       moved.set(id, { at: apply(move, ...middlePoint(source.middle, own)), metres: found.metres })
@@ -1423,7 +1520,7 @@ function patchesIn(
 ): Contradictions {
   const { middle: s, fixed } = source
   const list = Int32Array.from(indices(s.count, keep))
-  const states = judge(s, list, move, target, false, gain)
+  const states = judge(s, list, move, target, gain)
   const wrong = new Map<number, number>()
   let agreed = 0
   const stands = new Map<string, number>()
@@ -1537,7 +1634,7 @@ function marksIn(source: Reading, target: Reading, move: Move, gain: Vec) {
       return true
     }),
   )
-  const states = judge(s, list, move, target, false, gain)
+  const states = judge(s, list, move, target, gain)
   const spots: { at: Vec; agree: number; against: number }[] = []
   list.forEach((i, k) => {
     if (!states[k]) return
@@ -1564,7 +1661,7 @@ function shellsAt(a: Reading, b: Reading, move: Move) {
       mine.shell,
       theirs.shell,
       (x, y, z) => apply(m, x, y, z),
-      (at) => look(theirs.views, ...at),
+      (at) => theirs.sightline(...at),
       (at, out) => beside(theirs, at, out),
       wallLimit,
     )
@@ -1589,22 +1686,17 @@ function survey(a: Reading, b: Reading): Survey | null {
   const fitting = (i: number) => !held.has(columns[i])
   const sides: [Side, Side] = [sideOf(b, fitting), sideOf(a, () => true)]
   const centre = middlePoint(s, sides[0].quick)
+  const quick = sides.map((side) => probes(side.reading.middle, side.quick))
   const quickScore = (move: Move) => {
+    const reverse = back(move)
+    const cast = tint(rotated(quick[0], move), move, a.coarse)
+    rotated(quick[1], reverse)
     let score = 0
-    const ways: [Side, Reading, Move][] = [
-      [sides[0], a, move],
-      [sides[1], b, back(move)],
-    ]
-    const cast = tint(s, sides[0].quick, move, a.coarse)
-    for (const [side, target, m] of ways) {
-      const states = judge(
-        side.reading.middle,
-        side.quick,
-        m,
-        target,
-        true,
-        target === a ? cast : opposite(cast),
-      )
+    for (const [i, side] of sides.entries()) {
+      const states =
+        i === 0
+          ? compareSamples(quick[0], move, a, true, cast)
+          : compareSamples(quick[1], reverse, b, true, opposite(cast))
       for (let k = 0; k < states.length; k++) {
         const w = 0.15 + side.reading.middle.edge[side.quick[k]]
         score += states[k] > 0 ? w : states[k] < 0 ? -0.6 * w : 0
@@ -1666,10 +1758,14 @@ function survey(a: Reading, b: Reading): Survey | null {
       fit(s, fixedShort, a.middle, first.move, { rounds: 10, freedom: 4, pivot, only: a.fixed.middle })
     )
   }
-  const statesAt = (move: Move, gain: Vec): Mode['states'] => [
-    judge(s, sides[0].sample, move, a, false, gain),
-    judge(a.middle, sides[1].sample, back(move), b, false, opposite(gain)),
-  ]
+  const full = sides.map((side) => probes(side.reading.middle, side.sample))
+  const statesAt = (move: Move, gain: Vec): Mode['states'] => {
+    const reverse = back(move)
+    return [
+      compareSamples(rotated(full[0], move), move, a, false, gain).slice(),
+      compareSamples(rotated(full[1], reverse), reverse, b, false, opposite(gain)).slice(),
+    ]
+  }
   const modes: Mode[] = []
   for (const m of loose) {
     modes.push({ ...m, states: statesAt(m.move, m.gain) })
@@ -1774,7 +1870,7 @@ function survey(a: Reading, b: Reading): Survey | null {
     [...byColumn].flatMap(([column, own]): Spot[] => {
       const list = spaced(own, 500)
       if (own.length < 40 || !rich(s, list)) return []
-      const states = judge(s, list, move, a, false, gain)
+      const states = judge(s, list, move, a, gain)
       const seen = states.reduce((n, state) => n + Number(state !== 0), 0)
       if (seen < 30 || seen < 0.4 * list.length) return []
       const found = locate(b, { middle: list, fine: finer(b, Int32Array.from(own)) }, a, move, 3, gain)
@@ -2193,7 +2289,7 @@ function telling(a: Reading, first: Move, second: Move, near: Vec) {
     indices(s.count, (i) => s.edge[i] > 0.35),
     3000,
   )
-  const states = judge(s, list, joined(second, back(first)), a, false, [0, 0, 0])
+  const states = judge(s, list, joined(second, back(first)), a, [0, 0, 0])
   const columns = numbered(s, blockSize, [0, 2])
   const found = new Map<number, number[]>()
   list.forEach((i, k) => {
