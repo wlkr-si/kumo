@@ -17,7 +17,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 - A recording can outlive the camera and the model that read it. Preserve originals and keep measured observations, reconstructions, inferences and proposed edits distinct. An answer should point back to its recording, time and region.
 - Check what the selected sample supports. Missing depth, scale, pose or clock alignment stays unknown. A sighting says when an object was visible. Use independent tape readings for fit.
 - Keep capture simple. Store and process locally. Use the generated office for public examples. Keep real camera images, video, scans, derivatives, private paths, credentials and signing material out of commits, issues and releases.
-- When the owner supplies recordings for alignment, start with an empty local library. Check joins against views the matcher did not use and show where the recordings disagree. Keep that proof local.
+- When the owner supplies recordings for alignment, start with an empty local library. Check joins against views the matcher did not use and show where the recordings disagree. Keep that proof local. For a local comparison, show the same samples under both placements and report where agreement gets worse.
 - For performance work, time the full request from an empty library and again in a new process. Compare measurements, source references and refusals, and check a changed recording.
 - Put decisions and validation in the shared core. Expose each new action and its state programmatically with stable IDs, structured results, actionable failures and help. The viewer and agents use the same operations.
 
@@ -32,6 +32,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Places, clocks and transforms | `core/places.ts`, `cli/places.ts`, `web/places.ts`, [places guide](docs/places.md) |
 | Fitting two recordings together | `core/align.ts`, `core/shell.ts`, `cli/align.ts`, [align guide](docs/align.md) |
 | Aligning long walks and stairs | `core/walkframes.ts`, `core/landmarks.ts`, `core/flights.ts`, `core/overlap.ts`, `core/registration.ts`, [walk checks](docs/align.md#long-walks) |
+| Comparing a local view with the whole walk | `core/local.ts`, `core/drawoverlap.ts`, `cli/overlap.ts`, [overlap guide](docs/align.md#compare-one-part-of-a-walk) |
 | Router layouts and estimated coverage | `core/network.ts`, `core/drawnetwork.ts`, `cli/network.ts`, `tools/network.mjs`, [network guide](docs/network.md) |
 | What changed, stale plans and sensor readings | `core/changes.ts`, `core/backing.ts`, `core/standing.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, `cli/side.ts`, [changes guide](docs/changes.md) |
 | Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, `cli/homecache.ts`, [home guide](docs/home.md) |

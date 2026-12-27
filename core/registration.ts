@@ -2,6 +2,7 @@ import type { Alignment, Candidate } from './align.ts'
 import { transform as apply, type XYZ } from './capture.ts'
 import { flightFits } from './flights.ts'
 import { landmarkFits, landmarkRadius, type LocalGap } from './landmarks.ts'
+import { compareLocally, type LocalComparison, reversedLocal } from './local.ts'
 import { checkOverlap, levelTolerance, type Overlap } from './overlap.ts'
 import { invert, rigid } from './places.ts'
 import { Refusal } from './recording.ts'
@@ -12,6 +13,7 @@ type Fit = LandmarkFit | FlightFit
 type Views = Pick<Overlap, 'from' | 'to' | 'contradictions'>
 export type WalkEvidence = Views & {
   localGap: LocalGap | null
+  local: LocalComparison
   basis: 'landmarks' | 'stairs'
   landmarks: number
   steps: number
@@ -182,6 +184,7 @@ function result(
   from: Walk,
   to: Walk,
   localGap: LocalGap | null,
+  local: LocalComparison,
 ): Alignment {
   const { fit, checked, candidate, errors, uncertainty } = best
   const { structural, regions, spreadMetres, heightMetres } = checked
@@ -228,6 +231,7 @@ function result(
     contents: null,
     walk: {
       localGap,
+      local,
       basis: 'matches' in fit ? 'landmarks' : 'stairs',
       landmarks: 'matches' in fit ? fit.matches.length : 0,
       steps: stairs,
@@ -265,7 +269,7 @@ function compareWalks(a: Walk, b: Walk) {
 export function registerWalks(from: Walk, to: Walk): Alignment {
   const reverse = compareWalks(from, to) < 0
   const [a, b] = reverse ? [to, from] : [from, to]
-  const { fits, gapAt } = landmarkFits(a.fit, b.fit)
+  const { fits, seeds, gapAt } = landmarkFits(a.fit, b.fit)
   const proposals: Fit[] = [...fits, ...flightFits(a.fit, b.fit)]
   const inspected = proposals
     .map((fit) => inspect(fit, a, b, reverse))
@@ -338,5 +342,6 @@ export function registerWalks(from: Walk, to: Walk): Alignment {
   const stair = consistent.find((item) => 'treads' in item.fit)
   const steps = stair && 'treads' in stair.fit ? stair.fit.treads.length : 0
   const gap = gapAt(best.fit.transform)
-  return result(best, others[0], steps, from, to, reverse ? reversedGap(gap) : gap)
+  const local = compareLocally(seeds, a, b, best.fit.transform, gap)
+  return result(best, others[0], steps, from, to, reverse ? reversedGap(gap) : gap, reverse ? reversedLocal(local) : local)
 }

@@ -2,7 +2,7 @@ import { transform, type XYZ } from './capture.ts'
 import { type LandmarkFit, repeatedDetail, type WalkFrame, worldPoint } from './walkframes.ts'
 
 type Feature = { frame: number; point: XYZ; vector: Float32Array; keys: number[] }
-type Match = LandmarkFit['matches'][number]
+export type Match = LandmarkFit['matches'][number]
 type Index = { features: Feature[]; bins: number[][] }
 const cache = new WeakMap<WalkFrame[], Index>()
 export const landmarkRadius = 0.12
@@ -164,7 +164,7 @@ function correspondences(from: Index, to: Index) {
   return { all, groups: [...groups.values()] }
 }
 
-function gravityFit(matches: Match[]) {
+export function gravityFit(matches: Match[]) {
   let x = 0,
     y = 0,
     z = 0,
@@ -272,7 +272,7 @@ export function landmarkFits(from: WalkFrame[], to: WalkFrame[]) {
   const fits = modes
     .sort((a, b) => b.score - a.score)
     .map(({ transform, matches }) => ({ transform, matches }))
-  return { fits, gapAt: (placement: number[]) => localGap(seeds, placement) }
+  return { fits, seeds, gapAt: (placement: number[]) => localGap(seeds, placement) }
 }
 
 export type LocalGap = {

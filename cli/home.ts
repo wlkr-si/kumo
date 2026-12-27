@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { isMainThread } from 'node:worker_threads'
-import { type Alignment, alignRecordings, type Prepared, readForAlignment } from '../core/align.ts'
+import { type Alignment, alignRecordings, type Prepared, readForAlignment, sameRecording } from '../core/align.ts'
 import { svg } from '../core/drawing.ts'
 import { drawHome } from '../core/drawhome.ts'
 import {
@@ -24,13 +24,14 @@ import {
   readForHome,
   type Refused,
   routeBetween,
+  turnedRound,
 } from '../core/home.ts'
 import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { walkMethod } from '../core/registration.ts'
 import { isWalk } from '../core/walkframes.ts'
 import { drawMarks } from './draw.ts'
-import { exists, fileRefusal, requireOutputFolder, save, withScan } from './files.ts'
+import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan } from './files.ts'
 import { listPlaces, places } from './places.ts'
 import { cacheKey, keepComparison, keepPlan, readComparison, readPlan } from './homecache.ts'
 import { fileStamp } from './kept.ts'
@@ -141,7 +142,7 @@ async function fromRooms(rooms: string[]) {
 type Side = Pick<Input, 'path' | 'recordingId' | 'stamp'>
 const changed = () => new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
 
-async function requireCurrent({ path, stamp }: Side) {
+export async function requireCurrent({ path, stamp }: Pick<Side, 'path' | 'stamp'>) {
   const now = await stat(path, { bigint: true }).then(fileStamp, () => null)
   if (now !== stamp) throw changed()
 }
@@ -192,6 +193,21 @@ function checkedWalk(walk: Alignment['walk']) {
       if (!Number.isInteger(point?.frame) || point.frame < 0 || !isNumbers(point.at, 3)) return false
   }
   return (
+    walk.local?.use === 'comparison-only' &&
+    Array.isArray(walk.local.views) &&
+    Array.isArray(walk.local.declined) &&
+    walk.local.views.every((v) =>
+      typeof v?.id === 'string' && isNumbers(v.transform, 16) && Number.isFinite(v.radiusMetres) &&
+      isNumbers([v.crossCheck?.beforeMetres, v.crossCheck?.afterMetres, v.crossCheck?.p90Metres], 3) &&
+      [v.from, v.to].every((s) =>
+        isNumbers(s?.centre, 3) && isNumbers([s.firstFrame, s.lastFrame, s.frame, s.agreedBefore, s.agreedAfter], 5) &&
+        Array.isArray(s.heldFrames) && s.heldFrames.every(Number.isSafeInteger) &&
+        Array.isArray(s.supportingFrames) && s.supportingFrames.every((f) => s.heldFrames.includes(f))
+      ) &&
+      Array.isArray(v.pictures) && v.pictures.length > 0 && v.pictures.length <= 2 &&
+      v.pictures.every((p) => v.from.supportingFrames.includes(p?.from) && v.to.supportingFrames.includes(p?.to))
+    ) &&
+    (walk.local.gapView === null || walk.local.views.some((v) => v.id === walk.local.gapView)) &&
     Array.isArray(walk.contradictions) &&
     walk.contradictions.every((c) => isNumbers(c?.atInTo, 3)) &&
     [walk.from, walk.to].every((side) => Array.isArray(side?.frames))
@@ -359,6 +375,27 @@ async function readKept(key: string, from: Side, to: Side) {
   if (!isCompared(kept)) return null
   const pair = 'found' in kept ? kept.found : kept.refused.comparison
   return !pair || (pair.from === from.recordingId && pair.to === to.recordingId) ? kept : null
+}
+
+export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
+  if (a.opened.recordingId === b.opened.recordingId) throw sameRecording()
+  if (!isWalk(a.scan) || !isWalk(b.scan))
+    throw new Refusal('not_walks', 'Give two long walks with depth. Use places align for a single room.', 'unavailable')
+  const side = async ({ opened, scan, path, stamp }: ScanFile) => ({
+    path, stamp, recordingId: opened.recordingId,
+    content: await cacheKey(opened.recordingId, (await recordingMark(opened, scan.source)) ?? '', stamp),
+  })
+  const from = await side(a), to = await side(b)
+  const key = await cacheKey(from.content, to.content)
+  const direct = settled.get(key) ?? (await readKept(key, from, to))
+  if (direct && 'found' in direct) return { found: direct.found, reused: true }
+  const back = await cacheKey(to.content, from.content)
+  const reverse = settled.get(back) ?? (await readKept(back, to, from))
+  if (reverse && 'found' in reverse) return { found: turnedRound(reverse.found), reused: true }
+  const found = alignRecordings(await readForAlignment(a.scan, from.recordingId), await readForAlignment(b.scan, to.recordingId))
+  await Promise.all([requireCurrent(from), requireCurrent(to)])
+  await keepComparison(key, { found })
+  return { found, reused: false }
 }
 
 export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string }
