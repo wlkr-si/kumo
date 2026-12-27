@@ -174,7 +174,7 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
       const known = sources.get(key)
       if (known) return { source: known, built: false }
       const kept = await readPlan(key, input.recordingId)
-      const prepared = kept ?? (parallel && input.walk ? await buildApart(input) : undefined)
+      const prepared = kept ?? (parallel ? await buildApart(input) : undefined)
       const source = await readForHome(opened, scan, prepared)
       await requireCurrent(input)
       if (!kept) await keepPlan(key, source)
@@ -327,11 +327,8 @@ async function fitForParent(walksOnly: boolean) {
 }
 
 function helper(walksOnly: boolean) {
-  const args = [fileURLToPath(import.meta.url), 'home', helperFlag]
-  if (walksOnly) {
-    args.unshift('--max-semi-space-size=4')
-    args.push('--walks')
-  }
+  const args = ['--max-semi-space-size=4', fileURLToPath(import.meta.url), 'home', helperFlag]
+  if (walksOnly) args.push('--walks')
   const child = spawn(process.execPath, args, {
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -368,7 +365,9 @@ function helper(walksOnly: boolean) {
         return null
       }
     },
-    stop: () => child.kill(),
+    stop: () => {
+      if (!child.killed) child.kill()
+    },
   }
 }
 
@@ -394,7 +393,7 @@ async function compareAll(members: Input[], seconds: number | undefined, paralle
   const own = fitter(walksOnly)
   const count = waiting.some(({ from, to }) => from.walk || to.walk)
     ? 1
-    : Math.min(fresh, Math.max(1, Math.floor(availableParallelism() / 2)))
+    : Math.min(fresh, members.length, Math.max(1, Math.floor(availableParallelism() / 2)))
   const helpers =
     count > 1 || (parallel && fresh > 0) ? Array.from({ length: count }, () => helper(walksOnly)) : []
   const late = () => seconds !== undefined && performance.now() - started > seconds * 1000
@@ -410,7 +409,8 @@ async function compareAll(members: Input[], seconds: number | undefined, paralle
     }
   }
   try {
-    await Promise.all(helpers.length ? helpers.map(({ fit }) => work(fit)) : [work(own)])
+    if (helpers.length) await Promise.all(helpers.map(({ fit, stop }) => work(fit).finally(stop)))
+    else await work(own)
   } finally {
     for (const { stop } of helpers) stop()
   }
