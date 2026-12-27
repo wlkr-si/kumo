@@ -212,10 +212,11 @@ export function unproject(f: Frame, x: number, y: number, d: number): XYZ {
     -d,
   )
 }
-export async function observations(scan: Scan, f: Frame) {
+export async function observations(scan: Scan, f: Frame, includeColour = true) {
   const pixels = f.width * f.height
-  const data = await scan.source.bytes(f.offset, pixels * 9)
-  requireValue(data.length === pixels * 9, 'Incomplete depth data.')
+  const length = pixels * (includeColour ? 9 : 5)
+  const data = await scan.source.bytes(f.offset, length)
+  requireValue(data.length === length, 'Incomplete depth data.')
   return {
     depth: view(data.subarray(0, pixels * 4)),
     confidence: data.subarray(4 * pixels, 5 * pixels),

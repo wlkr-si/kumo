@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { availableParallelism, homedir, setPriority } from 'node:os'
-import { basename, extname, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { availableParallelism, setPriority } from 'node:os'
+import { basename, extname, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { isMainThread } from 'node:worker_threads'
 import { type Alignment, alignRecordings, type Prepared, readForAlignment } from '../core/align.ts'
 import { svg } from '../core/drawing.ts'
 import { drawHome } from '../core/drawhome.ts'
@@ -15,6 +16,7 @@ import {
   describeHome,
   distanceBetween,
   findSpot,
+  type HomePlan,
   type HomeRoute,
   type HomeSource,
   joinRecordings,
@@ -30,16 +32,25 @@ import { isWalk } from '../core/walkframes.ts'
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, save, withScan } from './files.ts'
 import { listPlaces, places } from './places.ts'
-import { findScan, listRooms, settingsFolder } from './rooms.ts'
+import { cacheKey, keepComparison, keepPlan, readComparison, readPlan } from './homecache.ts'
+import { fileStamp } from './kept.ts'
+import { type Room, scanDirectory } from './rooms.ts'
+import { apart } from './side.ts'
 
 const help =
   'Use ./kumo home PLACE [NEW.svg|NEW.png], or ./kumo home ROOM ROOM... [NEW.svg|NEW.png], with [--from SPOT --to SPOT] [--json]. See docs/home.md.'
 const mostRecordings = 12
 const helperFlag = '--fit-for-parent'
-const keptDays = 90
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
 
-type Input = Member & { walk?: boolean; path: string; mark: string | null; recordedAt: string; content: string }
+type Input = Member & {
+  walk?: boolean
+  path: string
+  stamp: string
+  recordedAt: string
+  mark?: string | null
+  content: string
+}
 type LeftOut = { recording: string; recordingId: string | null; code: string; message: string }
 type PlaceShown = {
   id: string
@@ -54,14 +65,13 @@ type PlaceShown = {
 
 const nowhere = { known: false as const, reason: 'no_mapping', message: 'Not in a place.' }
 
-async function namesOf() {
-  const { rooms } = await listRooms()
+function namesOf(rooms: Room[]) {
   return new Map(rooms.filter((r) => r.status !== 'missing').map((r) => [r.recordingId, r.name]))
 }
 
 async function fromPlace(query: string) {
   const place = (await places(['show', query])) as unknown as PlaceShown
-  const names = await namesOf()
+  const names = namesOf((await scanDirectory()).rooms)
   const inputs: Input[] = []
   const leftOut: LeftOut[] = []
   for (const { recordingId, file, recorded, space } of place.recordings) {
@@ -83,7 +93,7 @@ async function fromPlace(query: string) {
         recordingId,
         name,
         path: file.path,
-        mark: null,
+        stamp: '',
         content: '',
         recordedAt: '',
         space: mapped as Member['space'],
@@ -96,18 +106,23 @@ async function fromPlace(query: string) {
 }
 
 async function fromRooms(rooms: string[]) {
-  const names = await namesOf()
+  const directory = await scanDirectory()
+  const names = namesOf(directory.rooms)
+  const byPath = new Map(directory.rooms.filter((room) => room.status !== 'missing').map((r) => [r.path, r]))
   const inputs: Input[] = []
   const leftOut: LeftOut[] = []
   for (const room of rooms) {
     let path: string
     let seen: { recordingId: string; recordedAt: string }
     try {
-      path = (await exists(room)) ? resolve(room) : (await findScan(room)).path
-      seen = await withScan(path, async ({ opened, scan }) => ({
-        recordingId: opened.recordingId,
-        recordedAt: scan.info.created,
-      }))
+      path = (await exists(room)) ? resolve(room) : directory.find(room).path
+      const known = byPath.get(path)
+      seen = known?.recordedAt && known.source !== 'video'
+        ? { recordingId: known.recordingId, recordedAt: known.recordedAt }
+        : await withScan(path, async ({ opened, scan }) => ({
+            recordingId: opened.recordingId,
+            recordedAt: scan.info.created,
+          }))
     } catch (e) {
       const issue = e instanceof RecordingError ? e.issue : null
       if (rooms.length === 1 || !issue || !['unsupported_format', 'missing_metric_reference'].includes(issue.code)) throw e
@@ -117,58 +132,51 @@ async function fromRooms(rooms: string[]) {
     }
     if (inputs.some((i) => i.recordingId === seen.recordingId)) continue
     const name = names.get(seen.recordingId) ?? basename(path).replace(/\.[^.]+$/, '')
-    inputs.push({ ...seen, name, path, mark: null, content: '', space: nowhere })
+    inputs.push({ ...seen, name, path, stamp: '', content: '', space: nowhere })
   }
   inputs.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.recordingId.localeCompare(b.recordingId))
   return { place: null, inputs, leftOut }
 }
 
+type Side = Pick<Input, 'path' | 'recordingId' | 'stamp'>
+const changed = () => new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+
+async function requireCurrent({ path, stamp }: Side) {
+  const now = await stat(path, { bigint: true }).then(fileStamp, () => null)
+  if (now !== stamp) throw changed()
+}
+
 const sources = new Map<string, HomeSource>()
 
-async function readSource(input: Input) {
-  return withScan(input.path, async ({ opened, scan }) => {
-    if (opened.recordingId !== input.recordingId)
-      throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+async function buildApart({ path, recordingId, stamp }: Side) {
+  try {
+    const { made, stop } = apart<HomePlan>({ do: 'plan', path, recordingId, stamp })
+    return await made.finally(stop)
+  } catch (e) {
+    if (e instanceof RecordingError) throw e
+    return undefined
+  }
+}
+
+async function readSource(input: Input, parallel: boolean) {
+  return withScan(input.path, async ({ opened, scan, stamp }) => {
+    if (opened.recordingId !== input.recordingId) throw changed()
     input.walk = isWalk(scan)
+    input.stamp = stamp
     input.mark = await recordingMark(opened, scan.source)
-    input.content = [input.recordingId, input.mark, scan.frames.length, scan.meshes.length, scan.source.size].join(' ')
-    const key = input.content
-    const kept = sources.get(key)
-    if (kept) return kept
-    const source = await readForHome(opened, scan)
+    const key = await cacheKey(input.recordingId, input.mark ?? '', stamp)
+    input.content = key
+    const known = sources.get(key)
+    if (known) return { source: known, built: false }
+    const kept = await readPlan(key, input.recordingId)
+    const prepared = kept ?? (parallel && input.walk ? await buildApart(input) : undefined)
+    const source = await readForHome(opened, scan, prepared)
+    await requireCurrent(input)
+    if (!kept) await keepPlan(key, source)
     sources.set(key, source)
     if (sources.size > mostRecordings) sources.delete(sources.keys().next().value as string)
-    return source
+    return { source, built: !kept }
   })
-}
-
-const cacheFolder = () =>
-  process.env.KUMO_HOME
-    ? join(settingsFolder(), 'alignments')
-    : join(homedir(), 'Library', 'Caches', 'Kumo', 'alignments')
-
-let program: Promise<string> | undefined
-const programMark = () => {
-  program ??= readFile(fileURLToPath(import.meta.url)).then((bytes) =>
-    createHash('sha256').update(bytes).digest('hex').slice(0, 16),
-  )
-  return program
-}
-
-async function keep(path: string, value: Compared) {
-  const folder = cacheFolder()
-  const temporary = join(folder, `.${randomUUID()}.part`)
-  try {
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    await writeFile(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
-    await rename(temporary, path)
-    const oldest = Date.now() - keptDays * 86_400_000
-    for (const name of await readdir(folder))
-      if (/^[0-9a-f]{32}\.json$/.test(name) && (await stat(join(folder, name))).mtimeMs < oldest)
-        await rm(join(folder, name), { force: true })
-  } catch {
-    await rm(temporary, { force: true }).catch(() => undefined)
-  }
 }
 
 const isNumbers = (value: unknown, count: number) =>
@@ -217,14 +225,15 @@ function isCompared(value: unknown): value is Compared {
   )
 }
 
-type Side = Pick<Input, 'path' | 'recordingId'>
-
 function fitter() {
   const readings = new Map<string, Promise<Prepared>>()
-  const read = ({ path, recordingId }: Side) => {
+  const read = ({ path, recordingId, stamp }: Side) => {
     const known = readings.get(recordingId)
     if (known) return known
-    const reading = withScan(path, ({ opened, scan }) => readForAlignment(scan, opened.recordingId))
+    const reading = withScan(path, (file) => {
+      if (file.stamp !== stamp || file.opened.recordingId !== recordingId) throw changed()
+      return readForAlignment(file.scan, recordingId)
+    })
     readings.set(recordingId, reading)
     return reading
   }
@@ -281,7 +290,7 @@ function helper() {
       if (child.exitCode !== null) return null
       const line = await new Promise<string | null>((done) => {
         waiting = done
-        child.stdin.write(`${JSON.stringify([from, to].map(({ path, recordingId }) => ({ path, recordingId })))}\n`)
+        child.stdin.write(`${JSON.stringify([from, to].map(({ path, recordingId, stamp }) => ({ path, recordingId, stamp })))}\n`)
       })
       try {
         const result: unknown = JSON.parse(line ?? '')
@@ -298,18 +307,16 @@ const settled = new Map<string, Compared>()
 
 async function compareAll(members: Input[], seconds: number | undefined) {
   const results = new Map<string, Compared>()
-  const waiting: { from: Input; to: Input; key: string; path: string }[] = []
+  const waiting: { from: Input; to: Input; key: string }[] = []
   const name = (from: Member, to: Member) => `${from.recordingId} ${to.recordingId}`
   const isSaved = (m: Input) => m.space.known && !m.stale
   for (const [n, from] of members.entries())
     for (const to of members.slice(0, n)) {
       if (isSaved(from) && isSaved(to)) continue
-      const text = [await programMark(), from.content, to.content].join(' ')
-      const key = createHash('sha256').update(text).digest('hex').slice(0, 32)
-      const path = join(cacheFolder(), `${key}.json`)
-      const kept = settled.get(key) ?? (await readKept(path, from, to))
+      const key = await cacheKey(from.content, to.content)
+      const kept = settled.get(key) ?? (await readKept(key, from, to))
       if (kept) results.set(name(from, to), kept)
-      else waiting.push({ from, to, key, path })
+      else waiting.push({ from, to, key })
     }
   const fresh = waiting.length
   const pairs = results.size + fresh
@@ -322,12 +329,13 @@ async function compareAll(members: Input[], seconds: number | undefined) {
   const late = () => seconds !== undefined && performance.now() - started > seconds * 1000
   const work = async (fit: (from: Side, to: Side) => Promise<Compared | null>) => {
     for (let pair = waiting.shift(); pair; pair = late() ? undefined : waiting.shift()) {
-      const { from, to, key, path } = pair
+      const { from, to, key } = pair
       const result = (await fit(from, to)) ?? (await own(from, to))
+      await Promise.all([requireCurrent(from), requireCurrent(to)])
       results.set(name(from, to), result)
       settled.set(key, result)
       if (settled.size > 1000) settled.delete(settled.keys().next().value as string)
-      await keep(path, result)
+      await keepComparison(key, result)
     }
   }
   try {
@@ -346,15 +354,11 @@ async function compareAll(members: Input[], seconds: number | undefined) {
   return { compare, fresh }
 }
 
-async function readKept(path: string, from: Side, to: Side) {
-  try {
-    const kept: unknown = JSON.parse(await readFile(path, 'utf8'))
-    if (!isCompared(kept)) return null
-    const pair = 'found' in kept ? kept.found : kept.refused.comparison
-    return !pair || (pair.from === from.recordingId && pair.to === to.recordingId) ? kept : null
-  } catch {
-    return null
-  }
+async function readKept(key: string, from: Side, to: Side) {
+  const kept = await readComparison(key)
+  if (!isCompared(kept)) return null
+  const pair = 'found' in kept ? kept.found : kept.refused.comparison
+  return !pair || (pair.from === from.recordingId && pair.to === to.recordingId) ? kept : null
 }
 
 export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string }
@@ -393,15 +397,28 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
   const full = distinct(inputs)
   const read = new Map<string, HomeSource>()
   const members: Input[] = []
-  for (const input of inputs)
-    try {
-      read.set(input.recordingId, await readSource(input))
+  let plansBuilt = 0
+  const parallel =
+    inputs.length > 1 && isMainThread && availableParallelism() >= 4 && process.availableMemory() >= 4 * 2 ** 30
+  const width = parallel ? 2 : 1
+  for (let i = 0; i < inputs.length; i += width) {
+    const batch = inputs.slice(i, i + width)
+    const results = await Promise.allSettled(batch.map((input) => readSource(input, parallel)))
+    for (const [n, result] of results.entries()) {
+      const input = batch[n]
+      if (result.status === 'rejected') {
+        const e = result.reason
+        if (!(e instanceof RecordingError) || e.issue.code === 'recording_changed') throw e
+        const { code, message } = e.issue
+        leftOut.push({ recording: input.name, recordingId: input.recordingId, code, message })
+        continue
+      }
+      const { source, built } = result.value
+      if (built) plansBuilt++
+      read.set(input.recordingId, source)
       members.push(input)
-    } catch (e) {
-      if (!(e instanceof RecordingError)) throw e
-      const { code, message } = e.issue
-      leftOut.push({ recording: input.name, recordingId: input.recordingId, code, message })
     }
+  }
   if (!members.length)
     throw new Refusal(
       'nothing_to_draw',
@@ -412,7 +429,8 @@ export async function loadHome({ place: query, rooms }: Pick<HomeRequest, 'place
   const { compare, fresh } = await compareAll(members, seconds)
   const { groups, joins } = await joinRecordings(members, compare)
   const home = await buildHome(groups, joins, read)
-  return { home, place, members, leftOut, full, fresh }
+  await Promise.all(members.map(requireCurrent))
+  return { home, place, members, leftOut, full, fresh, plansBuilt }
 }
 
 export async function renderHome(
@@ -423,7 +441,7 @@ export async function renderHome(
   if ((from === undefined) !== (to === undefined))
     throw invalid('Give both ends, from and to, for a route or a distance.')
   const started = performance.now()
-  const { home, place, members, leftOut, full, fresh } = await loadHome({ place: query, rooms }, seconds)
+  const { home, place, members, leftOut, full, fresh, plansBuilt } = await loadHome({ place: query, rooms }, seconds)
   const answer = describeHome(home)
   let distance: ReturnType<typeof distanceBetween> = null
   let route: { found: HomeRoute; storey: ReturnType<typeof findSpot>['storey'] } | null = null
@@ -465,7 +483,12 @@ export async function renderHome(
     ...(distance ? { distance } : {}),
     ...(route ? { route: route.found } : {}),
     pictures: cameras,
-    cost: { seconds: Number(((performance.now() - started) / 1000).toFixed(1)), pairsCompared: fresh },
+    cost: {
+      seconds: Number(((performance.now() - started) / 1000).toFixed(1)),
+      plansBuilt,
+      plansReused: members.length - plansBuilt,
+      pairsCompared: fresh,
+    },
   }
 }
 

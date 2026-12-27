@@ -30,7 +30,7 @@ Everything is at one scale. A wall that several recordings saw is drawn once, al
 | `join` | Meaning |
 | --- | --- |
 | `saved` | You saved where it goes in this place, with [`map-space`](places.md) or [`align --save`](align.md) |
-| `computed` | Kumo [fitted it](align.md) to the recording in `to` just now. `heldOutResidual` is how far apart the two put places that were kept out of the fit |
+| `computed` | Kumo [fitted it](align.md) to the recording in `to`, either on this request or on an earlier one with the same inputs. `heldOutResidual` is how far apart the two put places that were kept out of the fit |
 | `sets the frame` | Its own coordinates are used for its group |
 | `refused` | It is drawn apart. `refused` has the code, the reason and `nextView`, the view that would settle it. When available, `look` points to a distinguishing detail and `comparison` gives the recording IDs and rejected candidates or depth check |
 
@@ -46,9 +46,15 @@ Kumo compares a new recording with every recording already in the group. At leas
 
 **A join can still be wrong**, for example between two rooms with the same furniture. When one recording saw a wall and another looked straight through it, `disagreements` says so, the wall is blue and the join carries a `warning`. The same goes for a corner that two recordings put apart by more than the join allows. When the walls disagree by more than the stated error of the join, in two places or over 1.2 m, a route or distance that would use the join is refused with `join_in_doubt`. The length of a wall that would use the join is given without a range, with the reason and `joinInDoubt`, and is not written on the drawing. Inside a single recording Kumo still answers, and `usedOnly` names what the route rests on. A smaller difference is added to the answer in words. Check one distance with a tape before relying on a join.
 
-A computed join is not saved. Kumo keeps the result in `~/Library/Caches/Kumo/alignments/`, or in `alignments` inside `KUMO_HOME`, so the next answer is quick. It holds recording IDs, measurements and reasons, without pictures. It is used only by the same build of Kumo, for the same files, and is removed after 90 days. A damaged one is worked out again. To keep a join, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
+A computed join is temporary. To keep a join in a place, use `./kumo places align PLACE RECORDING --to RECORDING --save`.
 
-**The first answer takes time.** Kumo checks every pair unless both placements are already saved. For rooms it can compare several pairs at once. When a comparison involves a long walk, the batch shares the sampled views and compares pairs one at a time to limit memory. `cost.pairsCompared` counts fresh comparisons. Even with all pairs cached, Kumo still reads the plans and builds the home. In an AI app Kumo starts no new pair after 90 seconds. It returns `still_comparing`, keeps completed results and continues when asked again.
+## First and repeat requests
+
+Kumo builds each recording's plan and checks every pair unless both placements are already saved. With enough memory and processor cores it can reconstruct two walks at once. Long walks share their sampled views across comparisons and compare one pair at a time. In an AI app Kumo starts no new pair after 90 seconds. If it returns `still_comparing`, ask again with the same recordings to continue.
+
+Read `cost` in the JSON or `draw_home` answer. `plansBuilt` counts recordings processed from scratch, `plansReused` counts earlier plans used again, and `pairsCompared` counts fresh comparisons. Each request checks the source files and assembles the home again, including current placements, disagreements and routes. A changed recording needs a new plan and new comparisons with that recording. Other unchanged recordings can keep their plans.
+
+Kumo keeps private temporary files under `~/Library/Caches/Kumo`, or under `KUMO_HOME` when set. The `home-plans` folder holds up to 24 derived plans, including measurements, source references, grids and door observations. The `alignments` folder holds pair decisions and their evidence. Neither stores camera images or raw depth frames. These files reveal the layout of a place. Keep them local. Kumo checks file identity, size and change times and only reuses results from the same build for up to 90 days. A missing or unreadable cache just means more work. Original recordings are still required.
 
 A saved join that stands on a mapping you later corrected is [stale](places.md#correct-a-mapping). Kumo says so, does not draw it, and fits the recording again.
 

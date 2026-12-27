@@ -73,6 +73,7 @@ export type HomeSource = {
   views: View[]
   doorFaces: string[]
 }
+export type HomePlan = Pick<HomeSource, 'plan' | 'doorFaces'>
 export type Placement = Extract<ReturnType<typeof mapSpace>, { known: true }>
 export type Member = {
   recordingId: string
@@ -128,15 +129,20 @@ export function doubtAt({ uncertainty }: Placement, at: number[]) {
   )
 }
 
-export async function readForHome(opened: OpenedScan, scan: Scan): Promise<HomeSource> {
+export async function planForHome(opened: OpenedScan, scan: Scan): Promise<HomePlan> {
   const plan = await observePlan(opened, scan)
+  return { plan, doorFaces: await findDoorFaces(scan, plan) }
+}
+
+export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePlan): Promise<HomeSource> {
+  const { plan, doorFaces } = kept ?? (await planForHome(opened, scan))
   const step = Math.max(1, Math.ceil(scan.frames.length / settings.views))
   const views: View[] = []
   for (let n = 0; n < scan.frames.length; n += step) {
     const f = scan.frames[n]
     const stride = Math.max(1, Math.round(f.width / settings.viewColumns))
     const [width, height] = [Math.floor(f.width / stride), Math.floor(f.height / stride)]
-    const data = await observations(scan, f)
+    const data = await observations(scan, f, false)
     const depth = new Float32Array(width * height)
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++) {
@@ -154,33 +160,47 @@ export async function readForHome(opened: OpenedScan, scan: Scan): Promise<HomeS
     })
   }
   const eyes = scan.frames.map((f, frame) => ({ frame, at: [f.pose[12], f.pose[13], f.pose[14]] as XYZ }))
-  return { recordingId: opened.recordingId, plan, eyes, views, doorFaces: await findDoorFaces(scan, plan) }
+  return { recordingId: opened.recordingId, plan, eyes, views, doorFaces }
 }
 
 async function findDoorFaces(scan: Scan, { walls, openings, furniture }: ObservedPlan) {
   const faces = openings.flatMap(({ id, kind, wall: on, from, to }) => {
     const wall = walls.find((w) => w.id === on)
-    return kind === 'door' && wall ? [{ id, from, to, facing: wall.facing, door: 0, all: 0 }] : []
+    return kind === 'door' && wall
+      ? [{ id, from, direction: less(to, from), length: gap(from, to), facing: wall.facing, door: 0, all: 0 }]
+      : []
   })
   const things = furniture
     .filter(({ kind }) => kind === 'door')
     .map(({ id, corners }) => ({ id, corners: grown(corners, 0.03), own: [] as { at: Flat; way: Flat; area: number; door: boolean }[] }))
   if (!(faces.length + things.length) || !scan.meshes.length) return []
   const { positions, indices, categories } = await roomSurface(scan)
-  const corner = (n: number) => [0, 1, 2].map((axis) => positions[3 * indices[n] + axis])
   for (let n = 0; n < indices.length; n += 3) {
-    const [a, b, c] = [corner(n), corner(n + 1), corner(n + 2)]
-    const [u, v] = [b, c].map((p) => p.map((value, axis) => value - a[axis]))
-    const [x, y, z] = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    const a = 3 * indices[n],
+      b = 3 * indices[n + 1],
+      c = 3 * indices[n + 2]
+    const ux = positions[b] - positions[a],
+      uy = positions[b + 1] - positions[a + 1],
+      uz = positions[b + 2] - positions[a + 2]
+    const vx = positions[c] - positions[a],
+      vy = positions[c + 1] - positions[a + 1],
+      vz = positions[c + 2] - positions[a + 2]
+    const x = uy * vz - uz * vy,
+      y = uz * vx - ux * vz,
+      z = ux * vy - uy * vx
     const area = Math.hypot(x, y, z) / 2
     if (Math.hypot(x, z) < 1.4 * area) continue
-    const at: Flat = [(a[0] + b[0] + c[0]) / 3, (a[2] + b[2] + c[2]) / 3]
+    const at: Flat = [
+      (positions[a] + positions[b] + positions[c]) / 3,
+      (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3,
+    ]
     const door = categories[n / 3] === settings.doorLabel
     for (const face of faces) {
+      if (x * face.facing[0] + z * face.facing[1] < 1.4 * area) continue
       const away = less(at, face.from)
-      const long = gap(face.from, face.to)
-      const along = dot(away, less(face.to, face.from)) / long
-      if (dot([x, z], face.facing) < 1.4 * area || along < 0 || along > long || Math.abs(dot(away, face.facing)) > 0.03) continue
+      if (Math.abs(dot(away, face.facing)) > 0.03) continue
+      const along = dot(away, face.direction) / face.length
+      if (along < 0 || along > face.length) continue
       face.all += area
       if (door) face.door += area
     }
@@ -515,16 +535,18 @@ function united(spans: Span[]) {
 }
 
 function without(spans: Span[], holes: Span[]) {
-  return holes
-    .reduce<Span[]>(
-      (left, hole) =>
-        left.flatMap(({ from, to }) => [
-          { from, to: Math.min(to, hole.from) },
-          { from: Math.max(from, hole.to), to },
-        ]),
-      spans,
-    )
-    .filter(({ from, to }) => to - from > 0.02)
+  let left = spans.filter(({ from, to }) => to - from > 0.02)
+  for (const hole of holes) {
+    const next: Span[] = []
+    for (const { from, to } of left) {
+      const end = Math.min(to, hole.from),
+        start = Math.max(from, hole.to)
+      if (end - from > 0.02) next.push({ from, to: end })
+      if (to - start > 0.02) next.push({ from: start, to })
+    }
+    left = next
+  }
+  return left
 }
 
 export const isOpen = ({ kind, walked, clear, closed }: HomeOpening) =>
@@ -822,30 +844,45 @@ function sightAlong(a: Flat, b: Flat) {
   return Array.from({ length: count }, (_, n) => between(a, b, (n + 0.5) / count))
 }
 
-function lookAcross(part: Part, [x, z]: Flat, spare: number, heights: number[], normal?: Flat) {
-  const ground = floorOf(part)
+function depthVotes(part: Part, [x, y, z]: XYZ, spare: number, axis: 'camera' | 'surface', normal?: Flat) {
   const m = part.into
-  const turned = normal && [m[0] * normal[0] + m[8] * normal[1], m[2] * normal[0] + m[10] * normal[1]]
-  return heights.map((y) => {
-    const [a, b, c] = apply(m, x, ground + y, z)
-    let past = 0
-    let met = 0
-    for (const { pose, lens, width, height, depth } of part.source.views) {
-      const away = [a - pose[12], b - pose[13], c - pose[14]]
-      const across = turned ? Math.abs(away[0] * turned[0] + away[2] * turned[1]) : Math.hypot(away[0], away[2])
-      if (across < settings.graze * Math.hypot(...away)) continue
-      const [i, j, k] = [0, 4, 8].map((n) => away[0] * pose[n] + away[1] * pose[n + 1] + away[2] * pose[n + 2])
-      if (k > -0.3) continue
-      const u = Math.round(lens[2] + (lens[0] * i) / -k)
-      const v = Math.round(lens[3] - (lens[1] * j) / -k)
-      const seen = u < 0 || v < 0 || u >= width || v >= height ? 0 : depth[v * width + u]
-      if (!seen) continue
-      const beyond = (seen / -k - 1) * across
+  const [a, b, c] = apply(m, x, y, z)
+  const nx = normal ? m[0] * normal[0] + m[8] * normal[1] : 0
+  const nz = normal ? m[2] * normal[0] + m[10] * normal[1] : 0
+  let past = 0,
+    met = 0
+  for (const { pose, lens, width, height, depth } of part.source.views) {
+    const dx = a - pose[12],
+      dy = b - pose[13],
+      dz = c - pose[14]
+    const k = -(dx * pose[8] + dy * pose[9] + dz * pose[10])
+    if (k < 0.3) continue
+    const i = dx * pose[0] + dy * pose[1] + dz * pose[2]
+    const u = Math.round(lens[2] + (lens[0] * i) / k)
+    if (u < 0 || u >= width) continue
+    const j = dx * pose[4] + dy * pose[5] + dz * pose[6]
+    const v = Math.round(lens[3] - (lens[1] * j) / k)
+    if (v < 0 || v >= height) continue
+    const seen = depth[v * width + u]
+    if (!seen) continue
+    let across = 0
+    if (normal || axis === 'surface') {
+      across = normal ? Math.abs(dx * nx + dz * nz) : Math.hypot(dx, dz)
+      if (across < settings.graze * Math.hypot(dx, dy, dz)) continue
+    }
+    if (axis === 'surface') {
+      const beyond = (seen / k - 1) * across
       if (beyond > spare) past++
       else if (beyond > -spare) met++
-    }
-    return { past, met }
-  })
+    } else if (seen > k + spare) past++
+    else if (seen > k - spare) met++
+  }
+  return { past, met }
+}
+
+function lookAcross(part: Part, [x, z]: Flat, spare: number, heights: number[], normal?: Flat) {
+  const ground = floorOf(part)
+  return heights.map((y) => depthVotes(part, [x, ground + y, z], spare, 'surface', normal))
 }
 
 function isGlassy({ part, normal }: Pick<WallReading, 'part' | 'normal'>, spot: Flat) {
@@ -1921,8 +1958,15 @@ const openEndsOf = ({ low, high }: HomeWall) =>
   [low, high].filter((end) => end.is === 'open' || end.is === 'crossing').length
 
 const inside = (corners: Flat[], p: Flat) => {
-  const sides = corners.map((c, n) => turn(c, corners[(n + 1) % corners.length], p))
-  return sides.every((s) => s >= -1e-9) || sides.every((s) => s <= 1e-9)
+  let positive = false,
+    negative = false
+  for (let i = 0; i < corners.length; i++) {
+    const side = turn(corners[i], corners[(i + 1) % corners.length], p)
+    if (side < -1e-9) negative = true
+    if (side > 1e-9) positive = true
+    if (positive && negative) return false
+  }
+  return true
 }
 const spreadOver = ([a, b, c, d]: Flat[], count: number, edge = 0) =>
   Array.from({ length: count * count }, (_, n) => {
@@ -2119,25 +2163,9 @@ function joinThings(parts: Part[], leaves: Leaf[]): HomeThing[] {
   })
 }
 
-function throughAt(part: Part, [x, y, z]: XYZ, spare: number, facing?: Flat) {
-  const [a, b, c] = apply(part.into, x, y, z)
-  const m = part.into
-  const [p, q] = facing ? [m[0] * facing[0] + m[8] * facing[1], m[2] * facing[0] + m[10] * facing[1]] : [0, 0]
-  let clear = 0
-  let hit = 0
-  for (const { pose, lens, width, height, depth } of part.source.views) {
-    const away = [a - pose[12], b - pose[13], c - pose[14]]
-    if (facing && Math.abs(away[0] * p + away[2] * q) < settings.graze * Math.hypot(...away)) continue
-    const [i, j, k] = [0, 4, 8].map((n) => away[0] * pose[n] + away[1] * pose[n + 1] + away[2] * pose[n + 2])
-    if (k > -0.3) continue
-    const u = Math.round(lens[2] + (lens[0] * i) / -k)
-    const v = Math.round(lens[3] - (lens[1] * j) / -k)
-    if (u < 0 || v < 0 || u >= width || v >= height) continue
-    const seen = depth[v * width + u]
-    if (seen > -k + spare) clear++
-    else if (seen && seen > -k - spare) hit++
-  }
-  return hit > clear ? 'met' : clear ? 'through' : 'unknown'
+function throughAt(part: Part, at: XYZ, spare: number, facing?: Flat) {
+  const { past, met } = depthVotes(part, at, spare, 'camera', facing)
+  return met > past ? 'met' : past ? 'through' : 'unknown'
 }
 
 const spareAt = (a: Part, b: Part, at: number[]) =>

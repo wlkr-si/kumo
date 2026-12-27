@@ -90,19 +90,19 @@ export async function readReference(arg: string, what: string): Promise<unknown>
   }
 }
 
-export type ScanFile = { path: string; opened: OpenedScan; scan: Scan }
+export type ScanFile = { path: string; opened: OpenedScan; scan: Scan; stamp: string }
 
 export async function withScan<T>(input: string, use: (file: ScanFile) => Promise<T>): Promise<T> {
   const path = await resolveScan(input)
   if (await requireInput(path))
     throw new Refusal('unsupported_format', 'This command reads KUMO/1 scans, not folders.', 'unsupported')
-  return withOpened(path, async ({ opened, scan }) => {
+  return withOpened(path, async ({ opened, scan, stamp }) => {
     if (!scan || 'continuous' in opened || opened.format !== 'KUMO')
       throw new Refusal(
         'unsupported_format',
         'This command needs a KUMO/1 scan with depth. Use ./kumo frame for a video image.',
         'unsupported',
       )
-    return use({ path: resolve(path), opened, scan })
+    return use({ path: resolve(path), opened, scan, stamp })
   })
 }

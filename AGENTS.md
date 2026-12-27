@@ -18,6 +18,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 - Check what the selected sample supports. Missing depth, scale, pose or clock alignment stays unknown. A sighting says when an object was visible. Use independent tape readings for fit.
 - Keep capture simple. Store and process locally. Use the generated office for public examples. Keep real camera images, video, scans, derivatives, private paths, credentials and signing material out of commits, issues and releases.
 - When the owner supplies recordings for alignment, start with an empty local library. Check joins against views the matcher did not use and show where the recordings disagree. Keep that proof local.
+- For performance work, time the full request from an empty library and again in a new process. Compare measurements, source references and refusals, and check a changed recording.
 - Put decisions and validation in the shared core. Expose each new action and its state programmatically with stable IDs, structured results, actionable failures and help. The viewer and agents use the same operations.
 
 ## Find the code
@@ -33,7 +34,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Aligning long walks and stairs | `core/walkframes.ts`, `core/landmarks.ts`, `core/flights.ts`, `core/overlap.ts`, `core/registration.ts`, [walk checks](docs/align.md#long-walks) |
 | Router layouts and estimated coverage | `core/network.ts`, `core/drawnetwork.ts`, `cli/network.ts`, `tools/network.mjs`, [network guide](docs/network.md) |
 | What changed, stale plans and sensor readings | `core/changes.ts`, `core/backing.ts`, `core/standing.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, `cli/side.ts`, [changes guide](docs/changes.md) |
-| Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, [home guide](docs/home.md) |
+| Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, `cli/homecache.ts`, [home guide](docs/home.md) |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, `cli/keep.ts`, `cli/moment.ts`, [ask guide](docs/ask.md) |
 | Website | `site/`, [how it is made](site/README.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |
