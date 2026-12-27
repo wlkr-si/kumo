@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { isMainThread } from 'node:worker_threads'
 import { type Alignment, alignRecordings, readForAlignment, sameRecording } from '../core/align.ts'
+import { approachPhotos } from '../core/approach.ts'
 import { svg } from '../core/drawing.ts'
 import { drawHome } from '../core/drawhome.ts'
 import {
@@ -598,7 +599,6 @@ export async function renderHome(
     throw invalid('Give both ends, from and to, for a route or a distance.')
   const started = performance.now()
   const { home, place, members, leftOut, full, fresh, plansBuilt } = await loadHome({ place: query, rooms }, seconds)
-  const answer = describeHome(home)
   let distance: ReturnType<typeof distanceBetween> = null
   let route: { found: HomeRoute; storey: ReturnType<typeof findSpot>['storey'] } | null = null
   if (from !== undefined && to !== undefined) {
@@ -613,6 +613,16 @@ export async function renderHome(
       throw e
     }
   }
+  const photos = await approachPhotos(home, async (room, use) => {
+    const member = members.find((m) => m.recordingId === room)
+    if (!member) throw changed()
+    await withScan(member.path, async ({ opened, scan, stamp }) => {
+      if (opened.recordingId !== room || stamp !== member.stamp) throw changed()
+      await use(scan)
+    })
+    await requireCurrent(member)
+  })
+  const answer = describeHome(home, photos)
   const title = place ? `${place.name} from above` : 'Home from above'
   const { drawing, cameras } = drawHome(home, title, route && { group: 0, storey: route.storey, found: route.found })
   const writePage = page ? await buildHomePage(home, members, place?.name ?? 'Home', leftOut.length) : null

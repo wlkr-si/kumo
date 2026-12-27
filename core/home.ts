@@ -1,4 +1,5 @@
 import { type Alignment, type Candidate, inPlace } from './align.ts'
+import type { Approach } from './approach.ts'
 import type { Overlap } from './overlap.ts'
 import { reversedLocal } from './local.ts'
 import { reversedGap, reversedViews } from './registration.ts'
@@ -2835,6 +2836,73 @@ function findDoorways(space: Space): Doorway[] {
   return groupCrossings(out, space.parts)
 }
 
+export function walkedCrossings(storey: Storey, part: Part) {
+  const { parts, rooms, room, grid } = storey
+  const steps: {
+    door: Doorway
+    from: string
+    to: string
+    crossedAtFrame: number
+    arrivedAtFrame: number
+    before: { frame: number; across: number; distance: number }[]
+  }[] = []
+  if (storey.doubted.includes(part)) return steps
+  const path = pathOf(part)
+  for (const door of storey.doorways) {
+    const [left, right] = door.rooms
+    if (left < 0 || right < 0 || left === right) continue
+    const opening = bestReading(door)
+    if (!isOpen(opening) || !opening.walked.includes(part)) continue
+    const { wall, ends } = opening
+    const middle = between(...ends)
+    const side = (index: number) => dot(wall.normal, path[index]) - wall.offset
+    for (let i = 1; i < path.length; i++) {
+      if (gap(path[i - 1], path[i]) >= settings.stride) continue
+      const at = crossingOf(wall, path[i - 1], path[i])
+      if (at === null || at <= opening.from || at >= opening.to || !bodyThrough(wall, path, i, part, parts))
+        continue
+      const sign = Math.sign(side(i - 1))
+      const [from, to] =
+        sign * dot(wall.normal, door.openings[0].wall.normal) > 0 ? [left, right] : [right, left]
+      let arrivedAtFrame = -1
+      for (let j = i, travel = 0; j < path.length; j++) {
+        const stride = gap(path[j - 1], path[j])
+        travel += stride
+        const beyond = -side(j) * sign
+        if (stride >= settings.stride || travel > 2 || beyond < 0) break
+        if (beyond <= settings.closest) continue
+        const here = room[cellAt(grid, path[j])]
+        if (!(here >= 0)) continue
+        if (here === to) arrivedAtFrame = part.source.eyes[j].frame
+        break
+      }
+      if (arrivedAtFrame < 0) continue
+      const before = []
+      let walked = 0
+      for (let j = i - 1; j >= 0; j--) {
+        const stride = gap(path[j], path[j + 1])
+        walked += stride
+        const across = side(j) * sign
+        if (stride >= settings.stride || walked > 5 || across <= 0) break
+        const here = room[cellAt(grid, path[j])]
+        if (across > settings.closest && here >= 0 && here !== from) break
+        if (here === from)
+          before.push({ frame: part.source.eyes[j].frame, across, distance: gap(path[j], middle) })
+      }
+      if (before.length)
+        steps.push({
+          door,
+          from: rooms[from].id,
+          to: rooms[to].id,
+          crossedAtFrame: part.source.eyes[i].frame,
+          arrivedAtFrame,
+          before,
+        })
+    }
+  }
+  return steps
+}
+
 function nearestRoom({ grid, room }: Space, spots: Flat[]) {
   const votes = new Map<number, number>()
   for (const [x, z] of spots)
@@ -4321,7 +4389,7 @@ function checkedSay({ residual: { heldOut }, walls, walk }: Alignment) {
   return left.length ? `${checked} The ${left.join(' and the ')} could not be compared.` : checked
 }
 
-export function describeHome(home: Home) {
+export function describeHome(home: Home, photos = new Map<Doorway, Approach>()) {
   const { groups, joins } = home
   const views = betterViews(home)
   const parts = groups.flatMap((g, index) =>
@@ -4386,7 +4454,7 @@ export function describeHome(home: Home) {
     groups: groups.map(({ frame, storeys }, n) => ({
       group: n + 1,
       frame: frame === 'place' ? 'the place' : `the recording ${storeys.flatMap((s) => s.parts).sort((a, b) => a.index - b.index)[0].name}`,
-      storeys: storeys.map((storey) => describeStorey(storey)),
+      storeys: storeys.map((storey) => describeStorey(storey, photos)),
     })),
     betterViews: views.map(({ at, group, storey, ...rest }) => ({
       ...rest,
@@ -4483,7 +4551,7 @@ function crossingReadings({ openings }: Doorway) {
   )
 }
 
-function describeStorey(storey: Storey) {
+function describeStorey(storey: Storey, photos: Map<Doorway, Approach>) {
   const { rooms, things, walls, doorways, levels, disagreements, parts } = storey
   const names = (list: Part[]) => list.map((p) => p.name)
   const roomId = (n: number) => rooms[n]?.id ?? null
@@ -4533,6 +4601,7 @@ function describeStorey(storey: Storey) {
         id: door.id,
         kind: main.kind,
         joins: door.rooms.map(roomId),
+        ...(photos.has(door) ? { approach: photos.get(door) } : {}),
         say: door.sameCrossing
           ? 'Several readings cover the same crossing. The clear width is unknown.'
           : main.frame

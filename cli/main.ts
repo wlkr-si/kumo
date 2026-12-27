@@ -99,6 +99,7 @@ const usage = [
   '          Join recordings on a plan. SPOT is a room, a thing ID or X,Z. The optional offline 3D page',
   '          shows measured samples, storeys, sources and checked local fits. It never changes the plan.',
   '          An inferredFrame lists source photos and crossings. sameCrossing groups overlapping readings.',
+  '          An opening may include approach.lookCloser for an earlier photo looking through it.',
   '          Both give lookCloser requests. The clear width stays unknown.',
   '          JSON cost reports plans built, plans reused and pairs compared. Exit 1 no_route or rooms_not_joined.',
   '          See docs/home.md.',
