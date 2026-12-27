@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { stat } from 'node:fs/promises'
 import { availableParallelism, setPriority } from 'node:os'
 import { basename, extname, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,6 +20,7 @@ import {
   type HomeSource,
   joinRecordings,
   type Member,
+  planForHome,
   readForHome,
   type Refused,
   routeBetween,
@@ -28,7 +28,7 @@ import {
 } from '../core/home.ts'
 import type { LocalView } from '../core/local.ts'
 import { supportsPass } from '../core/pass.ts'
-import { type mapSpace, recordingMark, type Stale } from '../core/places.ts'
+import type { mapSpace, Stale } from '../core/places.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
 import { registerWalks, walkMethod } from '../core/registration.ts'
 import { isWalk, readWalk } from '../core/walkframes.ts'
@@ -36,8 +36,8 @@ import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan } from './files.ts'
 import { buildHomePage } from './homepage.ts'
 import { listPlaces, places } from './places.ts'
-import { cacheKey, keepComparison, keepPlan, readComparison, readPlan } from './homecache.ts'
-import { fileStamp } from './kept.ts'
+import { cacheKey, keepComparison, keepPlan, planKey, readComparison, readPlan } from './homecache.ts'
+import { changed, requireCurrent } from './kept.ts'
 import { type Room, scanDirectory } from './rooms.ts'
 import { apart } from './side.ts'
 
@@ -143,13 +143,9 @@ async function fromRooms(rooms: string[]) {
   return { place: null, inputs, leftOut }
 }
 
-type Side = Pick<Input, 'path' | 'recordingId' | 'stamp'>
-const changed = () => new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+export { requireCurrent }
 
-export async function requireCurrent({ path, stamp }: Pick<Side, 'path' | 'stamp'>) {
-  const now = await stat(path, { bigint: true }).then(fileStamp, () => null)
-  if (now !== stamp) throw changed()
-}
+type Side = Pick<Input, 'path' | 'recordingId' | 'stamp'>
 
 const sources = new Map<string, HomeSource>()
 
@@ -171,8 +167,8 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
     if (opened.recordingId !== input.recordingId) throw changed()
     input.walk = isWalk(scan)
     input.stamp = stamp
-    input.mark = await recordingMark(opened, scan.source)
-    const key = await cacheKey(input.recordingId, input.mark ?? '', stamp)
+    const { key, mark } = await planKey(file)
+    input.mark = mark
     input.content = key
     const release = await ready()
     try {
@@ -186,9 +182,12 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
       if (digest.status === 'rejected') throw digest.reason
       input.sha256 = digest.value
       if (known) return { source: known, built: false }
-      const source = await readForHome(opened, scan, plan.value)
+      const prepared = plan.value && 'doorFaces' in plan.value
+        ? plan.value
+        : await planForHome(opened, scan, plan.value)
+      const source = await readForHome(opened, scan, prepared)
       await requireCurrent(input)
-      if (!kept) await keepPlan(key, source)
+      if (!kept || !('doorFaces' in kept)) await keepPlan(key, prepared)
       sources.set(key, source)
       if (sources.size > mostRecordings) sources.delete(sources.keys().next().value as string)
       return { source, built: !kept }
@@ -472,9 +471,9 @@ export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
   const first = isWalk(a.scan), second = isWalk(b.scan)
   if (!first && !second)
     throw new Refusal('not_walks', 'Include a long walk with depth. Use places align for two room scans.', 'unavailable')
-  const side = async ({ opened, scan, path, stamp }: ScanFile) => ({
-    path, stamp, recordingId: opened.recordingId,
-    content: await cacheKey(opened.recordingId, (await recordingMark(opened, scan.source)) ?? '', stamp),
+  const side = async (file: ScanFile) => ({
+    path: file.path, stamp: file.stamp, recordingId: file.opened.recordingId,
+    content: (await planKey(file)).key,
   })
   const from = await side(a), to = await side(b)
   const key = await cacheKey(from.content, to.content)

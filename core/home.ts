@@ -15,7 +15,8 @@ import {
   type Flat,
   type Grid,
   type ObservedPlan,
-  observePlan,
+  type PreparedPlan,
+  preparePlan,
   planCell,
   type PlanMeasurement,
 } from './plan.ts'
@@ -78,7 +79,7 @@ export type HomeSource = {
   doorFaces: string[]
   revisit?: Awaited<ReturnType<typeof returnAlert>>
 }
-export type HomePlan = Pick<HomeSource, 'plan' | 'doorFaces' | 'revisit'>
+export type HomePlan = PreparedPlan & Pick<HomeSource, 'doorFaces' | 'revisit'>
 export type Placement = Extract<ReturnType<typeof mapSpace>, { known: true }>
 export type Member = {
   recordingId: string
@@ -137,10 +138,10 @@ export function doubtAt({ uncertainty }: Placement, at: number[]) {
   )
 }
 
-export async function planForHome(opened: OpenedScan, scan: Scan): Promise<HomePlan> {
-  const plan = await observePlan(opened, scan)
+export async function planForHome(opened: OpenedScan, scan: Scan, prepared?: PreparedPlan): Promise<HomePlan> {
+  const ready = prepared ?? (await preparePlan(opened, scan))
   const revisit = isWalk(scan) ? await returnAlert(scan) : undefined
-  return { plan, doorFaces: await findDoorFaces(scan, plan), ...(revisit ? { revisit } : {}) }
+  return { ...ready, doorFaces: await findDoorFaces(scan, ready.plan), ...(revisit ? { revisit } : {}) }
 }
 
 export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePlan): Promise<HomeSource> {

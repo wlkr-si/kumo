@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { type BigIntStats, constants } from 'node:fs'
-import { type FileHandle, open } from 'node:fs/promises'
+import { type FileHandle, open, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { Scan, Source } from '../core/capture.ts'
 import type { OpenedContinuous } from '../core/continuous.ts'
-import { type Opened, openRecording, RecordingError } from '../core/recording.ts'
+import { type Opened, openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import { fileRefusal, fileSource } from './files.ts'
 
 export type Keeping = { scans: number; idleMs: number; bytes: number }
@@ -55,6 +55,13 @@ function entryFor(stamp: string, size: number) {
 
 export const fileStamp = ({ dev, ino, size, mtimeNs, ctimeNs }: BigIntStats) =>
   [dev, ino, size, mtimeNs, ctimeNs].join()
+
+export const changed = () => new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+
+export async function requireCurrent({ path, stamp }: { path: string; stamp: string }) {
+  const now = await stat(path, { bigint: true }).then(fileStamp, () => null)
+  if (now !== stamp) throw changed()
+}
 
 async function read({ source, stamp }: Entry): Promise<Held> {
   const opened = await openRecording(source, { video: true, continuous: true })

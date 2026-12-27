@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import { deserialize, serialize } from 'node:v8'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import type { Compared, HomePlan } from '../core/home.ts'
+import type { landmarks } from '../core/landmark.ts'
+import { recordingMark } from '../core/places.ts'
+import type { PreparedPlan } from '../core/plan.ts'
+import type { ScanFile } from './files.ts'
 import { settingsFolder } from './rooms.ts'
 
 const lifetime = 90 * 86_400_000
@@ -25,6 +29,11 @@ export async function cacheKey(...parts: string[]) {
         .then((bytes) => createHash('sha256').update(bytes).digest('hex'))
         .catch(() => randomUUID())
   return createHash('sha256').update([await build, ...parts].join(' ')).digest('hex').slice(0, 32)
+}
+
+export async function planKey({ opened, scan, stamp }: ScanFile) {
+  const mark = await recordingMark(opened, scan.source)
+  return { key: await cacheKey(opened.recordingId, mark ?? '', stamp), mark }
 }
 
 async function trim(folder: Folder) {
@@ -96,9 +105,30 @@ export async function readComparison(key: string): Promise<unknown> {
   }
 }
 
-export async function keepPlan(key: string, { plan, doorFaces, revisit }: HomePlan) {
+type KeptPlan = (PreparedPlan | HomePlan) & { points?: Awaited<ReturnType<typeof landmarks>> }
+
+function packThings(things: PreparedPlan['things']) {
+  return things.map(({ triangles, ...thing }) => {
+    const steps = new Uint32Array(triangles.length)
+    for (let i = 0; i < steps.length; i++) steps[i] = triangles[i] - (triangles[i - 1] ?? 0)
+    return { ...thing, steps }
+  })
+}
+
+function unpackThings(things: ReturnType<typeof packThings>) {
+  return things.map(({ steps, ...thing }) => {
+    let index = 0
+    const triangles = new Array<number>(steps.length)
+    for (let i = 0; i < steps.length; i++) triangles[i] = index += steps[i]
+    return { ...thing, triangles }
+  })
+}
+
+export async function keepPlan(key: string, value: KeptPlan) {
   try {
-    const raw = serialize({ plan, doorFaces, revisit })
+    const { plan, things, points } = value
+    const home = 'doorFaces' in value ? { doorFaces: value.doorFaces, revisit: value.revisit } : {}
+    const raw = serialize({ plan, things: packThings(things), points, ...home })
     if (raw.length > maxRaw) return
     const bytes = deflateRawSync(raw, { level: 1 })
     if (bytes.length + 32 <= maxPacked)
@@ -106,15 +136,21 @@ export async function keepPlan(key: string, { plan, doorFaces, revisit }: HomePl
   } catch {}
 }
 
-export async function readPlan(key: string, recordingId: string): Promise<HomePlan | undefined> {
+export async function readPlan(key: string, recordingId: string): Promise<KeptPlan | undefined> {
   try {
     const data = await read('home-plans', key)
     if (!data || data.length <= 32) return
     const bytes = data.subarray(32)
     if (!checksum(key, bytes).equals(data.subarray(0, 32))) return
-    const saved: HomePlan = deserialize(inflateRawSync(bytes, { maxOutputLength: maxRaw }))
-    if (saved.plan.kind !== 'plan' || saved.plan.recordingId !== recordingId) return
-    return saved
+    const saved: Omit<KeptPlan, 'things'> & { things: ReturnType<typeof packThings> } = deserialize(
+      inflateRawSync(bytes, { maxOutputLength: maxRaw }),
+    )
+    const { plan, things, points } = saved
+    if (plan.kind !== 'plan' || plan.recordingId !== recordingId || !Array.isArray(things)) return
+    if ('doorFaces' in saved && !Array.isArray(saved.doorFaces)) return
+    if (points !== undefined && !(points instanceof Map)) return
+    if (things.some((thing) => !(thing.steps instanceof Uint32Array))) return
+    return { ...saved, things: unpackThings(things) }
   } catch {
     return
   }

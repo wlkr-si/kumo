@@ -3920,6 +3920,13 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
 
 export type ObservedPlan = Awaited<ReturnType<typeof observePlan>>
 
+export type PreparedPlan = { plan: ObservedPlan; things: RoomThing[] }
+
+export async function preparePlan(opened: OpenedScan, scan: Scan): Promise<PreparedPlan> {
+  const plan = await observePlan(opened, scan)
+  return { plan, things: await roomThings(scan) }
+}
+
 export function unscaled(opened: OpenedVideo) {
   return new Refusal(
     'missing_metric_reference',

@@ -8,6 +8,8 @@
 
 `plan` draws one scan to scale and measures its walls, openings, furniture and floor. `ROOM` is a name or ID from `./kumo rooms`, or a path to a scan. Without a picture path it only measures. It prints a short list, or everything as JSON with `--json`. The scan is only read. An AI app connected through `./kumo mcp` gets the same picture and numbers from `draw_plan`.
 
+The command, `draw_plan` and [home](home.md) share a private temporary copy of the measurements. A new camera still gets a new drawing. Kumo checks the original file, the build and any reference each time. A missing or damaged copy means it reads the room again. These local files can reveal a room's layout. See [how plans are kept](home.md#first-and-repeat-requests).
+
 ## Read the drawing
 
 | Mark | Meaning |

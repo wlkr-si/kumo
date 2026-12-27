@@ -288,8 +288,12 @@ async function readable(scan: Scan): Promise<Surface> {
   return { ...shape, bounds: [0, 0, 0, 0, 0, 0] }
 }
 
-export async function landmarks(plan: PlanAnswer, scan: Scan): Promise<Map<string, XYZ | null>> {
-  const things = await roomThings(scan)
+export async function landmarks(
+  plan: Pick<PlanAnswer, 'walls' | 'openings' | 'furniture' | 'items'>,
+  scan: Scan,
+  known?: RoomThing[],
+): Promise<Map<string, XYZ | null>> {
+  const things = known ?? (await roomThings(scan))
   if ([...plan.walls, ...plan.furniture, ...plan.items].some(({ source }) => source.from === 'mesh'))
     return fromMesh(await readable(scan), plan.walls, plan.openings, things)
   return fromDepth(scan, plan.walls, things)

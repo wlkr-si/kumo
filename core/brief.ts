@@ -11,9 +11,9 @@ export function spoken({ metres, low, high, atLeast, atMost }: Measured) {
   return { words: atMost ? 'up to' : '', size: metres.toFixed(2), range }
 }
 
-export async function briefPlan(plan: PlanAnswer, scan: Scan) {
+export async function briefPlan(plan: PlanAnswer, scan: Scan, known?: Awaited<ReturnType<typeof landmarks>>) {
   const { camera, heights, floor, issues, unlabelled, reference } = plan
-  const points = await landmarks(plan, scan)
+  const points = known ?? (await landmarks(plan, scan))
   const place = (id: string, outline: number[][]) => {
     const point = points.get(id) ?? null
     const middle = [0, 1].map((k) => outline.reduce((sum, end) => sum + end[k], 0) / outline.length)
