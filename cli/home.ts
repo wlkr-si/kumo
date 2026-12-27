@@ -16,6 +16,7 @@ import {
   describeHome,
   distanceBetween,
   findSpot,
+  type Home,
   type HomePlan,
   type HomeRoute,
   type HomeSource,
@@ -38,7 +39,7 @@ import { exists, fileRefusal, requireOutputFolder, save, type ScanFile, withScan
 import { buildHomePage } from './homepage.ts'
 import { listPlaces, places } from './places.ts'
 import { cacheKey, keepComparison, keepPlan, planKey, readComparison, readPlan } from './homecache.ts'
-import { changed, requireCurrent } from './kept.ts'
+import { changed, requireCurrent, scanIdleMs } from './kept.ts'
 import { type Room, scanDirectory } from './rooms.ts'
 import { apart } from './side.ts'
 
@@ -510,6 +511,8 @@ function distinct(inputs: Input[]) {
   return full
 }
 
+let recent: { key: string; home: Home; timer: NodeJS.Timeout } | undefined
+
 export async function loadHome(
   { place: query, rooms }: Pick<HomeRequest, 'place' | 'rooms'>,
   seconds?: number,
@@ -585,9 +588,41 @@ export async function loadHome(
   if (tried && 'failed' in tried) throw tried.failed
   const { compare, fresh } = tried ?? (await compareAll(members, seconds))
   const { groups, joins } = await joinRecordings(members, compare)
-  const home = await buildHome(groups, joins, read)
+  const key = !leftOut.length && scanIdleMs()
+    ? JSON.stringify([place, [...full], members.map((m) => [m.path, m.content]), groups, joins])
+    : null
+  const known = recent?.key === key ? recent.home : undefined
+  const home = known ?? (await buildHome(groups, joins, read))
   await Promise.all(members.map(requireCurrent))
-  return { home, place, members, leftOut, full, fresh, plansBuilt }
+  const idle = scanIdleMs()
+  clearTimeout(recent?.timer)
+  recent = undefined
+  if (key && idle) {
+    const timer = setTimeout(() => {
+      recent = undefined
+    }, idle).unref()
+    recent = { key, home, timer }
+  }
+  return { home, place, members, leftOut, full, fresh, plansBuilt, homeReused: !!known }
+}
+
+const descriptions = new WeakMap<Home, ReturnType<typeof describeHome>>()
+
+async function describe(home: Home, members: Input[]) {
+  const known = descriptions.get(home)
+  if (known) return known
+  const photos = await approachPhotos(home, async (room, use) => {
+    const member = members.find((m) => m.recordingId === room)
+    if (!member) throw changed()
+    await withScan(member.path, async ({ opened, scan, stamp }) => {
+      if (opened.recordingId !== room || stamp !== member.stamp) throw changed()
+      await use(scan)
+    })
+    await requireCurrent(member)
+  })
+  const answer = describeHome(home, photos)
+  descriptions.set(home, answer)
+  return answer
 }
 
 export async function renderHome(
@@ -598,7 +633,7 @@ export async function renderHome(
   if ((from === undefined) !== (to === undefined))
     throw invalid('Give both ends, from and to, for a route or a distance.')
   const started = performance.now()
-  const { home, place, members, leftOut, full, fresh, plansBuilt } = await loadHome({ place: query, rooms }, seconds)
+  const { home, place, members, leftOut, full, fresh, plansBuilt, homeReused } = await loadHome({ place: query, rooms }, seconds)
   let distance: ReturnType<typeof distanceBetween> = null
   let route: { found: HomeRoute; storey: ReturnType<typeof findSpot>['storey'] } | null = null
   if (from !== undefined && to !== undefined) {
@@ -613,20 +648,11 @@ export async function renderHome(
       throw e
     }
   }
-  const photos = await approachPhotos(home, async (room, use) => {
-    const member = members.find((m) => m.recordingId === room)
-    if (!member) throw changed()
-    await withScan(member.path, async ({ opened, scan, stamp }) => {
-      if (opened.recordingId !== room || stamp !== member.stamp) throw changed()
-      await use(scan)
-    })
-    await requireCurrent(member)
-  })
-  const answer = describeHome(home, photos)
+  const answer = await describe(home, members)
   const title = place ? `${place.name} from above` : 'Home from above'
   const { drawing, cameras } = drawHome(home, title, route && { group: 0, storey: route.storey, found: route.found })
   const writePage = page ? await buildHomePage(home, members, place?.name ?? 'Home', leftOut.length) : null
-  if (writePage) await Promise.all(members.map(requireCurrent))
+  await Promise.all(members.map(requireCurrent))
   let jpeg: string | undefined
   if (out === undefined || (out && extname(out).toLowerCase() === '.png'))
     jpeg = (await drawMarks(drawing, out || undefined)).jpeg
@@ -636,6 +662,7 @@ export async function renderHome(
     } catch (e) {
       throw fileRefusal(e, 'output')
     }
+  if (out === undefined) await Promise.all(members.map(requireCurrent))
   const recordings = members.map((m) => m.recordingId).join(' ')
   return {
     jpeg,
@@ -657,6 +684,7 @@ export async function renderHome(
       plansBuilt,
       plansReused: members.length - plansBuilt,
       pairsCompared: fresh,
+      homeReused,
     },
   }
 }
