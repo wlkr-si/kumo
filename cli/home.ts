@@ -233,6 +233,9 @@ function checkedWalk(walk: Alignment['walk'], sampled: Alignment['sampled']) {
     Array.isArray(walk.local.declined) &&
     walk.local.views.every((v) =>
       typeof v?.id === 'string' && isNumbers(v.transform, 16) && Number.isFinite(v.radiusMetres) &&
+      v.radiusMetres > 0 && v.radiusMetres <= 4 &&
+      (v.narrowedFromMetres === undefined ||
+        (Number.isFinite(v.narrowedFromMetres) && v.narrowedFromMetres > v.radiusMetres && v.narrowedFromMetres <= 4)) &&
       isNumbers([v.crossCheck?.beforeMetres, v.crossCheck?.afterMetres, v.crossCheck?.p90Metres], 3) &&
       checkedSection(v.from, cuts.from, sampled.from.ofFrames) &&
       checkedSection(v.to, cuts.to, sampled.to.ofFrames) &&

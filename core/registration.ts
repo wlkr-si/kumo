@@ -354,7 +354,7 @@ function compareWalks(a: Walk, b: Walk) {
 export function registerWalks(from: Walk, to: Walk): Alignment {
   const reverse = compareWalks(from, to) < 0
   const [a, b] = reverse ? [to, from] : [from, to]
-  const { fits, seeds, recover, gapAt } = landmarkFits(a.fit, b.fit)
+  const { fits, seeds, groups, recover, gapAt } = landmarkFits(a.fit, b.fit)
   if (fits.length && fits.length <= 3 && !fits.some(support)) fits.push(...recover())
   const proposals: Fit[] = [...fits, ...flightFits(a.fit, b.fit)]
   const inspected = proposals
@@ -428,6 +428,6 @@ export function registerWalks(from: Walk, to: Walk): Alignment {
   const stair = consistent.find((item) => 'treads' in item.fit)
   const steps = stair && 'treads' in stair.fit ? stair.fit.treads.length : 0
   const gap = gapAt(best.fit.transform)
-  const local = compareLocally(seeds, a, b, best.fit.transform, gap)
+  const local = compareLocally(seeds, groups, a, b, best.fit.transform, gap)
   return result(best, others[0], steps, from, to, reverse ? reversedGap(gap) : gap, reverse ? reversedLocal(local) : local)
 }
