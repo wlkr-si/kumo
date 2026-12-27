@@ -85,36 +85,80 @@ export function spareOf(part: Part) {
   return spare
 }
 
+const span = 3
+
 export class Surfaces {
-  private index = new Map<number, number>()
+  private heads = new Int32Array(2 << 14).fill(-1)
+  private cells = new Float64Array(5 << 14)
   private sums = new Float64Array(8 << 14)
   count = 0
 
   private static axis(x: number, y: number, z: number) {
     const [a, b, c] = [Math.abs(x), Math.abs(y), Math.abs(z)]
-    return a >= b && a >= c ? (x > 0 ? 0 : 1) : b >= c ? (y > 0 ? 2 : 3) : z > 0 ? 4 : 5
+    return a >= b && a >= c ? (x > 0 ? 1 : 2) : b >= c ? (y > 0 ? 4 : 8) : z > 0 ? 16 : 32
   }
 
-  private key(i: number, j: number, k: number, axis: number) {
-    return (((i + 2048) * 4096 + j + 2048) * 4096 + k + 2048) * 6 + axis
+  private slot(i: number, j: number, k: number) {
+    return (
+      (Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(k, 83492791)) & (this.heads.length - 1)
+    )
+  }
+
+  private bucket(i: number, j: number, k: number) {
+    return this.slot(Math.floor(i / span), Math.floor(j / span), Math.floor(k / span))
+  }
+
+  private grow() {
+    this.heads = new Int32Array(2 * this.heads.length).fill(-1)
+    const sums = new Float64Array(2 * this.sums.length)
+    sums.set(this.sums)
+    this.sums = sums
+    const cells = new Float64Array(2 * this.cells.length)
+    cells.set(this.cells)
+    this.cells = cells
+    for (let n = 0; n < this.count; n++) {
+      const m = 5 * n
+      const slot = this.bucket(cells[m], cells[m + 1], cells[m + 2])
+      cells[m + 4] = this.heads[slot]
+      this.heads[slot] = n
+    }
   }
 
   add(x: number, y: number, z: number, nx: number, ny: number, nz: number, radius: number) {
     const v = settings.voxel
-    const key = this.key(Math.floor(x / v), Math.floor(y / v), Math.floor(z / v), Surfaces.axis(nx, ny, nz))
-    let n = this.index.get(key)
-    if (n === undefined) {
+    const i = Math.floor(x / v),
+      j = Math.floor(y / v),
+      k = Math.floor(z / v)
+    const axis = Surfaces.axis(nx, ny, nz)
+    if (8 * this.count === this.sums.length) this.grow()
+    const slot = this.bucket(i, j, k)
+    const cells = this.cells
+    let n = this.heads[slot]
+    while (n >= 0) {
+      const m = n * 5
+      if (cells[m] === i && cells[m + 1] === j && cells[m + 2] === k && cells[m + 3] === axis) break
+      n = cells[m + 4]
+    }
+    if (n < 0) {
       n = this.count++
-      this.index.set(key, n)
-      if (8 * this.count > this.sums.length) {
-        const more = new Float64Array(2 * this.sums.length)
-        more.set(this.sums)
-        this.sums = more
-      }
+      const m = 5 * n
+      cells[m] = i
+      cells[m + 1] = j
+      cells[m + 2] = k
+      cells[m + 3] = axis
+      cells[m + 4] = this.heads[slot]
+      this.heads[slot] = n
     }
     const at = 8 * n
-    const values = [x, y, z, nx, ny, nz, radius, 1]
-    for (let k = 0; k < 8; k++) this.sums[at + k] += values[k]
+    const s = this.sums
+    s[at] += x
+    s[at + 1] += y
+    s[at + 2] += z
+    s[at + 3] += nx
+    s[at + 4] += ny
+    s[at + 5] += nz
+    s[at + 6] += radius
+    s[at + 7]++
     return n
   }
 
@@ -131,52 +175,92 @@ export class Surfaces {
     }
   }
 
-  close([x, y, z]: XYZ, by: number) {
-    const v = settings.voxel
-    const reach = Math.ceil(by / v)
-    const [i, j, k] = [Math.floor(x / v), Math.floor(y / v), Math.floor(z / v)]
-    const s = this.sums
-    for (let di = -reach; di <= reach; di++)
-      for (let dj = -reach; dj <= reach; dj++)
-        for (let dk = -reach; dk <= reach; dk++) {
-          if (Math.max(0, Math.abs(di) - 1) ** 2 + Math.max(0, Math.abs(dj) - 1) ** 2 + Math.max(0, Math.abs(dk) - 1) ** 2 > (by / v) ** 2) continue
-          for (let axis = 0; axis < 6; axis++) {
-            const n = this.index.get(this.key(i + di, j + dj, k + dk, axis))
-            if (n === undefined) continue
-            const at = 8 * n
-            if (Math.hypot(s[at] / s[at + 7] - x, s[at + 1] / s[at + 7] - y, s[at + 2] / s[at + 7] - z) < by) return true
-          }
-        }
-    return false
+  close(at: XYZ, by: number) {
+    return this.search(at, null, by, 0)
   }
 
-  near([x, y, z]: XYZ, [a, b, c]: XYZ, within: number, beside = settings.beside) {
+  has(at: XYZ, normal: XYZ, within: number, beside = settings.beside) {
+    return this.search(at, normal, within, beside)
+  }
+
+  near(at: XYZ, normal: XYZ, within: number, beside = settings.beside, found: number[] = []) {
+    this.search(at, normal, within, beside, found)
+    return found
+  }
+
+  private search([x, y, z]: XYZ, normal: XYZ | null, within: number, beside: number, found?: number[]) {
     const v = settings.voxel
     const reach = Math.ceil(Math.max(within, beside) / v)
-    const [i, j, k] = [Math.floor(x / v), Math.floor(y / v), Math.floor(z / v)]
-    const axes: number[] = []
-    for (const [axis, share] of [a, -a, b, -b, c, -c].entries()) if (share > 0.2) axes.push(axis)
-    const s = this.sums
-    const found: number[] = []
-    for (let di = -reach; di <= reach; di++)
-      for (let dj = -reach; dj <= reach; dj++)
-        for (let dk = -reach; dk <= reach; dk++) {
-          const [ex, ey, ez] = [(i + di + 0.5) * v - x, (j + dj + 0.5) * v - y, (k + dk + 0.5) * v - z]
-          const off = ex * a + ey * b + ez * c
-          if (Math.abs(off) > within + v || ex * ex + ey * ey + ez * ez - off * off > (beside + v) ** 2) continue
-          for (const axis of axes) {
-            const n = this.index.get(this.key(i + di, j + dj, k + dk, axis))
-            if (n === undefined) continue
-            const at = 8 * n
-            const count = s[at + 7]
-            const [px, py, pz] = [s[at] / count - x, s[at + 1] / count - y, s[at + 2] / count - z]
+    const i = Math.floor(x / v),
+      j = Math.floor(y / v),
+      k = Math.floor(z / v)
+    const a = normal?.[0] ?? 0,
+      b = normal?.[1] ?? 0,
+      c = normal?.[2] ?? 0
+    const axes = normal
+      ? (a > 0.2 ? 1 : a < -0.2 ? 2 : 0) |
+        (b > 0.2 ? 4 : b < -0.2 ? 8 : 0) |
+        (c > 0.2 ? 16 : c < -0.2 ? 32 : 0)
+      : 63
+    const s = this.sums,
+      cells = this.cells
+    const firstI = Math.floor((i - reach) / span),
+      lastI = Math.floor((i + reach) / span)
+    const firstJ = Math.floor((j - reach) / span),
+      lastJ = Math.floor((j + reach) / span)
+    const firstK = Math.floor((k - reach) / span),
+      lastK = Math.floor((k + reach) / span)
+    if (![firstI, firstJ, firstK, lastI, lastJ, lastK].every(Number.isSafeInteger)) return false
+    for (let bx = firstI; bx <= lastI; bx++) {
+      const minI = Math.max(i - reach, bx * span),
+        maxI = Math.min(i + reach, bx * span + span - 1)
+      for (let by = firstJ; by <= lastJ; by++) {
+        const minJ = Math.max(j - reach, by * span),
+          maxJ = Math.min(j + reach, by * span + span - 1)
+        for (let bz = firstK; bz <= lastK; bz++) {
+          const minK = Math.max(k - reach, bz * span),
+            maxK = Math.min(k + reach, bz * span + span - 1)
+          for (let n = this.heads[this.slot(bx, by, bz)]; n >= 0; n = cells[5 * n + 4]) {
+            const m = 5 * n
+            if (
+              !(cells[m + 3] & axes) ||
+              cells[m] < minI ||
+              cells[m] > maxI ||
+              cells[m + 1] < minJ ||
+              cells[m + 1] > maxJ ||
+              cells[m + 2] < minK ||
+              cells[m + 2] > maxK
+            )
+              continue
+            const at = 8 * n,
+              count = s[at + 7]
+            if (!normal) {
+              if (Math.hypot(s[at] / count - x, s[at + 1] / count - y, s[at + 2] / count - z) < within)
+                return true
+              continue
+            }
+            const px = s[at] / count - x,
+              py = s[at + 1] / count - y,
+              pz = s[at + 2] / count - z
             const away = px * a + py * b + pz * c
-            if (Math.abs(away) > within || px * px + py * py + pz * pz - away * away > beside * beside) continue
+            if (Math.abs(away) > within || px * px + py * py + pz * pz - away * away > beside * beside)
+              continue
+            const ex = (cells[m] + 0.5) * v - x,
+              ey = (cells[m + 1] + 0.5) * v - y,
+              ez = (cells[m + 2] + 0.5) * v - z
+            const off = ex * a + ey * b + ez * c
+            if (Math.abs(off) > within + v || ex * ex + ey * ey + ez * ez - off * off > (beside + v) ** 2)
+              continue
             const long = Math.hypot(s[at + 3], s[at + 4], s[at + 5]) || 1
-            if (s[at + 3] * a + s[at + 4] * b + s[at + 5] * c > settings.same * long) found.push(n)
+            if (s[at + 3] * a + s[at + 4] * b + s[at + 5] * c > settings.same * long) {
+              if (!found) return true
+              found.push(n)
+            }
           }
         }
-    return found
+      }
+    }
+    return false
   }
 }
 
@@ -222,8 +306,8 @@ export function looked(parts: Part[], x: XYZ, normal: XYZ | null, spare: number 
 type Evidence = { parts: Part[]; surfaces: Surfaces; spare: number }
 
 function judge({ parts, surfaces, spare }: Evidence, at: XYZ, normal: XYZ, within: number, both = false): number {
-  if (surfaces.near(at, normal, within + spare).length) return cellIs.seen
-  if (both && surfaces.near(at, normal.map((v) => -v) as XYZ, within + spare).length) return cellIs.seen
+  if (surfaces.has(at, normal, within + spare)) return cellIs.seen
+  if (both && surfaces.has(at, normal.map((v) => -v) as XYZ, within + spare)) return cellIs.seen
   const { past, met } = looked(parts, at, normal)
   return past > met ? cellIs.open : cellIs.unseen
 }
@@ -326,7 +410,7 @@ function wallFaces(evidence: Evidence, wall: HomeWall, floor: number, massing: M
       let count = 0
       for (let at = low.at + planCell / 2; at < high.at; at += planCell) {
         const [x, z] = onWall(wall, at)
-        count += Number(evidence.surfaces.near([x, y, z], [normal[0], 0, normal[1]], settings.onWall + evidence.spare).length > 0)
+        count += Number(evidence.surfaces.has([x, y, z], [normal[0], 0, normal[1]], settings.onWall + evidence.spare))
       }
       if (count < 3) break
       last = y + planCell / 2
@@ -419,7 +503,7 @@ function legsOf({ surfaces, spare }: Evidence, thing: Solid & { id: string }, bo
     const [x, z] = [from[0] + u[0] * s + v[0] * t, from[1] + u[1] * s + v[1] * t]
     const heights = Array.from({ length: Math.max(1, Math.floor((top - bottom - 0.1) / 0.1)) }, (_, k) => bottom + 0.1 + k * 0.1)
     const sides: XYZ[] = [[u[0], 0, u[1]], [-u[0], 0, -u[1]], [v[0], 0, v[1]], [-v[0], 0, -v[1]]]
-    const met = heights.filter((y) => sides.some((side) => surfaces.near([x, y, z], side, 0.1 + spare, 0.1).length)).length
+    const met = heights.filter((y) => sides.some((side) => surfaces.has([x, y, z], side, 0.1 + spare, 0.1))).length
     if (met < 0.5 * heights.length) return null
     return sides.map((normal, k) => {
       const run = k < 2 ? sides[2] : sides[0]
@@ -438,7 +522,7 @@ function leafFace({ surfaces, spare }: Evidence, n: number, [a, b]: [Flat, Flat]
   return [normal, other].flatMap((facing, side) => {
     const far = side ? normal : other
     const face = quad(`door-${n + 1}`, 'door', [a[0], floor, a[1]], [u, long], [up, settings.leafHigh], facing, paint.door, (at) =>
-      surfaces.near(at, facing, settings.onBlock + spare).length ? cellIs.seen : surfaces.near(at, far, settings.onBlock + spare).length ? cellIs.back : cellIs.open,
+      surfaces.has(at, facing, settings.onBlock + spare) ? cellIs.seen : surfaces.has(at, far, settings.onBlock + spare) ? cellIs.back : cellIs.open,
     )
     const { cells, columns, rows } = face
     smooth(cells, columns, rows)
@@ -486,11 +570,21 @@ export function boxOf(thing: Pick<Solid, 'corners'>) {
   return { from: a, u: axis(b, wide), v: axis(d, deep), wide, deep }
 }
 
-export function within(thing: Solid, [x, y, z]: XYZ, by: number) {
+export function insideBox(thing: Solid) {
   const { from, u, v, wide, deep } = boxOf(thing)
-  const away: Flat = [x - from[0], z - from[1]]
-  const [s, t] = [flatDot(away, u), flatDot(away, v)]
-  return s > -by && s < wide + by && t > -by && t < deep + by && y > thing.bottom - by && y < thing.top + by
+  const { bottom, top } = thing
+  return (at: XYZ, by: number) => {
+    if (!(at[1] > bottom - by && at[1] < top + by)) return false
+    const dx = at[0] - from[0],
+      dz = at[2] - from[1]
+    const s = dx * u[0] + dz * u[1]
+    const t = dx * v[0] + dz * v[1]
+    return s > -by && s < wide + by && t > -by && t < deep + by
+  }
+}
+
+export function within(thing: Solid, at: XYZ, by: number) {
+  return insideBox(thing)(at, by)
 }
 
 type Entry = { at: XYZ; normal: XYZ }
@@ -844,7 +938,7 @@ export function buildMassing(storey: Storey, surfaces: Surfaces, cloud: RoomClou
     faces.push(
       flat(level.y, up, 'floor', (at, k) => {
         if (levelOf[k] !== n && !(level === main && levelOf[k] < 0)) return cellIs.open
-        if (surfaces.near(at, up, settings.onFloor + evidence.spare).length) return cellIs.seen
+        if (surfaces.has(at, up, settings.onFloor + evidence.spare)) return cellIs.seen
         return level === main && (room[k] >= 0 || shown.includes(grid.state[k])) && looked(parts, at, up).past === 0
           ? cellIs.unseen
           : cellIs.open
@@ -860,23 +954,30 @@ export function buildMassing(storey: Storey, surfaces: Surfaces, cloud: RoomClou
   }
   massing.ceiling = ceilings.length > 0
   for (const y of ceilings)
-    faces.push(flat(y, down, 'ceiling', (at) => (surfaces.near(at, down, settings.onWall + evidence.spare).length ? cellIs.seen : cellIs.open)))
+    faces.push(flat(y, down, 'ceiling', (at) => (surfaces.has(at, down, settings.onWall + evidence.spare) ? cellIs.seen : cellIs.open)))
   const kept = things.filter((thing) => !taken(thing))
   const owned = kept.map((): Entry[] => [])
   const free: Entry[] = []
-  const boxes = kept.map((thing) => ({ ...thing, bottom: thing.standing ? Math.max(floor, thing.bottom) + 0.05 : thing.bottom - 0.02 }))
+  const boxes = kept.map((thing) => insideBox({ ...thing, bottom: thing.standing ? Math.max(floor, thing.bottom) + 0.05 : thing.bottom - 0.02 }))
+  const allBoxes = things.map(insideBox)
   for (let n = 0; n < surfaces.count; n++) {
     const entry = surfaces.entry(n)
     let own = false
-    for (const [k, box] of boxes.entries()) {
-      if (!within(box, entry.at, 0.04)) continue
+    for (let k = 0; k < boxes.length; k++) {
+      if (!boxes[k](entry.at, 0.04)) continue
       own = true
       if (!nearWall(storey, entry, 0.05, 0.8)) owned[k].push(entry)
     }
-    if (!own && !things.some((thing) => within(thing, entry.at, 0.08))) free.push(entry)
+    if (!own && !allBoxes.some((inside) => inside(entry.at, 0.08))) free.push(entry)
   }
   const extra = unlisted(storey, free, floor)
-  const every = [...kept.map((thing, n) => ({ thing, entries: owned[n], listed: true })), ...extra.map((thing) => ({ thing, entries: free.filter(({ at }) => within(thing, at, 0.04)), listed: false }))]
+  const every = [
+    ...kept.map((thing, n) => ({ thing, entries: owned[n], listed: true })),
+    ...extra.map((thing) => {
+      const owns = insideBox(thing)
+      return { thing, entries: free.filter(({ at }) => owns(at, 0.04)), listed: false }
+    }),
+  ]
   for (const { thing, entries, listed } of every) {
     const { wide, deep } = boxOf(thing)
     const tall = thing.top - thing.bottom
@@ -886,11 +987,14 @@ export function buildMassing(storey: Storey, surfaces: Surfaces, cloud: RoomClou
     }
     const steps = stepsOf(thing, entries)
     const same = steps.main.top === thing.top && steps.main.corners === thing.corners
-    const inOthers = every.filter((other) => other.thing !== thing && footprint(other.thing) < footprint(thing)).map((other) => other.thing)
+    const inOthers = every
+      .filter((other) => other.thing !== thing && footprint(other.thing) < footprint(thing))
+      .map((other) => insideBox(other.thing))
     const on = every.some((other) => other.thing !== thing && Math.abs(other.thing.top - thing.bottom) < 0.1 && thing.corners.every(([x, z]) => within({ ...other.thing, bottom: -Infinity, top: Infinity }, [x, 0, z], 0.1)))
-    const alone = on || (same && thing.outline?.length) ? [] : entries.filter(({ at }) => !inOthers.some((other) => within(other, at, 0.02)))
+    const alone = on || (same && thing.outline?.length) ? [] : entries.filter(({ at }) => !inOthers.some((inside) => inside(at, 0.02)))
     const pieces = alone.length ? piecesOf(evidence, thing, alone) : null
-    const nearest = alone.map(({ at }) => (pieces ?? []).findIndex((piece) => within({ ...piece, bottom: -Infinity, top: Infinity }, at, 0.05)))
+    const footprints = (pieces ?? []).map((piece) => insideBox({ ...piece, bottom: -Infinity, top: Infinity }))
+    const nearest = footprints.length ? alone.map(({ at }) => footprints.findIndex((inside) => inside(at, 0.05))) : []
     const made = pieces?.map((piece, k) => stepsOf(piece, alone.filter((_, n) => nearest[n] === k))) ?? [steps]
     const [{ main }] = made
     const others = made.slice(1).map((one) => one.main)
@@ -918,14 +1022,15 @@ function coloursOf(things: Solid[], { positions: p, colors, radii }: RoomCloud) 
   const boxes = things.map((thing) => {
     const xs = thing.corners.map((c) => c[0])
     const zs = thing.corners.map((c) => c[1])
-    return [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)]
+    return { bounds: [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)], contains: insideBox(thing) }
   })
   const every = Math.max(1, Math.floor(radii.length / 200000))
   for (let i = 0; i < radii.length; i += every) {
     const at: XYZ = [p[3 * i], p[3 * i + 1], p[3 * i + 2]]
-    for (const [n, box] of boxes.entries()) {
+    for (let n = 0; n < boxes.length; n++) {
+      const { bounds: box, contains } = boxes[n]
       if (at[0] < box[0] || at[0] > box[1] || at[2] < box[2] || at[2] > box[3]) continue
-      if (at[1] < things[n].bottom + 0.03 || !within(things[n], at, 0.02)) continue
+      if (at[1] < things[n].bottom + 0.03 || !contains(at, 0.02)) continue
       for (let k = 0; k < 3; k++) sums[n][k] += colors[3 * i + k]
       sums[n][3]++
     }
@@ -966,7 +1071,7 @@ export function hatched(x: number, y: number, is: number, width: number, base: A
   return is === cellIs.worked ? [248, 236, 222] : [0, 1, 2].map((k) => 0.8 * hatching.paper[k] + 0.2 * base[k])
 }
 
-export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 'faces'>): Simple {
+function projectFaces(camera: PerspectiveCamera, faces: Face[]) {
   const { detail } = settings
   const big = resized(camera, camera.width * detail, camera.height * detail)
   const { width, height, pose: m, near } = big
@@ -976,6 +1081,10 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
   const face = new Int32Array(total).fill(-1)
   const cell = new Uint8Array(total)
   const eye: XYZ = [m[12], m[13], m[14]]
+  const rightward = m.slice(0, 3)
+  const upward = m.slice(4, 7)
+  const back = m.slice(8, 11)
+  const linear = (axis: XYZ) => [dot(rightward, axis) / fx, dot(upward, axis) / fy, -dot(back, axis)]
   for (const [n, f] of faces.entries()) {
     const toEye = eye.map((v, k) => v - f.corner[k]) as XYZ
     const front = dot(toEye, f.normal)
@@ -988,7 +1097,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
       [0, f.high],
     ].map(([s, t]) => {
       const d = [0, 1, 2].map((k) => f.corner[k] + f.u[k] * s + f.v[k] * t - eye[k])
-      return [dot(m.slice(0, 3), d), dot(m.slice(4, 7), d), -dot(m.slice(8, 11), d)]
+      return [dot(rightward, d), dot(upward, d), -dot(back, d)]
     })
     const ring: number[][] = []
     for (const [k, a] of corners.entries()) {
@@ -1002,20 +1111,30 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
     if (ring.length < 3) continue
     const xs = ring.map(([a, , d]) => cx + (fx * a) / d)
     const ys = ring.map(([, b, d]) => cy - (fy * b) / d)
-    const [y0, y1] = [Math.max(0, Math.ceil(Math.min(...ys) - 0.5)), Math.min(height - 1, Math.floor(Math.max(...ys) + 0.5))]
-    const linear = (axis: XYZ) => [dot(m.slice(0, 3), axis) / fx, dot(m.slice(4, 7), axis) / fy, -dot(m.slice(8, 11), axis)]
+    const [y0, y1] = [
+      Math.max(0, Math.ceil(Math.min(...ys) - 0.5)),
+      Math.min(height - 1, Math.floor(Math.max(...ys) + 0.5)),
+    ]
+    if (y1 < y0 || Math.max(...xs) < -1 || Math.min(...xs) > width) continue
     const [ln, lu, lv] = [linear(f.normal), linear(f.u), linear(f.v)]
     const [eu, ev] = [dot(toEye, f.u), dot(toEye, f.v)]
     for (let y = y0; y <= y1; y++) {
       let [left, right] = [Infinity, -Infinity]
       for (let k = 0; k < xs.length; k++) {
         const j = (k + 1) % xs.length
-        const [low, high] = [Math.min(ys[k], ys[j]), Math.max(ys[k], ys[j])]
+        const low = Math.min(ys[k], ys[j]),
+          high = Math.max(ys[k], ys[j])
         if (high < y - 1 || low > y + 1) continue
-        const run = high - low
-        const spots = run < 1e-6 ? [xs[k], xs[j]] : [y - 1, y + 1].map((v) => xs[k] + ((xs[j] - xs[k]) * (Math.min(high, Math.max(low, v)) - ys[k])) / (ys[j] - ys[k]))
-        left = Math.min(left, ...spots)
-        right = Math.max(right, ...spots)
+        let a = xs[k]
+        let b = xs[j]
+        if (high - low >= 1e-6) {
+          const dx = xs[j] - xs[k]
+          const dy = ys[j] - ys[k]
+          a = xs[k] + (dx * (Math.max(low, y - 1) - ys[k])) / dy
+          b = xs[k] + (dx * (Math.min(high, y + 1) - ys[k])) / dy
+        }
+        left = Math.min(left, a, b)
+        right = Math.max(right, a, b)
       }
       const last = Math.min(width - 1, Math.floor(right + 1))
       const ry = cy - y
@@ -1027,7 +1146,8 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
         const s = eu + d * (lu[0] * rx + lu[1] * ry + lu[2])
         const t = ev + d * (lv[0] * rx + lv[1] * ry + lv[2])
         if (s < 0 || t < 0 || s >= f.wide || t >= f.high) continue
-        const is = f.cells[Math.floor((t * f.rows) / f.high) * f.columns + Math.floor((s * f.columns) / f.wide)]
+        const is =
+          f.cells[Math.floor((t * f.rows) / f.high) * f.columns + Math.floor((s * f.columns) / f.wide)]
         if (!is) continue
         depth[at] = d
         face[at] = n
@@ -1035,19 +1155,55 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
       }
     }
   }
-  const lights = faces.map(({ normal, both }) => 0.86 + 0.13 * (both ? Math.abs(dot(normal, sun)) : dot(normal, sun)))
+  return { width, depth, face, cell }
+}
+
+const solid = (is: number) =>
+  is !== cellIs.open && is !== cellIs.unseen && is !== cellIs.worked && is !== cellIs.back
+
+function majority(a: number, b: number, c: number, d: number) {
+  if (a === b || a === c || a === d) return a
+  if (b === c || b === d) return b
+  return c === d ? c : a
+}
+
+function visible(camera: PerspectiveCamera, samples: ReturnType<typeof projectFaces>) {
+  const { width, height } = camera
+  const { width: wide, cell, face, depth: distances } = samples
+  const depth = new Float32Array(width * height)
+  const on = new Int32Array(depth.length)
+  const is = new Uint8Array(depth.length)
+  for (let y = 0, to = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, to++) {
+      const a = (y * wide + x) * settings.detail
+      const b = a + wide
+      depth[to] = Math.min(distances[a], distances[a + 1], distances[b], distances[b + 1])
+      on[to] = solid(cell[a]) ? face[a] : -1
+      is[to] = majority(cell[a], cell[a + 1], cell[b], cell[b + 1]) || cellIs.unseen
+    }
+  }
+  return { width, height, depth, on, is }
+}
+
+export function measureMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 'faces'>) {
+  return visible(camera, projectFaces(camera, faces))
+}
+
+export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 'faces'>): Simple {
+  const { detail } = settings
+  const samples = projectFaces(camera, faces)
+  const { width, depth, face, cell } = samples
+  const total = depth.length
+  const lights = faces.map(
+    ({ normal, both }) => 0.86 + 0.13 * (both ? Math.abs(dot(normal, sun)) : dot(normal, sun)),
+  )
   const out: Simple = {
-    width: camera.width,
-    height: camera.height,
+    ...visible(camera, samples),
     rgba: new Uint8Array(4 * camera.width * camera.height),
-    depth: new Float32Array(camera.width * camera.height).fill(Infinity),
-    is: new Uint8Array(camera.width * camera.height),
     plain: new Uint8Array(3 * camera.width * camera.height),
     mixed: new Uint8Array(camera.width * camera.height),
     block: new Uint8Array(camera.width * camera.height),
-    on: new Int32Array(camera.width * camera.height).fill(-1),
   }
-  const solid = (is: number) => is !== cellIs.open && is !== cellIs.unseen && is !== cellIs.worked && is !== cellIs.back
   const creased = (a: number, b: number) => {
     if (b >= total || face[a] === face[b]) return false
     if (face[a] < 0 || face[b] < 0) return solid(cell[face[a] < 0 ? b : a])
@@ -1056,11 +1212,15 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
     return apart || dot(faces[face[a]].normal, faces[face[b]].normal) < 0.95
   }
   const tones = faces.map(({ rgb }, n) => rgb.map((v) => Math.min(255, v * lights[n])))
-  const tints: Record<number, number[]> = { [cellIs.window]: [0.86, 0.96, 1.06], [cellIs.door]: [0.94, 0.86, 0.76] }
+  const tints: Record<number, number[]> = {
+    [cellIs.window]: [0.86, 0.96, 1.06],
+    [cellIs.door]: [0.94, 0.86, 0.76],
+  }
   const colourOf = (at: number, x: number, y: number): readonly number[] => {
     const is = cell[at]
     const n = face[at]
-    if (!solid(is)) return hatched(x, y, is || cellIs.unseen, out.width, n >= 0 ? tones[n].map((v) => v * 0.86) : undefined)
+    if (!solid(is))
+      return hatched(x, y, is || cellIs.unseen, out.width, n >= 0 ? tones[n].map((v) => v * 0.86) : undefined)
     const tint = tints[is]
     return tint ? faces[n].rgb.map((v, c) => Math.min(255, v * lights[n] * tint[c])) : tones[n]
   }
@@ -1070,6 +1230,7 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
       const to = y * out.width + x
       let [r, g, b] = [0, 0, 0]
       let known = -1
+      let nearest = -1
       let rgb: readonly number[] = tones[0]
       for (let k = 0; k < 4; k++) {
         const bx = x * detail + (k & 1)
@@ -1081,24 +1242,17 @@ export function drawMassing(camera: PerspectiveCamera, { faces }: Pick<Massing, 
         r += rgb[0] * line
         g += rgb[1] * line
         b += rgb[2] * line
-        if (depth[at] < out.depth[to]) out.depth[to] = depth[at]
+        if (nearest < 0 && face[at] >= 0) nearest = at
       }
-      const nearest = four.find((at) => face[at] >= 0)
-      if (solid(cell[four[0]])) out.on[to] = face[four[0]]
-      out.block[to] = Number(nearest !== undefined && faces[face[nearest]].of === 'block')
-      if (nearest !== undefined) for (let c = 0; c < 3; c++) out.plain[3 * to + c] = tones[face[nearest]][c]
-      let most = cell[four[0]]
-      let votes = 0
-      for (const at of four) {
-        let own = 0
-        for (const other of four) own += Number(cell[other] === cell[at])
-        if (own > votes) {
-          most = cell[at]
-          votes = own
-        }
+      if (nearest >= 0) {
+        out.block[to] = Number(faces[face[nearest]].of === 'block')
+        for (let c = 0; c < 3; c++) out.plain[3 * to + c] = tones[face[nearest]][c]
       }
-      out.mixed[to] = Number(four.every((at) => face[at] >= 0 && face[at] === face[four[0]]) && four.some((at) => solid(cell[at]) !== solid(cell[four[0]])))
-      out.is[to] = most || cellIs.unseen
+      const n = face[four[0]]
+      if (n >= 0 && n === face[four[1]] && n === face[four[2]] && n === face[four[3]]) {
+        const first = solid(cell[four[0]])
+        for (let k = 1; k < 4; k++) if (solid(cell[four[k]]) !== first) out.mixed[to] = 1
+      }
       out.rgba[4 * to] = Math.round(r / 4)
       out.rgba[4 * to + 1] = Math.round(g / 4)
       out.rgba[4 * to + 2] = Math.round(b / 4)

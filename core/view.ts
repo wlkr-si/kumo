@@ -172,10 +172,13 @@ async function cellSize(scan: Scan) {
 const clouds = new WeakMap<Scan, Promise<RoomCloud>>()
 
 export function roomCloud(scan: Scan, options?: Parameters<typeof readCloud>[1]) {
-  if (options) return readCloud(scan, options)
+  return options ? readCloud(scan, options) : sharedCloud(scan, () => readCloud(scan))
+}
+
+export function sharedCloud(scan: Scan, build: () => Promise<RoomCloud>) {
   let cloud = clouds.get(scan)
   if (!cloud) {
-    cloud = readCloud(scan)
+    cloud = build()
     clouds.set(scan, cloud)
     cloud.catch(() => clouds.delete(scan))
   }

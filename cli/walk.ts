@@ -1,20 +1,25 @@
+import { fork } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdir, readFile } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { extname, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { isMainThread } from 'node:worker_threads'
 import { photo } from '../core/capture.ts'
 import { drawStation, drawStrip, showsWorked, type PathPlan, pathPlan, type Sheet, type Told } from '../core/drawwalk.ts'
-import type { HomeThing, Part, Storey } from '../core/home.ts'
+import type { HomeThing, Storey } from '../core/home.ts'
 import { boxOf } from '../core/massing.ts'
 import type { Flat } from '../core/plan.ts'
 import { ink } from '../core/drawplan.ts'
 import { sizedTo, uprightCamera } from '../core/overlay.ts'
 import type { Document } from '../core/proposal.ts'
 import { sampleReference, Refusal } from '../core/recording.ts'
-import { roomCloud } from '../core/view.ts'
+import { roomCloud, type RoomCloud, sharedCloud } from '../core/view.ts'
 import {
   buildScene,
+  withAdditions,
   cellSized,
   evidenceAt,
   findRoutes,
@@ -47,7 +52,7 @@ import {
 } from '../core/walk.ts'
 import { drawMarks } from './draw.ts'
 import { exists, fileRefusal, readReference, requireOutputFolder, type ScanFile, withScan } from './files.ts'
-import { loadHome } from './home.ts'
+import { loadHome, requireCurrent } from './home.ts'
 import { cachedPage, data, inert, place as placeFile, show } from './open.ts'
 import { listPlaces, places } from './places.ts'
 import { showProposal } from './proposal.ts'
@@ -117,20 +122,117 @@ async function readLayout(members: Member[], { parts }: Storey, { room, proposal
   throw last as Refusal
 }
 
-let kept: { key: string; scenes: Promise<Scene[]> } | null = null
+type WalkSource = Source & Pick<ScanFile, 'path' | 'stamp'>
 
-function scenesFor(key: string, storey: Storey, sources: Source[], layouts: Layout[]) {
+const cloudFlag = '--cloud-for-parent'
+type CloudRequest = Pick<WalkSource, 'path' | 'stamp'> & { recordingId: string }
+
+async function cloudForParent() {
+  const [request] = (await once(process, 'message')) as [CloudRequest]
+  const cloud = await withScan(request.path, ({ opened, scan, stamp }) => {
+    if (stamp !== request.stamp || opened.recordingId !== request.recordingId)
+      throw new Refusal(
+        'recording_changed',
+        'The file changed while Kumo was reading it. Try again.',
+        'invalid',
+      )
+    return roomCloud(scan)
+  })
+  process.send?.(cloud, () => process.disconnect())
+}
+
+function readApart(request: CloudRequest) {
+  return new Promise<RoomCloud>((resolve, reject) => {
+    const child = fork(fileURLToPath(import.meta.url), ['walk', cloudFlag], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      execArgv: ['--max-semi-space-size=4'],
+      serialization: 'advanced',
+    })
+    child.once('message', (value) => resolve(value as RoomCloud))
+    child.once('error', reject)
+    child.once('exit', () => reject(new Error('The cloud reader stopped.')))
+    child.send(request, (error) => {
+      if (error) {
+        child.kill()
+        reject(error)
+      }
+    })
+  })
+}
+
+function cloudApart({ path, stamp, part, scan }: WalkSource) {
+  return sharedCloud(scan, async () => {
+    try {
+      return await readApart({ path, stamp, recordingId: part.recordingId })
+    } catch {
+      await requireCurrent({ path, stamp })
+      return roomCloud(scan, {})
+    }
+  })
+}
+
+async function readClouds(sources: WalkSource[]) {
+  const together =
+    sources.length > 1 &&
+    isMainThread &&
+    availableParallelism() >= 4 &&
+    process.availableMemory() >= 6 * 2 ** 30
+  const ready = []
+  for (let i = 0; i < sources.length; i++) {
+    const first = sources[i],
+      second = sources[i + 1]
+    if (!together || !second || first.scan.frames.length < 120 || second.scan.frames.length < 120) {
+      ready.push({ ...first, cloud: await roomCloud(first.scan) })
+      continue
+    }
+    const [a, b] = await Promise.allSettled([cloudApart(first), roomCloud(second.scan)])
+    if (a.status === 'rejected') throw a.reason
+    if (b.status === 'rejected') throw b.reason
+    ready.push({ ...first, cloud: a.value }, { ...second, cloud: b.value })
+    i++
+  }
+  return ready
+}
+
+type Kept = {
+  key: string
+  now: Promise<Scene>
+  proposed?: { key: string; scene: Promise<Scene> }
+}
+
+let kept: Kept | null = null
+
+const sceneKey = (inputs: unknown[]) => createHash('sha256').update(JSON.stringify(inputs)).digest('hex')
+
+async function scenesFor(key: string, storey: Storey, sources: WalkSource[], layouts: Layout[]) {
+  let ready: ReturnType<typeof readClouds> | undefined
+  const build = async (changes: Layout[]) => {
+    ready ??= readClouds(sources)
+    return buildScene(storey, await ready, changes)
+  }
   if (kept?.key !== key) {
-    const scenes = (async () => {
-      const now = await buildScene(storey, sources, [])
-      return layouts.length ? [now, await buildScene(storey, sources, layouts)] : [now]
-    })()
-    kept = { key, scenes }
-    scenes.catch(() => {
-      if (kept?.key === key) kept = null
+    const now = build([])
+    kept = { key, now }
+    now.catch(() => {
+      if (kept?.now === now) kept = null
     })
   }
-  return kept.scenes
+  const base = kept
+  const now = await base.now
+  if (!layouts.length) return [now]
+  const additions = withAdditions(now, layouts)
+  if (additions) return [now, additions]
+  const revision = sceneKey(
+    layouts.map((l) => [l.part.recordingId, l.proposal.id, l.alternative.id, l.revision, l.document]),
+  )
+  if (base.proposed?.key !== revision) {
+    const scene = build(layouts)
+    base.proposed = { key: revision, scene }
+    scene.catch(() => {
+      if (base.proposed?.scene === scene) base.proposed = undefined
+    })
+  }
+  return [now, await base.proposed.scene]
 }
 
 type Walk = {
@@ -233,16 +335,19 @@ async function openWalk<T>(ask: WalkAsk, seconds: number | undefined, use: (walk
   for (const one of asks) layouts.push(await readLayout(members, storey, one))
   const paths = storey.parts.map((part) => (members.find((m) => m.recordingId === part.recordingId) as Member).path)
   return withAll(paths, async (files) => {
-    const sources: Source[] = []
-    for (const [n, { opened, scan }] of files.entries()) {
-      const part: Part = storey.parts[n]
-      if (opened.recordingId !== part.recordingId) throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
-      sources.push({ part, opened, scan, cloud: await roomCloud(scan) })
-    }
+    const sources: WalkSource[] = files.map((file, n) => {
+      const part = storey.parts[n]
+      const member = members.find((m) => m.recordingId === part.recordingId)
+      if (file.opened.recordingId !== part.recordingId || file.stamp !== member?.stamp)
+        throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
+      return { ...file, part }
+    })
     const recordings = storey.parts.map((p) => ({ recordingId: p.recordingId, name: p.name, mark: marks.get(p.recordingId) ?? '', transform: p.placement.transform }))
     const made = layouts.map((l) => ({ recordingId: l.part.recordingId, proposal: l.proposal.id, alternative: l.alternative.id, revision: l.revision }))
-    const key = createHash('sha256').update(JSON.stringify([recordings, made])).digest('hex')
+    const inputs = sources.map(({ stamp, part }) => [stamp, part.placement])
+    const key = sceneKey([recordings, inputs, storey.rooms.map((room) => [room.id, room.number])])
     const scenes = await scenesFor(key, storey, sources, layouts)
+    await Promise.all(members.map(requireCurrent))
     const along = () => {
       const found = path as NonNullable<typeof path>
       const plain = stationsAlong(storey, scenes[0], found)
@@ -671,6 +776,7 @@ function readProposed(text: string): ProposedAsk {
 }
 
 export async function walk(argv: string[]) {
+  if (process.send && argv[0] === cloudFlag) return cloudForParent()
   const { values, positionals } = parse(argv)
   const saved = values.ref === undefined ? undefined : await readReference(values.ref, 'a walk reference')
   if (!positionals.length && saved === undefined) throw invalid(help)
