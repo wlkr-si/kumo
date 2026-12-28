@@ -8,6 +8,8 @@ import {
   detailLens,
   detailPick,
   detailProjection,
+  surfacesFor,
+  type DetailSurfaces,
   type DetailPick,
   type DetailView,
 } from '../core/detailview.ts'
@@ -38,6 +40,10 @@ async function start() {
   const info = gltf.parser.json.extras.kumo as DetailInfo
   const originalFrame = info.anchor.photo
   const context = 'context' in info ? info.context : null
+  const initial = JSON.parse(get('initial').textContent ?? '') as DetailView
+  const surroundings = gltf.scene.children.find((node) => node.userData.surfaces === 'surroundings')
+  const controls = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-surfaces]'))
+  let surfaces = surfacesFor(info, initial.surfaces)
   const choices = [originalFrame, ...info.sources.filter((s) => s.frame !== originalFrame.frame)].sort(
     (a, b) => a.frame - b.frame,
   )
@@ -78,6 +84,11 @@ async function start() {
   scene.add(gltf.scene, new T.HemisphereLight(0xfafdf8, 0xbbc8ce, 0.87), light)
   const lift = new T.Vector3(-0.62, 0.88, 0.18)
   const marker = get('mark')
+  const firstHit = () =>
+    ray.intersectObjects(
+      gltf.scene.children.filter((child) => child.visible),
+      true,
+    )[0]
   function draw() {
     if (look === 'photo') return
     light.position.copy(camera.position).sub(orbit.target).normalize().add(lift)
@@ -88,7 +99,7 @@ async function start() {
     const xy = p.clone().project(camera)
     if (Math.abs(xy.x) > 1 || Math.abs(xy.y) > 1 || Math.abs(xy.z) > 1) return
     ray.setFromCamera(new T.Vector2(xy.x, xy.y), camera)
-    const front = ray.intersectObject(gltf.scene, true)[0]
+    const front = firstHit()
     if (!front || front.point.distanceTo(p) > info.surface.cellMetres * 2) return
     marker.hidden = false
     marker.style.left = `${50 * (xy.x + 1)}%`
@@ -100,6 +111,7 @@ async function start() {
   const snapshot = () => ({
     id: info.id,
     scope: info.scope ?? 'detail',
+    ...(surfaces ? { surfaces, hiddenTriangles: hiddenCount() } : {}),
     look,
     frame: frame.frame,
     point: structuredClone(point),
@@ -128,9 +140,7 @@ async function start() {
     draw()
     return snapshot()
   }
-  const initial = JSON.parse(get('initial').textContent ?? '') as DetailView
-  function home() {
-    const view = initial
+  function home(view: DetailView = initial) {
     const eye = new T.Vector3(...view.eye),
       target = new T.Vector3(...view.target)
     const fit = Math.max(1, 1.16 / camera.aspect)
@@ -199,9 +209,24 @@ async function start() {
     }
   }
 
+  function hiddenCount() {
+    return surfaces === 'nearby' && context?.nearby ? info.surface.triangles - context.nearby.triangles : 0
+  }
   function update() {
     const hasPhoto = !point || !!point.photo
     const viewing = look === 'photo'
+    if (surroundings) {
+      surroundings.visible = surfaces === 'all'
+      get('layers').hidden = viewing
+      for (const b of controls) b.setAttribute('aria-pressed', String(b.dataset.surfaces === surfaces))
+      const count = hiddenCount()
+      get('omitted').hidden = !count
+      if (count)
+        text(
+          'omitted',
+          `Nearby hides ${count.toLocaleString('en-US')} triangles. All surfaces and the saved GLB include them.`,
+        )
+    }
     for (const b of looks) {
       b.setAttribute('aria-pressed', String(b.dataset.look === look))
       b.disabled = b.dataset.look === 'photo' && !hasPhoto
@@ -248,12 +273,17 @@ async function start() {
     }
     draw()
   }
-  async function select(next: { look?: Look; frame?: number; enlarged?: boolean }) {
+  async function select(next: {
+    look?: Look
+    frame?: number
+    enlarged?: boolean
+    surfaces?: DetailSurfaces
+  }) {
     if (
       !next ||
       typeof next !== 'object' ||
       Array.isArray(next) ||
-      Object.keys(next).some((k) => !['look', 'frame', 'enlarged'].includes(k))
+      Object.keys(next).some((k) => !['look', 'frame', 'enlarged', 'surfaces'].includes(k))
     )
       return invalid()
     const choice = next.frame === undefined ? frame : choices.find((f) => f.frame === next.frame)
@@ -266,7 +296,20 @@ async function start() {
       return invalid()
     if (next.frame === undefined && point && !point.photo && mode === 'photo')
       return fail('unpainted', 'Clear the point or select another frame to see a photo.')
-    const refresh = choice !== frame || !!(next.frame !== undefined && point && !point.photo)
+    let layer = surfaces
+    if (next.surfaces !== undefined) {
+      try {
+        layer = surfacesFor(info, next.surfaces)
+      } catch (error) {
+        if (error instanceof Refusal) return { error: error.issue }
+        throw error
+      }
+    }
+    const refresh =
+      (layer !== surfaces && !!point) ||
+      choice !== frame ||
+      !!(next.frame !== undefined && point && !point.photo)
+    surfaces = layer
     if (refresh) {
       point = null
       frame = choice
@@ -290,10 +333,15 @@ async function start() {
   async function reset() {
     point = null
     frame = originalFrame
-    await select({ look: 'colour' })
+    await select({ look: 'colour', surfaces: initial.surfaces })
     home()
     await photo()
     return snapshot()
+  }
+  async function fit() {
+    if (!context) return fail('not_room', 'Open a room model to fit the room view.')
+    await select({ look: look === 'photo' ? 'colour' : look })
+    return home(surfaces === 'all' ? context.all : info.camera)
   }
   async function focus() {
     if (!context) return fail('not_room', 'Open a room model to face the starting point.')
@@ -311,7 +359,7 @@ async function start() {
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= w || y >= h)
       return fail('outside_view', 'Choose a point in the canvas using CSS pixels from the top left.')
     ray.setFromCamera(new T.Vector2((2 * x) / w - 1, 1 - (2 * y) / h), camera)
-    const hit = ray.intersectObject(gltf.scene, true)[0]
+    const hit = firstHit()
     const piece = hit && pieces.find((p) => p.mesh === hit.object)
     if (!hit?.face || !piece) {
       if (point) await clear()
@@ -342,6 +390,8 @@ async function start() {
   }
   const toggle = () => select({ look: look === 'photo' ? prior : 'photo' })
   for (const b of looks) b.onclick = () => select({ look: b.dataset.look as Look })
+  for (const b of controls) b.onclick = () => select({ surfaces: b.dataset.surfaces as DetailSurfaces })
+  get('fit').onclick = fit
   get('zoom').onclick = toggle
   get('large').onclick = () => fullSize(!get('large').hasAttribute('data-enlarged'))
   get('reset').onclick = reset
@@ -445,6 +495,7 @@ async function start() {
       clear,
       reset,
       focus,
+      fit,
       setCamera: change,
       save,
     },

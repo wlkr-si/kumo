@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { samePick } from '../core/size.ts'
 import { photo, type XYZ, type Scan } from '../core/capture.ts'
+import { checkSurfaces, surfacesFor } from '../core/detailview.ts'
 import { detailPicture } from '../core/drawdetail.ts'
 import { Refusal } from '../core/select.ts'
 import type { Pixel } from '../core/upright.ts'
@@ -20,6 +21,7 @@ import { encodeTexture, readPixels } from './draw.ts'
 import { exists, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 
 export type DetailOptions = {
+  surfaces?: string
   eye?: XYZ
   target?: XYZ
   fov?: number
@@ -66,10 +68,13 @@ async function paintGroups(groups: Patch[], paint: (index: number, patch: Patch)
 }
 
 function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, options: DetailOptions) {
+  const surfaces = surfacesFor(info, options.surfaces)
+  const camera = surfaces === 'all' && 'context' in info ? info.context.all : info.camera
   const view = {
-    eye: options.eye ?? info.camera.eye,
-    target: options.target ?? info.camera.target,
-    fov: options.fov ?? info.camera.fov,
+    eye: options.eye ?? camera.eye,
+    target: options.target ?? camera.target,
+    fov: options.fov ?? camera.fov,
+    ...(surfaces ? { surfaces } : {}),
   }
   return detailPicture(info, geometry, groups, view, options.probes ?? [])
 }
@@ -79,6 +84,7 @@ export async function buildDetail(
   request: DetailRequest,
   options: DetailOptions = {},
 ) {
+  checkSurfaces(request.scope, options.surfaces)
   const retain = !!scanIdleMs()
   const last = retain ? recent.get(scan) : undefined
   if (
@@ -126,7 +132,7 @@ export async function buildDetail(
 }
 
 const help =
-  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
+  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
@@ -145,12 +151,12 @@ async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDet
   const {
     glb,
     info,
-    view: { eye, target, fov },
+    view: { eye, target, fov, surfaces },
   } = result
   const originals: string[] = []
   const frames = new Set([info.pixel.frame, ...info.sources.map((s) => s.frame)])
   for (const frame of frames) originals.push(data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
-  const start = `<script id="initial" type="application/json">${inert({ eye, target, fov })}</script>`
+  const start = `<script id="initial" type="application/json">${inert({ eye, target, fov, surfaces })}</script>`
   return template.replace(slot, () => [start, data('detail-data', glb), ...originals].join('\n'))
 }
 
@@ -219,6 +225,7 @@ function parse(argv: string[]) {
       options: {
         pixel: text,
         scope: text,
+        surfaces: text,
         radius: text,
         picture: text,
         page: text,
@@ -246,6 +253,7 @@ export async function detail(argv: string[]) {
   )
   const { result } = await renderDetail(input, request, {
     model,
+    surfaces: v.surfaces,
     page: v.page,
     picture: v.picture,
     eye: v.eye === undefined ? undefined : (numbers(v.eye, 3) as XYZ),

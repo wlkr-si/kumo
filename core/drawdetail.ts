@@ -4,6 +4,7 @@ import type { Patch } from './detailmap.ts'
 import type { DetailInfo } from './detailmodel.ts'
 import { detailLens, detailPick, detailProjection, type DetailView, photoPosition } from './detailview.ts'
 import { Refusal } from './recording.ts'
+import { faceNormals } from './geometry.ts'
 import { visibleTriangles } from './render.ts'
 import type { Pixel } from './upright.ts'
 
@@ -27,15 +28,20 @@ export function detailPicture(
       )
   const large = resized(camera, width * 2, height * 2)
   const { positions, support, conflicts } = geometry
-  const indices = new Uint32Array(geometry.indices.length)
+  const nearby = view.surfaces === 'nearby' && 'context' in info ? info.context.nearby : null
+  const indices = new Uint32Array(nearby ? nearby.triangles * 3 : geometry.indices.length)
   const layer = new Uint8Array(indices.length / 3)
   let n = 0
   for (const [i, group] of groups.entries()) {
     const start = n
-    for (const j of group.indices) indices[n++] = group.vertices[j]
+    const count = nearby ? group.nearbyIndices : group.indices.length
+    for (let j = 0; j < count; j++) indices[n++] = group.vertices[group.indices[j]]
     layer.fill(i, start / 3, n / 3)
   }
-  const { source, depth } = visibleTriangles(large, { positions, indices })
+  const mesh = { positions, indices }
+  const normals = faceNormals(mesh)
+  const { source, depth } = visibleTriangles(large, mesh, normals)
+  const centre = probes.length ? visibleTriangles(camera, mesh, normals) : null
   const values = new Uint16Array(3 * width * height)
   const next = new Int32Array(depth.length)
   const heads = new Int32Array(groups.length).fill(-1)
@@ -93,13 +99,10 @@ export function detailPicture(
     }
   }
   function probe([x, y]: Pixel) {
-    const top = 2 * (y * large.width + x)
-    const at = [top, top + 1, top + large.width, top + large.width + 1].reduce((a, b) =>
-      depth[a] < depth[b] ? a : b,
-    )
-    const face = source[at]
-    if (face < 0) return { x, y, point: null }
-    const position = placeAt(large, at % large.width, Math.floor(at / large.width), depth[at])
+    const at = y * width + x
+    if (!centre || centre.source[at] < 0) return { x, y, point: null }
+    const face = centre.source[at]
+    const position = placeAt(camera, x, y, centre.depth[at])
     const frame = groups[layer[face]].texture?.source ?? null
     const corners = [indices[3 * face], indices[3 * face + 1], indices[3 * face + 2]]
     return {
@@ -124,6 +127,7 @@ export function detailPicture(
       pixels: { width, height, rgba },
       view: {
         ...view,
+        ...(view.surfaces ? { hiddenTriangles: nearby ? info.surface.triangles - nearby.triangles : 0 } : {}),
         width,
         height,
         visibleFraction: visible / depth.length,

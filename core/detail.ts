@@ -203,6 +203,37 @@ async function detailFrames(scan: Scan, { pixel, radiusMetres: radius, scope = '
   }
 }
 
+function nearbySurfaces(geometry: ReturnType<typeof reconstruct>, centre: XYZ, target: XYZ) {
+  const { positions, indices, local, step } = geometry
+  if (!local || local.frames.length < 3) return null
+  const { vertices, frames } = local
+  const x = target[0] - centre[0],
+    y = target[1] - centre[1],
+    z = target[2] - centre[2]
+  const lengthSquared = x * x + y * y + z * z
+  for (let v = 0; v < vertices.length; v++) {
+    if (vertices[v]) continue
+    const dx = positions[3 * v] - centre[0],
+      dy = positions[3 * v + 1] - centre[1],
+      dz = positions[3 * v + 2] - centre[2]
+    const t = (dx * x + dy * y + dz * z) / lengthSquared
+    if (
+      (dx - x) ** 2 + (dy - y) ** 2 + (dz - z) ** 2 < 0.18 ** 2 ||
+      (t >= 0 && (dx - t * x) ** 2 + (dy - t * y) ** 2 + (dz - t * z) ** 2 < (2 * step) ** 2)
+    )
+      vertices[v] = 1
+  }
+  const faces = new Uint8Array(indices.length / 3)
+  let count = 0
+  for (let i = 0; i < indices.length; i += 3) {
+    if (!(vertices[indices[i]] || vertices[indices[i + 1]] || vertices[indices[i + 2]])) continue
+    faces[i / 3] = 1
+    count++
+  }
+  if (count < 30 || count > faces.length * 0.95) return null
+  return { frames, faces, count }
+}
+
 export type DetailSurface = Awaited<ReturnType<typeof detailSurface>>
 
 export async function detailSurface(scan: Scan, request: DetailRequest) {
@@ -212,7 +243,7 @@ export async function detailSurface(scan: Scan, request: DetailRequest) {
     region.radius,
     region.frames,
     region.otherVisits,
-    region.scope === 'room' ? 32 : 22,
+    region.scope === 'room' ? region.anchor.frame : undefined,
   )
   if (geometry.indices.length < 90)
     throw new Refusal(
@@ -220,5 +251,6 @@ export async function detailSurface(scan: Scan, request: DetailRequest) {
       'Too little repeated depth here. Move the centre or try a larger radius.',
       'unavailable',
     )
-  return { ...region, geometry }
+  const nearby = nearbySurfaces(geometry, region.centre, region.anchor.world)
+  return { ...region, geometry, nearby }
 }

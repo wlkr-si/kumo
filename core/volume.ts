@@ -177,11 +177,55 @@ export function surfaceTolerance(step: number, range: number) {
   return 0.013 + 0.6 * step + 0.012 * range
 }
 
-function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
+function localViews(
+  centre: XYZ,
+  frames: ColourFrame[],
+  step: number,
+  distances: Float32Array,
+  hits: Uint8Array,
+  n: number,
+) {
+  const nearby = new Set<number>()
+  const mid = (n - 1) / 2
+  for (const { index, pose } of frames) {
+    const x = pose[12] - centre[0],
+      y = pose[13] - centre[1],
+      z = pose[14] - centre[2]
+    const length = Math.hypot(x, y, z)
+    if (length > Math.min(2.4, step * mid)) continue
+    let clear = true
+    for (let along = 0.12; along < length - 0.12; along += step * 0.5) {
+      const t = along / (length * step)
+      const i = Math.round(mid + x * t) + n * (Math.round(mid + y * t) + n * Math.round(mid + z * t))
+      if (hits[i] >= 2 && Math.abs(distances[i]) < step * 1.65) {
+        clear = false
+        break
+      }
+    }
+    if (clear) nearby.add(index)
+  }
+  return nearby
+}
+
+function observed(
+  mesh: ReturnType<typeof surface>,
+  frames: ColourFrame[],
+  nearby: Set<number> | null,
+  startingFrame?: number,
+) {
   const { positions: p, indices: t, step } = mesh
+  const local = nearby
+    ? {
+        frames: Array.from(nearby),
+        vertices: new Uint8Array(p.length / 3),
+        starting: new Uint8Array(p.length / 3),
+      }
+    : null
   const seen = new Uint8Array(p.length / 3),
     free = new Uint8Array(seen.length)
   for (const frame of frames) {
+    const here = nearby?.has(frame.index) ? local : null
+    const starting = frame.index === startingFrame
     const {
       pose: m,
       lens: [fx, fy, cx, cy],
@@ -200,8 +244,13 @@ function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
       if (u < 0 || u >= w || v < 0 || v >= h) continue
       const gap = d[u + v * w] - range
       const tolerance = surfaceTolerance(step, range)
-      if (Math.abs(gap) < tolerance) seen[i / 3]++
-      else if (gap > 1.35 * tolerance) free[i / 3]++
+      if (Math.abs(gap) < tolerance) {
+        seen[i / 3]++
+        if (here) {
+          here.vertices[i / 3] = 1
+          if (starting) here.starting[i / 3] = 1
+        }
+      } else if (gap > 1.35 * tolerance) free[i / 3]++
     }
   }
   const omit = new Uint8Array(seen.length)
@@ -217,6 +266,7 @@ function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
     ...mesh,
     indices: t.subarray(0, count),
     support: seen,
+    local,
     conflicts: free,
     removed: (t.length - count) / 3,
   }
@@ -227,8 +277,10 @@ export function reconstruct(
   radius: number,
   frames: ColourFrame[],
   otherVisits: Map<number, number>,
-  blocks: 22 | 32,
+  roomFrame?: number,
 ) {
+  const room = roomFrame !== undefined
+  const blocks = room ? 32 : 22
   const n = tile * blocks
   const total = n ** 3
   const step = (2 * radius) / (n - 1)
@@ -239,5 +291,6 @@ export function reconstruct(
   for (const frame of frames)
     integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1, blocks)
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
-  return observed(surface(corner, step, sums, hits, n), frames)
+  const nearby = room ? localViews(centre, frames, step, sums, hits, n) : null
+  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame)
 }

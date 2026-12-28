@@ -40,6 +40,13 @@
           <p id="detail-status" role="status">Opening the model…</p>
         </div>
         <div id="detail-guide">
+          <div id="layers" hidden>
+            <fieldset class="modes" aria-label="Room surfaces">
+              <button type="button" data-surfaces="nearby" aria-pressed="true">Nearby</button>
+              <button type="button" data-surfaces="all" aria-pressed="false">All surfaces</button>
+            </fieldset>
+            <button type="button" id="fit">Fit view</button>
+          </div>
           <span id="help">Drag to orbit · Scroll to zoom · Choose a point to inspect</span>
           <span id="legend" hidden><i></i>Repeated <i></i>Limited <i></i>Conflicting</span>
         </div>
@@ -76,6 +83,7 @@
             <dt>Triangles</dt><dd id="triangles"></dd>
           </dl>
           <p id="span" hidden></p>
+          <p id="omitted" hidden></p>
           <p id="cutoff" hidden>Other frames show a different surface here. Kumo kept the part of the recording around your selection.</p>
           <p>Grey areas lack a matching photo. Gaps have no surface. Check thin details in the original photo.</p>
         </div>

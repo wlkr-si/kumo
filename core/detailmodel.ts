@@ -1,8 +1,8 @@
 import type { Scan, XYZ } from './capture.ts'
-import { lookAt, overview, project } from './camera.ts'
+import { roomContext } from './detailroom.ts'
 import type { DetailSurface } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
-import { bounds, type Box } from './geometry.ts'
+import { bounds } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
 import { visibleTriangles } from './render.ts'
 import { uprightTurn } from './upright.ts'
@@ -75,56 +75,6 @@ function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
   return { photo, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
 }
 
-function roomContext(scan: Scan, { centre, anchor, frames, geometry }: DetailSurface, kept: Uint8Array) {
-  const { positions: p, support, indices, step } = geometry
-  const box: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-  const outline: XYZ[] = []
-  const stride = Math.max(1, Math.ceil(kept.length / 4096))
-  let count = 0
-  for (let i = 0; i < kept.length; i++) {
-    if (!kept[i]) continue
-    for (let j = 0; j < 3; j++) {
-      box[j] = Math.min(box[j], p[3 * i + j])
-      box[j + 3] = Math.max(box[j + 3], p[3 * i + j])
-    }
-    if (count++ % stride === 0) outline.push([p[3 * i], p[3 * i + 1], p[3 * i + 2]])
-  }
-  const focus = { eye: centre, target: anchor.world, fov: 55 }
-  const context = {
-    bounds: box,
-    firstTime: scan.frames[frames[0].index].time,
-    lastTime: scan.frames[frames[frames.length - 1].index].time,
-    focus,
-  }
-  const lens = { width: 160, height: 128, fov: 45 }
-  const azimuth = (Math.atan2(centre[0] - anchor.world[0], centre[2] - anchor.world[2]) * 180) / Math.PI
-  let best = 0
-  let camera = focus
-  for (const [turn, elevation] of [
-    [0, 38],
-    [35, 36],
-    [-35, 36],
-    [20, 54],
-    [-20, 54],
-  ]) {
-    const { eye, target } = overview(box, outline, lens, azimuth + turn, elevation)
-    const view = lookAt(eye, target, lens)
-    const { depth, source } = visibleTriangles(view, geometry)
-    const selected = project(view, anchor.world)
-    let score = 0
-    for (const face of source) if (face >= 0) score += support[indices[3 * face]] >= 2 ? 1 : 0.5
-    if (selected?.inside) {
-      const i = Math.round(selected.x) + Math.round(selected.y) * lens.width
-      if (Math.abs(depth[i] - selected.depth) < Math.max(0.06, step * 3)) score *= 1.5
-    }
-    if (score > best) {
-      best = score
-      camera = { eye, target, fov: lens.fov }
-    }
-  }
-  return { camera, context }
-}
-
 export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
   const { anchor, centre, radius, geometry, frames, conflicts } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
@@ -132,7 +82,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: room ? 3 : 2,
+    version: room ? 4 : 2,
     recordingId,
     pixel,
     radiusMetres: radius,
@@ -164,6 +114,10 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   if (room)
     notes.push(
       'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
+    )
+  if (model.nearby)
+    notes.push(
+      'The nearby view hides some surfaces. Use all surfaces to see the full reconstruction. Both parts are in the GLB.',
     )
   if (sources.some((source) => source.reduced))
     notes.push(
@@ -234,7 +188,8 @@ export function detailGLB(
     bufferViews: object[] = [],
     accessors: object[] = [],
     materials: object[] = [],
-    primitives: object[] = []
+    primitives: object[] = [],
+    surroundings: object[] = []
   const textures: object[] = [],
     images: object[] = []
   let length = 0
@@ -262,7 +217,7 @@ export function detailGLB(
     )
   }
   const { positions, support, conflicts } = model.geometry
-  for (const { vertices, indices, texture } of groups) {
+  for (const { vertices, indices, texture, nearbyIndices } of groups) {
     const p = new Float32Array(vertices.length * 3),
       counts = new Float32Array(vertices.length * 2)
     for (let i = 0; i < vertices.length; i++) {
@@ -296,16 +251,27 @@ export function detailGLB(
         extensions: { KHR_materials_unlit: {} },
         extras: texture?.source,
       }) - 1
-    primitives.push({ attributes, indices: add(indices, 1), material })
+    if (nearbyIndices)
+      primitives.push({ attributes, indices: add(indices.subarray(0, nearbyIndices), 1), material })
+    if (nearbyIndices < indices.length)
+      surroundings.push({ attributes, indices: add(indices.subarray(nearbyIndices), 1), material })
   }
+  const nodes = surroundings.length
+    ? [
+        { name: 'Nearby', mesh: 0, extras: { surfaces: 'nearby' } },
+        { name: 'Surroundings', mesh: 1, extras: { surfaces: 'surroundings' } },
+      ]
+    : [{ name: info.id, mesh: 0 }]
+  const meshes = [{ primitives }]
+  if (surroundings.length) meshes.push({ primitives: surroundings })
   return binaryScene(
     {
       asset: { version: '2.0', generator: 'kumo' },
       extensionsUsed: ['KHR_materials_unlit'],
       scene: 0,
-      scenes: [{ nodes: [0] }],
-      nodes: [{ name: info.id, mesh: 0 }],
-      meshes: [{ primitives }],
+      scenes: [{ nodes: nodes.map((node) => node.mesh) }],
+      nodes,
+      meshes,
       materials,
       textures,
       images,

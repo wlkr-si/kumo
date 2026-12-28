@@ -3,8 +3,27 @@ import type { XYZ } from './capture.ts'
 import type { TextureSource } from './detailmap.ts'
 import type { DetailInfo } from './detailmodel.ts'
 import { toUpright, type Pixel } from './upright.ts'
+import { Refusal } from './recording.ts'
 
-export type DetailView = { eye: XYZ; target: XYZ; fov: number }
+export const detailSurfaces = ['nearby', 'all'] as const
+export type DetailSurfaces = (typeof detailSurfaces)[number]
+export type DetailView = { eye: XYZ; target: XYZ; fov: number; surfaces?: DetailSurfaces }
+export function checkSurfaces(scope: string | undefined, requested?: string) {
+  if (requested !== undefined && (scope !== 'room' || (requested !== 'all' && requested !== 'nearby')))
+    throw new Refusal(
+      'bad_surfaces',
+      'For a room choose nearby or all surfaces. Omit surfaces for a close-up.',
+      'request',
+    )
+}
+
+export function surfacesFor(info: DetailInfo, requested?: string): DetailSurfaces | undefined {
+  checkSurfaces(info.scope, requested)
+  const context = 'context' in info ? info.context : null
+  if (!context) return undefined
+  return context.nearby && requested !== 'all' ? 'nearby' : 'all'
+}
+
 export const detailLens = { width: 1120, height: 840, near: 0.05, far: 100 }
 export function detailProjection(view: DetailView) {
   return lookAt(view?.eye, view?.target, { ...detailLens, fov: view?.fov })
