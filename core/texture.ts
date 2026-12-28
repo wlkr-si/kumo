@@ -68,21 +68,28 @@ function scores(
 function choose(all: Uint8Array[], limit: number) {
   const best = new Uint8Array(all[0].length)
   const chosen: number[] = []
+  const candidates = all.map((values, index) => ({ values, index, bound: values.length * 255 }))
   for (let n = 0; n < limit; n++) {
     let winner = -1,
       gain = 0
-    for (let i = 0; i < all.length; i++) {
-      if (chosen.includes(i)) continue
-      const scores = all[i]
+    candidates.sort((a, b) => b.bound - a.bound || a.index - b.index)
+    for (const candidate of candidates) {
+      const { values, index, bound } = candidate
+      if (bound < gain || (bound === gain && index > winner)) break
       let total = 0
-      for (let j = 0; j < scores.length; j++) total += Math.max(0, scores[j] - best[j])
-      if (total > gain) {
-        winner = i
+      for (let j = 0; j < values.length; j++) total += Math.max(0, values[j] - best[j])
+      candidate.bound = total
+      if (total > gain || (total === gain && index < winner)) {
+        winner = index
         gain = total
       }
     }
     if (winner < 0 || gain < best.length * 0.12) break
     chosen.push(winner)
+    candidates.splice(
+      candidates.findIndex((c) => c.index === winner),
+      1,
+    )
     for (let j = 0; j < best.length; j++) best[j] = Math.max(best[j], all[winner][j])
   }
   return chosen

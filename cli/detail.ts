@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { availableParallelism } from 'node:os'
 import { readFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -15,7 +16,7 @@ import { detailSurface, type DetailRequest, type DetailSurface } from '../core/d
 import { patches, type Patch } from '../core/detailmap.ts'
 import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
 import { exposure, texels } from '../core/texels.ts'
-import { encodeTexture, readPhotograph } from './draw.ts'
+import { encodeTexture, readPixels } from './draw.ts'
 import { exists, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 
 export type DetailOptions = {
@@ -37,6 +38,32 @@ type Ready = {
   colours: Map<number, Uint8Array>
 }
 const recent = new WeakMap<Scan, Ready>()
+
+async function paintGroups(groups: Patch[], paint: (index: number, patch: Patch) => Promise<void>) {
+  let pixels = 0
+  for (const { texture } of groups) {
+    if (!texture) continue
+    const { imageWidth, imageHeight } = texture.source
+    pixels = Math.max(pixels, imageWidth * imageHeight)
+  }
+  const limit = process.availableMemory() >= 4 * 2 ** 30 ? Math.floor(10_000_000 / pixels) : 1
+  const count = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2), limit))
+  const queue = groups.entries()
+  const failures: { index: number; error: unknown }[] = []
+  async function run() {
+    for (const [index, patch] of queue) {
+      if (failures.length) return
+      try {
+        await paint(index, patch)
+      } catch (error) {
+        failures.push({ index, error })
+        return
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: count }, run))
+  if (failures.length) throw failures.sort((a, b) => a.index - b.index)[0].error
+}
 
 function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, options: DetailOptions) {
   const view = {
@@ -71,13 +98,13 @@ export async function buildDetail(
   const photos = new Map<number, Uint8Array>()
   const colours = new Map<number, Uint8Array>()
   let budget = retain ? 96 * 1024 * 1024 : 0
-  for (const [index, { texture, indices }] of groups.entries()) {
-    if (!texture) continue
+  await paintGroups(groups, async (index, { texture, indices }) => {
+    if (!texture) return
     const { source } = texture
     const balance = balances.get(source)
     if (!balance) throw new Error(`Missing colour adjustment for frame ${source.frame}`)
     const bytes = await photo(scan, scan.frames[source.frame])
-    const raw = await readPhotograph(bytes)
+    const raw = await readPixels(bytes)
     const picture = texels(raw, texture, indices, balance)
     preview.tint(index, picture)
     photos.set(source.frame, await encodeTexture(picture))
@@ -86,7 +113,7 @@ export async function buildDetail(
       budget -= packed.byteLength
       colours.set(index, packed)
     }
-  }
+  })
   const glb = detailGLB(info, model, groups, photos)
   if (budget > glb.byteLength * 2 && scanIdleMs()) recent.set(scan, { info, geometry, groups, glb, colours })
   return { info, glb, reused: false, ...preview.finish() }

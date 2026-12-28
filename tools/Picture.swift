@@ -602,6 +602,10 @@ func encode(
 do {
   let input = FileHandle.standardInput.readDataToEndOfFile()
   let args = CommandLine.arguments
+  if args.count == 2 && args[1] == "--pixels" {
+    FileHandle.standardOutput.write(try pixels(input))
+    exit(0)
+  }
   if args.count == 4 && ["--texture", "--preview"].contains(args[1]) {
     guard let w = Int(args[2]), let h = Int(args[3]),
       w > 0, h > 0, w <= 20_000_000, h <= 20_000_000 / w, input.count == 4 * w * h,

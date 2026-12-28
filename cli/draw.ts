@@ -4,6 +4,7 @@ import { type Drawing, drawingSpec } from '../core/drawing.ts'
 import type { PictureSpec } from '../core/picture.ts'
 import { Refusal } from '../core/select.ts'
 import type { Photograph } from '../core/strand.ts'
+import type { PhotoRows } from '../core/texels.ts'
 
 type PanelRect = { x: number; y: number; width: number; height: number }
 type PictureOutput = { width: number; height: number; panels: PanelRect[]; jpeg?: string }
@@ -13,27 +14,38 @@ export const drawPicture = (spec: PictureSpec) => runHelper(spec)
 export const drawMarks = (drawing: Drawing, out?: string, most?: number) =>
   runHelper({ drawing: drawingSpec(drawing), out, most })
 
-export function readPhotograph(jpeg: Uint8Array): Promise<Photograph> {
+export function readPixels(jpeg: Uint8Array): Promise<PhotoRows> {
   const helper = fileURLToPath(new URL('./kumo-picture', import.meta.url))
   return new Promise((resolve, reject) => {
-    const child = execFile(helper, [], { encoding: 'buffer', maxBuffer: 1 << 28 }, (error, stdout) => {
-      if (error || stdout.length < 12) {
-        reject(new Refusal('decode_failed', 'A photograph in this scan could not be decoded.', 'invalid'))
-        return
-      }
-      const [width, height, row] = [0, 4, 8].map((at) => stdout.readUInt32LE(at))
-      const rgb = new Uint8Array(3 * width * height)
-      for (let y = 0, to = 0; y < height; y++)
-        for (let x = 0, from = 12 + y * row; x < width; x++, from += 4) {
-          rgb[to++] = stdout[from]
-          rgb[to++] = stdout[from + 1]
-          rgb[to++] = stdout[from + 2]
+    const child = execFile(
+      helper,
+      ['--pixels'],
+      { encoding: 'buffer', maxBuffer: 1 << 28 },
+      (error, stdout) => {
+        const [width, height, stride] =
+          stdout.length < 12 ? [] : [0, 4, 8].map((at) => stdout.readUInt32LE(at))
+        if (error || !width || !height || stride < 4 * width || stride * height !== stdout.length - 12) {
+          reject(new Refusal('decode_failed', 'A photograph in this scan could not be decoded.', 'invalid'))
+          return
         }
-      resolve({ width, height, rgb })
-    })
+        resolve({ width, height, stride, rgba: stdout.subarray(12) })
+      },
+    )
     child.stdin?.on('error', () => {})
-    child.stdin?.end(JSON.stringify({ photograph: Buffer.from(jpeg).toString('base64') }))
+    child.stdin?.end(jpeg)
   })
+}
+
+export async function readPhotograph(jpeg: Uint8Array): Promise<Photograph> {
+  const { width, height, stride, rgba } = await readPixels(jpeg)
+  const rgb = new Uint8Array(3 * width * height)
+  for (let y = 0, to = 0; y < height; y++)
+    for (let x = 0, from = y * stride; x < width; x++, from += 4) {
+      rgb[to++] = rgba[from]
+      rgb[to++] = rgba[from + 1]
+      rgb[to++] = rgba[from + 2]
+    }
+  return { width, height, rgb }
 }
 
 export function encodeTexture(

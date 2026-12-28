@@ -1,7 +1,9 @@
 import { type Scan, observations } from './capture.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
 import { Refusal } from './recording.ts'
-import type { Photograph, RGB } from './strand.ts'
+import type { RGB } from './strand.ts'
+
+export type PhotoRows = { width: number; height: number; stride: number; rgba: Uint8Array }
 
 type Join = { x: number; y: number; rgb: RGB; vertex: number }
 type Balance = { cols: number; rows: number; rgb: Float32Array }
@@ -97,8 +99,13 @@ export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
   return result
 }
 
+const padding = 24
+const opaqueBlack = new Uint32Array(Uint8Array.of(0, 0, 0, 255).buffer)[0]
+
 function visible({ left, top, width: w, height: h }: TextureSource, xy: Float32Array, indices: Uint32Array) {
   const mask = new Uint8Array(w * h)
+  const first = new Int32Array(h).fill(w)
+  const last = new Int32Array(h).fill(-1)
   for (let j = 0; j < indices.length; j += 3) {
     const a = 2 * indices[j],
       b = 2 * indices[j + 1],
@@ -114,38 +121,57 @@ function visible({ left, top, width: w, height: h }: TextureSource, xy: Float32A
     const low = Math.max(0, Math.ceil(Math.min(x, bx, cx))),
       high = Math.min(w - 1, Math.floor(Math.max(x, bx, cx)))
     const bottom = Math.min(h - 1, Math.floor(Math.max(y, by, cy)))
-    for (let v = Math.max(0, Math.ceil(Math.min(y, by, cy))); v <= bottom; v++)
+    for (let v = Math.max(0, Math.ceil(Math.min(y, by, cy))); v <= bottom; v++) {
+      first[v] = Math.min(first[v], low)
+      last[v] = Math.max(last[v], high)
       for (let u = low; u <= high; u++) {
         const s = ((u - x) * (cy - y) - (v - y) * (cx - x)) / area
         const t = ((v - y) * (bx - x) - (u - x) * (by - y)) / area
         if (s >= 0 && t >= 0 && s + t <= 1) mask[v * w + u] = 1
       }
+    }
   }
-  return mask
+  return { mask, first, last }
 }
 
-function extend(rgba: Uint8Array, mask: Uint8Array, w: number, h: number) {
+function extend(rgba: Uint8Array, spans: ReturnType<typeof visible>, w: number, h: number) {
+  const { mask, first, last } = spans
   const colour = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h)
-  const grow = (start: number, dir: number) => {
-    for (let row = 0, i = start; row < h; row++) {
-      for (let col = 0; col < w; col++, i += dir) {
+  const leftEdge = new Int32Array(h)
+  const rightEdge = new Int32Array(h)
+  for (let y = 0; y < h; y++) {
+    let low = w,
+      high = -1
+    for (let v = Math.max(0, y - padding); v <= Math.min(h - 1, y + padding); v++) {
+      low = Math.min(low, first[v])
+      high = Math.max(high, last[v])
+    }
+    leftEdge[y] = Math.max(0, low - padding)
+    rightEdge[y] = Math.min(w - 1, high + padding)
+  }
+  const grow = (dir: number) => {
+    for (let row = 0; row < h; row++) {
+      const y = dir > 0 ? row : h - 1 - row
+      const length = rightEdge[y] - leftEdge[y] + 1
+      let i = y * w + (dir > 0 ? leftEdge[y] : rightEdge[y])
+      for (let col = 0; col < length; col++, i += dir) {
         if (mask[i] === 1) continue
         const left = col ? mask[i - dir] : 0
         const above = row ? mask[i - w * dir] : 0
         const horizontal = !above || (!!left && left <= above)
         const distance = horizontal ? left : above
-        if (!distance || distance > 24 || (mask[i] && mask[i] <= distance + 1)) continue
+        if (!distance || distance > padding || (mask[i] && mask[i] <= distance + 1)) continue
         mask[i] = distance + 1
         colour[i] = colour[i - dir * (horizontal ? 1 : w)]
       }
     }
   }
-  grow(0, 1)
-  grow(w * h - 1, -1)
+  grow(1)
+  grow(-1)
 }
 
 export function texels(
-  picture: Photograph,
+  picture: PhotoRows,
   texture: NonNullable<Patch['texture']>,
   indices: Uint32Array,
   balance: Balance,
@@ -158,31 +184,38 @@ export function texels(
       'A photo has a different size from its calibration. Choose a different recording.',
       'invalid',
     )
-  const mask = visible(source, xy, indices)
+  const spans = visible(source, xy, indices)
+  const { mask, first, last } = spans
   const rgba = new Uint8Array(width * height * 4)
+  new Uint32Array(rgba.buffer).fill(opaqueBlack)
   const { cols, rows, rgb } = balance
+  const offset = new Uint32Array(width)
+  const fraction = new Float64Array(width)
+  for (let x = 0; x < width; x++) {
+    const u = Math.max(0, ((x + left + 0.5) * cols) / imageWidth - 0.5)
+    offset[x] = Math.floor(u)
+    fraction[x] = u - offset[x]
+  }
   for (let y = 0; y < height; y++) {
     const v = Math.max(0, ((y + top + 0.5) * rows) / imageHeight - 0.5)
     const a = Math.floor(v),
       b = Math.min(rows - 1, a + 1),
       s = v - a
-    for (let x = 0; x < width; x++) {
+    for (let x = first[y]; x <= last[y]; x++) {
       const i = y * width + x
-      rgba[4 * i + 3] = 255
       if (!mask[i]) continue
-      const u = Math.max(0, ((x + left + 0.5) * cols) / imageWidth - 0.5)
-      const l = Math.floor(u),
+      const l = offset[x],
         r = Math.min(cols - 1, l + 1),
-        t = u - l
-      const j = 3 * ((y + top) * imageWidth + x + left)
+        t = fraction[x]
+      const j = (y + top) * picture.stride + (x + left) * 4
       for (let k = 0; k < 3; k++) {
         const topRow = rgb[3 * (a * cols + l) + k] * (1 - t) + rgb[3 * (a * cols + r) + k] * t
         const bottomRow = rgb[3 * (b * cols + l) + k] * (1 - t) + rgb[3 * (b * cols + r) + k] * t
-        const value = picture.rgb[j + k] + topRow * (1 - s) + bottomRow * s
+        const value = picture.rgba[j + k] + topRow * (1 - s) + bottomRow * s
         rgba[4 * i + k] = Math.max(0, Math.min(255, Math.round(value)))
       }
     }
   }
-  extend(rgba, mask, width, height)
+  extend(rgba, spans, width, height)
   return { width, height, rgba }
 }
