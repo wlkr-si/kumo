@@ -1,10 +1,11 @@
-import { transform, type Scan } from './capture.ts'
+import { type Scan, transform } from './capture.ts'
 import { cameraPath, continuous } from './crossing.ts'
+import type { Home } from './home.ts'
 import { compare, patches, rotate } from './overlap.ts'
 import { invert, multiply } from './places.ts'
-import { reframe, type CameraTrack } from './reframe.ts'
-import { trajectory, stop, type Stop } from './trajectory.ts'
-import { cameraPose, motionBreaks, walkSelection, type DepthFrame } from './walkframes.ts'
+import { type CameraTrack, reframe } from './reframe.ts'
+import { type Stop, stop, trajectory } from './trajectory.ts'
+import { cameraPose, type DepthFrame, motionBreaks, walkSelection } from './walkframes.ts'
 
 type Check = DepthFrame & { time: number }
 export type TrackInput = { recordingId: string; breaks: number[]; stops: Stop[]; checks: Check[] }
@@ -169,3 +170,20 @@ export function refine(group: number, walks: TrackInput[], pairs: Joined[]) {
   }
 }
 export type Refinement = ReturnType<typeof refine>
+
+export function refineGroup(home: Home, group: number, walks: TrackInput[]) {
+  const ids = new Set(walks.map((w) => w.recordingId))
+  const pairs = home.joins.flatMap(({ how, found }) =>
+    how === 'computed' && found?.walk && ids.has(found.from) && ids.has(found.to)
+      ? [{ from: found.from, to: found.to }]
+      : [],
+  )
+  return refine(group, walks, pairs)
+}
+
+export function describeRefinement({ tracks, ...r }: Refinement) {
+  return {
+    ...r,
+    tracks: tracks.map(({ recordingId, breaks, knots }) => ({ recordingId, breaks, frames: knots.length })),
+  }
+}

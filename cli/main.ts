@@ -45,6 +45,7 @@ import { picture } from './picture.ts'
 import { align } from './align.ts'
 import { changes, readings } from './changes.ts'
 import { home } from './home.ts'
+import { inspectModel, model } from './model.ts'
 import { walk } from './walk.ts'
 import { network } from './network.ts'
 import { plan } from './plan.ts'
@@ -98,6 +99,12 @@ const usage = [
   '  ./kumo revisit WALK [NEW.png|NEW.svg] [--view ID] [--json]     Check return visits and sudden shifts in a walk.',
   '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
   '          Give two long scans or their room IDs. Omit the output to list frame ranges. No mapping changes. See docs/align.md.',
+  '  ./kumo model PLACE|ROOM... NEW.glb [--page NEW.html [--previews]] [--picture NEW.png] [--json]',
+  '  ./kumo model-view MODEL.glb [NEW.png] [--page NEW.html] [--json]',
+  '          Both accept --floor N|all or --at RECORDING_ID,FRAME, --height cut|full, --probe X,Y,',
+  '          --look colour|shape|support, --eye X,Y,Z --target X,Y,Z and --fov DEG. On model, repeat',
+  '          --stop RECORDING_ID,FRAME,LABEL to name viewpoints. Revisit with --at LABEL. Inspect',
+  '          the same surfaces and depth sources offline. Gaps are unknown. See docs/model.md.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--page NEW.html [--previews] [--refine]] [--json]',
   '          Join recordings on a plan. SPOT is a room, a thing ID or X,Z. The optional offline 3D page',
   '          shows measured samples, storeys, sources and checked local fits. It never changes the plan.',
@@ -860,6 +867,8 @@ async function mcp(argv: string[]) {
 const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   open: openRoom,
   home,
+  model,
+  'model-view': inspectModel,
   overlap,
   revisit,
   network,

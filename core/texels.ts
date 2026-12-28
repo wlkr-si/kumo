@@ -1,7 +1,7 @@
-import { type Scan, observations } from './capture.ts'
+import { observations, type Scan } from './capture.ts'
 import { type Patch, photoScan, type TextureSource } from './detailmap.ts'
-import type { OtherWalk } from './roompair.ts'
 import { Refusal } from './recording.ts'
+import type { OtherWalk } from './roompair.ts'
 import type { RGB } from './strand.ts'
 
 export type PhotoRows = { width: number; height: number; stride: number; rgba: Uint8Array }
@@ -74,7 +74,16 @@ function field(
 }
 
 export async function exposure(scan: Scan, groups: Patch[], vertices: number, other?: OtherWalk) {
-  const profile = other ? paired : single
+  return balancePhotos(groups, vertices, (source) => photoScan(scan, source, other), !!other)
+}
+
+export async function balancePhotos(
+  groups: Patch[],
+  vertices: number,
+  recordingFor: (source: TextureSource) => Scan,
+  multiple: boolean,
+) {
+  const profile = multiple ? paired : single
   const count = new Uint8Array(vertices)
   const sums = new Float32Array(4 * vertices)
   const common = new Map<TextureSource, Join[]>()
@@ -82,7 +91,7 @@ export async function exposure(scan: Scan, groups: Patch[], vertices: number, ot
   for (const { vertices: ids, texture } of groups) {
     if (!texture) continue
     const { source, xy } = texture
-    const recording = photoScan(scan, source, other)
+    const recording = recordingFor(source)
     const f = recording.frames[source.frame]
     const { rgba } = await observations(recording, f)
     const joints: Join[] = []
@@ -231,8 +240,33 @@ export function texels(
   }
   extend(rgba, spans, width, height)
   if (source.reduced) {
-    const { width: w, height: h } = source.reduced
+    const { width: w, height: h, step } = source.reduced
     const out = new Uint8Array(w * h * 4)
+    if (step !== 2) {
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const x0 = x * step,
+            y0 = y * step
+          const x1 = Math.min(width, x0 + step),
+            y1 = Math.min(height, y0 + step)
+          let red = 0,
+            green = 0,
+            blue = 0
+          for (let v = y0; v < y1; v++)
+            for (let j = 4 * (v * width + x0), end = 4 * (v * width + x1); j < end; j += 4) {
+              red += rgba[j]
+              green += rgba[j + 1]
+              blue += rgba[j + 2]
+            }
+          const n = (x1 - x0) * (y1 - y0),
+            i = 4 * (y * w + x)
+          out[i] = Math.round(red / n)
+          out[i + 1] = Math.round(green / n)
+          out[i + 2] = Math.round(blue / n)
+          out[i + 3] = 255
+        }
+      return { width: w, height: h, rgba: out }
+    }
     for (let y = 0; y < h; y++) {
       const down = 2 * y + 1 < height ? 4 * width : 0
       for (let x = 0; x < w; x++) {

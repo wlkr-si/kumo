@@ -1,11 +1,11 @@
 import { transform } from './capture.ts'
 import { roomRadius } from './detail.ts'
 import { bounds } from './geometry.ts'
-import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
+import { depthUnits, type PointFrame, pointBytes } from './homepoints.ts'
 import { floorIndex, type HomePage, type HomePoint, type HomeSelection } from './homeview.ts'
 import { withinView } from './local.ts'
-import { reframe } from './reframe.ts'
 import { multiply } from './places.ts'
+import { reframe } from './reframe.ts'
 import { closeCrop, depthToStored, type Pixel, toUpright, uprightSize } from './upright.ts'
 import type { RoomPoints } from './view.ts'
 
@@ -267,56 +267,19 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
     const i = samples[index]
     const u = bytes[i],
       v = bytes[i + 1]
-    const pixel: Pixel = [u * frame.step, v * frame.step]
     const depthMetres = (bytes[i + 2] + bytes[i + 3] * 256) / depthUnits
-    const [fx, fy, cx, cy] = frame.lens
-    const recordingPosition = transform(
-      frame.pose,
-      (depthMetres * (u - cx)) / fx,
-      (depthMetres * (cy - v)) / fy,
-      -depthMetres,
-    )
-    const { turn, index: at } = frame
-    const size = uprightSize(frame, turn)
-    const stored = depthToStored(frame, pixel)
-    const original = toUpright(frame, turn, [
-      Math.min(frame.imageWidth - 1, Math.round(stored[0])),
-      Math.min(frame.imageHeight - 1, Math.round(stored[1])),
-    ])
-    const focal =
-      frame.step * Math.sqrt((fx * fy * frame.imageWidth * frame.imageHeight) / (frame.width * frame.height))
-    const zoom = closeCrop(size, original, focal / depthMetres)
-    const sampleId = `${recordingId}/depth/${at}`
-    const subject = { room: recordingId, pixel: { frame: at, x: original[0], y: original[1] } }
-    const distance = depthMetres * Math.hypot(1, (u - cx) / fx, (cy - v) / fy)
     const other = area && (area.from.recordingId === recordingId ? area.to : area.from)
-    return {
-      id: `${sampleId}/${pixel.join(',')}`,
-      sampleId,
-      group: choice.group,
-      placement: choice.placement,
-      view: choice.view,
+
+    return depthObservation(
       recordingId,
-      frame: at,
-      time: frame.time,
-      pixel,
+      frame,
+      u,
+      v,
       depthMetres,
-      recordingPosition,
-      photo: { sampleId: `${recordingId}/image/${at}`, pixel: original, size, turn },
-      lookCloser: { room: recordingId, frame: at, zoom },
-      findAngles: other ? { ...subject, inRoom: other.recordingId } : subject,
-      buildDetail: { ...subject, page: true },
-      buildRoom:
-        distance <= roomRadius.maximum
-          ? {
-              ...subject,
-              page: true,
-              scope: 'room',
-              ...(distance > roomRadius.usual ? { radiusMetres: roomRadius.maximum } : {}),
-            }
-          : null,
-      position: [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]],
-    }
+      [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]],
+      choice,
+      other,
+    )
   }
   function locate(id: string) {
     const key = address(id)
@@ -333,7 +296,12 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
   return { ok: true as const, cloud, count, available, observation, locate }
 }
 
-export function homeAngles(cloud: RoomPoints, stacked: boolean, source?: Source, picture?: number) {
+export function homeAngles(
+  cloud: Pick<RoomPoints, 'positions'>,
+  stacked: boolean,
+  source?: Source,
+  picture?: number,
+) {
   const p = cloud.positions
   let x = 0,
     z = 0,
@@ -357,4 +325,65 @@ export function homeAngles(cloud: RoomPoints, stacked: boolean, source?: Source,
       return { top, azimuth: (Math.atan2(m[8], m[10]) * 180) / Math.PI, elevation: 38 }
   }
   return stacked ? { top, azimuth: top - 19, elevation: 23 } : { top, azimuth: top - 29, elevation: 55 }
+}
+
+export function depthObservation(
+  recordingId: string,
+  frame: Omit<PointFrame, 'count'>,
+  u: number,
+  v: number,
+  depthMetres: number,
+  position: HomePoint['position'],
+  choice: Pick<HomeSelection, 'group' | 'placement' | 'view'>,
+  other?: { recordingId: string } | null,
+): HomePoint {
+  const pixel: Pixel = [u * frame.step, v * frame.step]
+  const [fx, fy, cx, cy] = frame.lens
+  const recordingPosition = transform(
+    frame.pose,
+    (depthMetres * (u - cx)) / fx,
+    (depthMetres * (cy - v)) / fy,
+    -depthMetres,
+  )
+  const { turn, index: at } = frame
+  const size = uprightSize(frame, turn)
+  const stored = depthToStored(frame, pixel)
+  const original = toUpright(frame, turn, [
+    Math.min(frame.imageWidth - 1, Math.round(stored[0])),
+    Math.min(frame.imageHeight - 1, Math.round(stored[1])),
+  ])
+  const focal =
+    frame.step * Math.sqrt((fx * fy * frame.imageWidth * frame.imageHeight) / (frame.width * frame.height))
+  const zoom = closeCrop(size, original, focal / depthMetres)
+  const sampleId = `${recordingId}/depth/${at}`
+  const subject = { room: recordingId, pixel: { frame: at, x: original[0], y: original[1] } }
+  const distance = depthMetres * Math.hypot(1, (u - cx) / fx, (cy - v) / fy)
+  return {
+    id: `${sampleId}/${pixel.join(',')}`,
+    sampleId,
+    group: choice.group,
+    placement: choice.placement,
+    view: choice.view,
+    recordingId,
+    frame: at,
+    time: frame.time,
+    pixel,
+    depthMetres,
+    recordingPosition,
+    photo: { sampleId: `${recordingId}/image/${at}`, pixel: original, size, turn },
+    lookCloser: { room: recordingId, frame: at, zoom },
+    findAngles: other ? { ...subject, inRoom: other.recordingId } : subject,
+    buildDetail: { ...subject, page: true },
+    buildRoom:
+      distance <= roomRadius.maximum
+        ? {
+            ...subject,
+            page: true,
+            scope: 'room',
+            ...(distance > roomRadius.usual ? { radiusMetres: roomRadius.maximum } : {}),
+          }
+        : null,
+
+    position,
+  }
 }

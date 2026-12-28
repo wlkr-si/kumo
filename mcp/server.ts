@@ -7,6 +7,8 @@ import { renderOverlap } from '../cli/overlap.ts'
 import { renderAngles } from '../cli/angles.ts'
 import { renderRevisit } from '../cli/revisit.ts'
 import { renderHome } from '../cli/home.ts'
+import { renderModel } from '../cli/model.ts'
+import { modelLooks } from '../core/modelview.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
 import { renderMoment } from '../cli/moment.ts'
@@ -857,6 +859,86 @@ function createServer() {
       attempt(async () => {
         const {jpeg, path: _, ...details} = await renderOverlap(await scanOf(from), await scanOf(to), view)
         return show('overlap', 'rendered', jpeg, details)
+      }),
+  )
+  const modelSpot = z.tuple([z.number(), z.number(), z.number()]).describe('Position in model metres, Y up.')
+  const modelFrame = { recordingId: z.string(), frame: z.int().min(0) }
+  const modelOptions = {
+    at: z
+      .union([z.string().min(1), z.strictObject(modelFrame)])
+      .optional()
+      .describe(
+        'Use a saved label or a camera from viewpoints or a depth example. Omit floor, eye and target.',
+      ),
+    floor: z
+      .int()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe('One-based floor, or null for all floors. Defaults to floor 1.'),
+    cut: z.boolean().optional().describe('Hide surfaces over 2.1 metres above each floor. Defaults to true.'),
+    look: z.enum(modelLooks).optional(),
+    eye: modelSpot.optional(),
+    target: modelSpot.optional(),
+    fov: z.number().optional(),
+    probes: z
+      .array(z.tuple([z.int(), z.int()]))
+      .max(100)
+      .optional(),
+    page: z.boolean().optional().describe('Save a private, self-contained viewer with the textured model.'),
+  }
+  server.registerTool(
+    'build_home_model',
+    {
+      description:
+        'Build one textured 3D model from connected depth recordings. Give place or rooms as in draw_home. Returns a rendered view and a private GLB in metres. Keep the id for inspect_home_model. Use colour for appearance and depth for shape. A gap means unknown. Use source measurements for fit.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        place: z.string().optional(),
+        rooms: z.array(room).min(1).max(12).optional(),
+        stops: z
+          .array(z.strictObject({ ...modelFrame, label: z.string().min(1).max(64) }))
+          .max(48)
+          .optional()
+          .describe(
+            'Name exact camera frames in the GLB and viewer. One label per frame. These names come from you, not from object recognition.',
+          ),
+        previews: z
+          .boolean()
+          .optional()
+          .describe(
+            'Include reduced camera views on the offline page, including surfaces beyond the cutaway.',
+          ),
+        ...modelOptions,
+      }),
+    },
+    ({ place, rooms, page, ...view }) =>
+      attempt(async () => {
+        const { result, image } = await renderModel(
+          { request: { place, rooms }, output: true },
+          { ...view, page: page || undefined, inline: true },
+        )
+        return show('model', 'rendered', image && Buffer.from(image).toString('base64'), result)
+      }),
+  )
+  server.registerTool(
+    'inspect_home_model',
+    {
+      description:
+        'Open a saved build_home_model result by id without reprocessing the scans. Choose a floor and look or a camera. Probe pixels in this 1280 by 800 view for an example of supporting depth, conflicting depth and the separate photo texture. Send lookCloser to look_closer. A depth example is at a nearby vertex. Missing surfaces cannot establish clearance.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        modelId: z.string(),
+        ...modelOptions,
+      }),
+    },
+    ({ modelId, page, ...view }) =>
+      attempt(async () => {
+        const { result, image } = await renderModel(
+          { modelId },
+          { ...view, page: page || undefined, inline: true },
+        )
+        return show('model', 'rendered', image && Buffer.from(image).toString('base64'), result)
       }),
   )
   server.registerTool(

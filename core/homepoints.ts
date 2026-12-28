@@ -1,6 +1,6 @@
 import type { Frame, Scan } from './capture.ts'
-import { uprightTurn, type Turn } from './upright.ts'
-import { cameraPose, depthFrame, walkSelection, type ColourFrame, type DepthFrame } from './walkframes.ts'
+import { type Turn, uprightTurn } from './upright.ts'
+import { type ColourFrame, cameraPose, type DepthFrame, depthFrame, walkSelection } from './walkframes.ts'
 
 export type PointFrame = Pick<ColourFrame, 'index' | 'lens' | 'pose'> &
   Pick<Frame, 'width' | 'height' | 'imageWidth' | 'imageHeight'> & {
@@ -14,7 +14,11 @@ const previewTile = 256
 const previewAcross = 8
 export const previewSize = previewTile * previewAcross
 
-export function previewLocation(source: number, number: number, frame: PointFrame) {
+export function previewLocation(
+  source: number,
+  number: number,
+  frame: Pick<PointFrame, 'width' | 'height' | 'step'>,
+) {
   const sheetSize = previewAcross * previewAcross
   return {
     id: `frames-${source}-${Math.floor(number / sheetSize)}`,

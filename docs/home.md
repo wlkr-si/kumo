@@ -12,6 +12,8 @@ Give a [place](places.md), or one or more rooms or scan paths. Without an output
 
 ## Inspect a 3D home offline
 
+To export one continuous surface, [build a textured home model](model.md). The point viewer below lets you compare the individual recordings and their placements.
+
 ```sh
 ./kumo home dist/home-1.kumo dist/home-2.kumo --page rooms.html --json
 ./kumo home dist/home-1.kumo dist/home-2.kumo --page evidence.html --previews --json
