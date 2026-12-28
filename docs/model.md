@@ -114,8 +114,20 @@ Use `--close-up` or pass `closeUp: true` to `check_home_model`. The extra check 
 - `closeUp.joint` counts these outcomes on the same patch. Only the four counts in `joint.within3cm` add up to `checked`. The three agreement counts overlap those four. Compare `shown.sample.patch.counts` and `closeUp.patch.counts` for gaps and the direction of errors. Both patches exclude the same unreliable readings.
 - Compare `shown.sample.patchByConfidence` with `closeUp.patchByConfidence` to see which sensor levels account for gaps and disagreements. `closeUp.point.confidence` is the camera flag at the ring.
 - `closeUp.otherViews` compares the reserved reading with nearby frames used to place and reconstruct the close-up. Each entry in `samples` gives the original depth ID, frame, time, depth pixel, sensor level and distance. `projectedDepthMetres` measures along the reserved camera axis. `differenceMetres` subtracts the reserved depth, so positive means farther away. The totals count readings within 3 cm, more than 8 cm nearer and more than 8 cm farther. The remaining readings lie between those bands.
-- Check `offsetCells` before interpreting a disagreement. Each source projects less than 1.5 sampled depth cells from the ring and may see a different surface at an edge. Those frames helped build the close-up. Count only the reserved camera as the check.
 - To inspect the close-up in 3D, use `shown.sample.measured.buildDetail` with `build_detail`. Its `id` should match `closeUp.detailId`. A comparison alone does not save a second GLB.
+
+### Can another unused view check the mark?
+
+Read `closeUp.crossCheck` when the comparison is available. Its last row in the picture uses the same additional cameras under all three panels. The counts say how many projected readings fall within 3 cm of the home, the close-up or the camera at the ring. More than one can match.
+
+Kumo considers other cameras reserved from both models in the same continuous stretch of the recording, up to 4 seconds before or after the mark. It inspects the 12 nearest in time, or all of them when fewer are available. For each, it projects reliable depths into the marked camera with the recorded poses. It picks the sample that lands closest to the ring, strictly under 1.5 depth cells away. Neither the model depths nor the reading at the ring influence that choice.
+
+- `available` counts eligible frames, `frames` lists the ones inspected and `noSampleFrames` lists those with no qualifying depth near the mark. The denominator is `samples.length`.
+- `within3cm.home`, `.detail` and `.sensor` count matches. Null means the surface is missing or there are no other readings to compare. Zero means there were readings and none matched.
+- Each sample includes `baselineMetres`, the distance between the two camera positions. A small move may give almost the same view. Read `offsetCells` as well. A small offset can put a ray on the other side of a desk edge.
+- For either `crossCheck.samples` or `otherViews.samples`, pass a sample's `lookCloser` to `look_closer` for the source picture. `photo.pixel` uses upright photo coordinates, while `pixel` is in the original depth grid. `differenceMetres` compares the projected reading with the reference in both groups.
+
+Only `crossCheck` uses additional reserved cameras. `otherViews` describes the frames that helped place and reconstruct the close-up. Keep these groups separate. All of them can share a tracking error or see a different surface. The extra check leaves the reconstruction, original comparison and patch counts unchanged.
 
 ### Does the ring sit on an outline?
 
