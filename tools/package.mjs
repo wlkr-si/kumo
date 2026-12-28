@@ -19,6 +19,7 @@ const manifest = [
   'docs/connect.md',
   'kumo',
   'dist/cli.mjs',
+  'dist/paint.mjs',
   'dist/kumo-frame',
   'dist/kumo-picture',
   'dist/index.html',

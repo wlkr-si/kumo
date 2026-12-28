@@ -118,12 +118,13 @@ copyFileSync('.build/picture', pictureTemp)
 chmodSync(pictureTemp, 0o755)
 renameSync(pictureTemp, 'dist/kumo-picture')
 await build({
-  entryPoints: ['cli/main.ts'],
+  entryPoints: { cli: 'cli/main.ts', paint: 'cli/paint.ts' },
   bundle: true,
   format: 'esm',
   platform: 'node',
   target: 'node22',
-  outfile: 'dist/cli.mjs',
+  outdir: 'dist',
+  outExtension: { '.js': '.mjs' },
 })
 async function bundle(entry, define = {}) {
   const built = await build({

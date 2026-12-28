@@ -125,6 +125,8 @@ Kumo adjusts colour near seams and extends edge colours inside each texture so s
 
 In room mode, Kumo favours photos that cover parts of the surface still missing colour. The largest image size limits the number of photos to a combined 120 million source pixels. To keep the exported textures within 72 million pixels, Kumo can halve the resolution of crops covering fewer triangles first. It preserves the starting photo's resolution if that photo supplies colour.
 
+On the Mac, a request reuses up to three local picture helpers. The number depends on image size, available memory and processor count. The helpers close when the model is ready or if a photo fails. A damaged photo returns `decode_failed`. A photo whose dimensions disagree with the camera calibration returns `image_size_mismatch`. When multiple photos fail, Kumo reports the first failure in texture order.
+
 For a reduced crop, `sources[].reduced` gives the exported width, height and `step` of 2. Each texture pixel averages a two-by-two block. An odd last row or column repeats at the edge. The crop coordinates, calibration and pixels returned by `point.photo` still refer to the original picture. Use those pixels to inspect small labels or cables.
 
 `surface.cellMetres` is grid spacing. It does not establish accuracy. Reflections, occlusion, motion and tracking drift can produce ghost edges or missing pieces. A hidden cable, an open port or an exact clearance needs separate evidence. Use the recording for measurements and check fit with an independent physical measurement.

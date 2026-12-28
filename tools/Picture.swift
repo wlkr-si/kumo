@@ -599,31 +599,78 @@ func encode(
   return Output(width: width, height: height, panels: rects, jpeg: nil)
 }
 
+func encodedPixels(_ input: Data, width w: Int, height h: Int, preview: Bool) throws -> Data {
+  guard w > 0, h > 0, w <= 20_000_000, h <= 20_000_000 / w, input.count == 4 * w * h,
+    let colors = CGColorSpace(name: CGColorSpace.sRGB),
+    let provider = CGDataProvider(data: input as CFData),
+    let image = CGImage(
+      width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * w,
+      space: colors, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+  else { throw PictureFailure("Could not read the texture pixels.") }
+  for quality in [0.92, 0.78, 0.58, 0.38, 0.18, 0.08] {
+    let result = try jpeg(image, quality)
+    if !preview || result.count <= mostBytes { return result }
+  }
+  throw PictureFailure("Could not fit the preview within the image limit.")
+}
+
+func textureData(_ count: Int) throws -> Data? {
+  var data = Data(count: count)
+  let complete = try data.withUnsafeMutableBytes { bytes in
+    guard let start = bytes.baseAddress else { throw PictureFailure("Invalid texture size.") }
+    var offset = 0
+    while offset < count {
+      let n = Darwin.read(STDIN_FILENO, start.advanced(by: offset), count - offset)
+      if n < 0 && errno == EINTR { continue }
+      if n == 0 && offset == 0 { return false }
+      guard n > 0 else { throw PictureFailure("Incomplete texture data.") }
+      offset += n
+    }
+    return true
+  }
+  return complete ? data : nil
+}
+
+func textures() throws {
+  let output = FileHandle.standardOutput
+  while let header = try textureData(12) {
+    let (length, width, height) = header.withUnsafeBytes { bytes in
+      func field(_ start: Int) -> Int {
+        Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: start, as: UInt32.self)))
+      }
+      return (field(0), field(4), field(8))
+    }
+    guard length > 0, length <= 80_000_000 else { throw PictureFailure("Invalid texture size.") }
+    try autoreleasepool {
+      guard let data = try textureData(length) else { throw PictureFailure("Missing texture data.") }
+      let result = try width == 0 && height == 0
+        ? pixels(data) : encodedPixels(data, width: width, height: height, preview: false)
+      guard result.count <= 1 << 28 else { throw PictureFailure("Texture data is too large.") }
+      let size = withUnsafeBytes(of: UInt32(result.count).littleEndian) { Data($0) }
+      try output.write(contentsOf: size)
+      try output.write(contentsOf: result)
+    }
+  }
+}
+
 do {
-  let input = FileHandle.standardInput.readDataToEndOfFile()
   let args = CommandLine.arguments
+  if args.count == 2 && args[1] == "--textures" {
+    try textures()
+    exit(0)
+  }
+  let input = FileHandle.standardInput.readDataToEndOfFile()
   if args.count == 2 && args[1] == "--pixels" {
     FileHandle.standardOutput.write(try pixels(input))
     exit(0)
   }
   if args.count == 4 && ["--texture", "--preview"].contains(args[1]) {
-    guard let w = Int(args[2]), let h = Int(args[3]),
-      w > 0, h > 0, w <= 20_000_000, h <= 20_000_000 / w, input.count == 4 * w * h,
-      let colors = CGColorSpace(name: CGColorSpace.sRGB),
-      let provider = CGDataProvider(data: input as CFData),
-      let image = CGImage(
-        width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * w,
-        space: colors, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    guard let w = Int(args[2]), let h = Int(args[3])
     else { throw PictureFailure("Could not read the texture pixels.") }
-    for quality in [0.92, 0.78, 0.58, 0.38, 0.18, 0.08] {
-      let result = try jpeg(image, quality)
-      if args[1] == "--texture" || result.count <= mostBytes {
-        FileHandle.standardOutput.write(result)
-        exit(0)
-      }
-    }
-    throw PictureFailure("Could not fit the preview within the image limit.")
+    let bytes = try encodedPixels(input, width: w, height: h, preview: args[1] == "--preview")
+    FileHandle.standardOutput.write(bytes)
+    exit(0)
   }
   let request = try JSONDecoder().decode(Request.self, from: input)
   if let photograph = request.photograph {

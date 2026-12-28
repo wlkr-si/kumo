@@ -299,6 +299,10 @@ function nearbySurfaces(geometry: ReturnType<typeof reconstruct>, centre: XYZ, t
 }
 
 export type DetailSurface = Awaited<ReturnType<typeof detailSurface>>
+export type DetailVertices = Pick<
+  DetailSurface['geometry'],
+  'positions' | 'support' | 'conflicts' | 'adjusted'
+>
 
 export async function detailSurface(scan: Scan, request: DetailRequest) {
   const region = await detailFrames(scan, request)
@@ -317,5 +321,5 @@ export async function detailSurface(scan: Scan, request: DetailRequest) {
       'unavailable',
     )
   const nearby = nearbySurfaces(geometry, region.centre, region.anchor.world)
-  return { ...region, geometry, nearby }
+  return { ...region, frames: region.frames.map(({ index, pose }) => ({ index, pose })), geometry, nearby }
 }

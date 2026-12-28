@@ -1,5 +1,5 @@
 import { placeAt, resized } from './camera.ts'
-import type { DetailSurface } from './detail.ts'
+import type { DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
 import type { DetailInfo } from './detailmodel.ts'
 import { detailLens, detailPick, detailProjection, type DetailView, photoPosition } from './detailview.ts'
@@ -10,15 +10,11 @@ import type { Pixel } from './upright.ts'
 
 type Pixels = { width: number; height: number; rgba: Uint8Array }
 const { width, height } = detailLens
-export type PreviewGeometry = Pick<
-  DetailSurface['geometry'],
-  'positions' | 'support' | 'conflicts' | 'adjusted'
->
 export type PreviewPatch = Omit<Patch, 'texture'> & { texture: { source: TextureSource } | null }
 
 export function detailPicture(
   info: DetailInfo,
-  geometry: PreviewGeometry,
+  geometry: DetailVertices,
   groups: PreviewPatch[],
   view: DetailView,
   probes: Pixel[],
