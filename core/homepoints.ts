@@ -1,10 +1,28 @@
-import type { Scan } from './capture.ts'
+import type { Frame, Scan } from './capture.ts'
+import { uprightTurn, type Turn } from './upright.ts'
 import { cameraPose, depthFrame, walkSelection, type ColourFrame } from './walkframes.ts'
 
-export type PointFrame = Pick<ColourFrame, 'index' | 'lens' | 'pose'> & {
-  time: number
-  step: number
-  count: number
+export type PointFrame = Pick<ColourFrame, 'index' | 'lens' | 'pose'> &
+  Pick<Frame, 'width' | 'height' | 'imageWidth' | 'imageHeight'> & {
+    turn: Turn
+    time: number
+    step: number
+    count: number
+  }
+
+const previewTile = 256
+const previewAcross = 8
+export const previewSize = previewTile * previewAcross
+
+export function previewLocation(source: number, number: number, frame: PointFrame) {
+  const sheetSize = previewAcross * previewAcross
+  return {
+    id: `frames-${source}-${Math.floor(number / sheetSize)}`,
+    x: (number % previewAcross) * previewTile,
+    y: Math.floor((number % sheetSize) / previewAcross) * previewTile,
+    width: Math.floor(frame.width / frame.step),
+    height: Math.floor(frame.height / frame.step),
+  }
 }
 
 export const pointBytes = 10
@@ -152,7 +170,8 @@ export function unpackHomeSamples(packed: Uint8Array, count: number) {
   return bytes
 }
 
-export async function sampleHome(scan: Scan, recordings: number) {
+export async function sampleHome(scan: Scan, recordings: number, previews = false) {
+  const images = new Map<number, Uint8Array>()
   const { indices, extra } = walkSelection(scan)
   const selected = [...indices, ...extra].sort((a, b) => a - b)
   const frames: PointFrame[] = []
@@ -163,10 +182,24 @@ export async function sampleHome(scan: Scan, recordings: number) {
   )
   for (const index of selected) {
     const f = scan.frames[index]
-    const step = Math.ceil(Math.max(f.width, f.height) / 256)
+    const step = Math.ceil(Math.max(f.width, f.height) / previewTile)
     const frame = await depthFrame(scan, index, { held: false, step })
     samples.add(frame, frames.length, selected.length > 100 && frame.width * frame.height > 24000 ? 2 : 1)
-    frames.push({ index, time: f.time, step, pose: cameraPose(f.pose), lens: frame.lens, count: 0 })
+    const { width, height, imageWidth, imageHeight } = f
+    if (previews) images.set(index, frame.rgba)
+    frames.push({
+      index,
+      time: f.time,
+      step,
+      pose: cameraPose(f.pose),
+      lens: frame.lens,
+      count: 0,
+      width,
+      height,
+      imageWidth,
+      imageHeight,
+      turn: uprightTurn(scan, index),
+    })
   }
-  return samples.pack(frames)
+  return { ...samples.pack(frames), images }
 }

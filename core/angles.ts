@@ -16,7 +16,7 @@ import { withinView } from './local.ts'
 import { multiply } from './places.ts'
 import { Refusal } from './recording.ts'
 import { type PickAt, pickEnd } from './size.ts'
-import { depthToStored, type Pixel, toUpright, uprightSize, uprightTurn } from './upright.ts'
+import { closeCrop, depthToStored, type Pixel, toUpright, uprightSize, uprightTurn } from './upright.ts'
 import { isPose } from './walkframes.ts'
 
 export type AngleSource = { scan: Scan; recordingId: string }
@@ -125,10 +125,7 @@ function place(scan: Scan, recordingId: string, pixel: PickAt, depth: number) {
     turn = uprightTurn(scan, frame),
     size = uprightSize(f, turn)
   const pixelsPerMetre = Math.sqrt(f.intrinsics[0] * f.intrinsics[1]) / depth
-  const side = Math.min(...size, Math.max(260, Math.round(pixelsPerMetre * 0.32)))
-  const left = Math.max(0, Math.min(size[0] - side, x - Math.floor(side / 2)))
-  const top = Math.max(0, Math.min(size[1] - side, y - Math.floor(side / 2)))
-  const zoom = [left, top, left + side - 1, top + side - 1]
+  const zoom = closeCrop(size, [x, y], pixelsPerMetre)
   return {
     recordingId,
     sampleId: `${recordingId}/image/${frame}`,

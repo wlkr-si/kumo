@@ -1,5 +1,7 @@
 import { transform, type XYZ } from './capture.ts'
 import { floorOf, type Home, storeyBasis, worstDoubt } from './home.ts'
+import type { PickAt } from './size.ts'
+import type { Pixel, Turn } from './upright.ts'
 import type { PointFrame } from './homepoints.ts'
 import type { LocalView } from './local.ts'
 import { multiply } from './places.ts'
@@ -91,6 +93,7 @@ export type HomeIndex = ReturnType<typeof homeIndex>
 export type HomePage = Omit<HomeIndex, 'sources'> & {
   kind: 'kumo-home'
   version: 1
+  previews: boolean
   title: string
   omitted: number
   sources: (HomeIndex['sources'][number] & {
@@ -188,6 +191,16 @@ export function cameraChange(camera: unknown) {
 }
 
 export type HomePoint = {
+  id: string
+  sampleId: string
+  group: number
+  view: string | null
+  placement: HomeSelection['placement']
+  photo: { sampleId: string; pixel: Pixel; size: Pixel; turn: Turn }
+  recordingPosition: XYZ
+  lookCloser: { room: string; frame: number; zoom: number[] }
+  findAngles: { room: string; pixel: PickAt; inRoom?: string }
+  buildDetail: { room: string; pixel: PickAt; page: true }
   recordingId: string
   frame: number
   time: number

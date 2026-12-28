@@ -14,6 +14,7 @@ Give a [place](places.md), or one or more rooms or scan paths. Without an output
 
 ```sh
 ./kumo home dist/home-1.kumo dist/home-2.kumo --page rooms.html --json
+./kumo home dist/home-1.kumo dist/home-2.kumo --page evidence.html --previews --json
 ./kumo home Home plan.png --page home.html --json
 ```
 
@@ -25,6 +26,16 @@ Choose an area to compare the **Whole fit** with the **Local fit**. The page use
 
 The page keeps up to 1.8 million depth samples in total, at most 600,000 per recording. It looks at up to 288 frames per recording, skips missing or low-confidence depth and favours nearby surfaces facing the camera within each small spatial cell. A sample keeps its frame, depth pixel, colour and depth rounded to 0.1 mm. That is the storage precision. Sensor and tracking errors can be much larger. Choose a visible point to see the observation behind it. Where several dots blend at an edge, check the original frame. Use the original recordings to measure.
 
+### Follow a point to a photograph or a model
+
+Click a surface or focus the 3D view and press Enter to pick the centre. **Copy for agent** gives the point and three ready requests. Pass `lookCloser` to `look_closer` to open a crop, `findAngles` to `find_angles` to check another view or `buildDetail` to `build_detail` to [reconstruct a textured model](detail.md). These tools need the original recordings in Kumo's library. In a comparison the search starts in the other recording. Check what each request returns. A depth point alone cannot guarantee a clear photo, another angle or enough views for a model.
+
+Use **Show in room** to return to this recording and floor, centre the camera on the observation and put a bookmark in the local URL. The ring is green when the drawn surface at its centre is within 6 cm of the selected depth along the viewing axis. It turns amber while moving or when a nearer surface or gap prevents a match. This check only describes the view. It doesn't verify the physical location or distinguish overlapping objects. Escape clears the selection.
+
+Add `--previews` or set `page: true, previews: true` on `draw_home` to include reduced colour frames with a marker. This increases file size and can expose surroundings outside the crop, hidden recordings and areas above the cutaway. Treat the entire file as private. Without previews you still get point colours, comparison thumbnails, source references and the same actions.
+
+The depth `pixel` is on the original sensor grid. The `photo.pixel` is a rounded, upright photo coordinate. Both start at zero. `recordingPosition` stays in the recording's frame. `position` uses the displayed group, view and placement. Changing fits retains the source and image pixel while the displayed position can move. Hiding the point clears it. Use a point ID with the page that returned it. A different set of recordings can change which points are kept.
+
 ### Drive the page
 
 Wait for `window.kumo?.ready` or check `window.kumo?.error`. A failed action returns `{error:{kind,code,message}}`. For a screenshot wait for `kumo.snapshot().rendered` after changing the view.
@@ -32,11 +43,14 @@ Wait for `window.kumo?.ready` or check `window.kumo?.error`. A failed action ret
 | Call | Result |
 | --- | --- |
 | `kumo.list()` | Groups and floors, recording IDs, source colours, checks and area IDs. Each area has a `showOverlap` request for the original comparison. |
-| `kumo.snapshot()` | Current selection, camera, sample counts and selected point. |
+| `kumo.snapshot()` | Current selection, camera, sample counts, point, `marker` and `preview`. For an image wait until `rendered` is true, the marker has left `moving` and the preview has left `loading`. |
 | `kumo.select({group:1,floor:1,look:'source'})` | Choose a group and floor. Set `floor:null` for all floors. A selection can also include `sources` as a list of recording IDs, `look:'colour'` or `cut:false`. |
 | `kumo.select({view:id})` | Enter a checked area of the current group. Switch with `kumo.select({placement:'home'})` or `placement:'local'`. Use `view:null` to leave. |
 | `kumo.setCamera({azimuth:45,elevation:60})` | Adjust the view in degrees. Also accepts positive `distance` and `target:[x,y,z]` in metres. Use `kumo.top()` or `kumo.reset()` for preset cameras. |
 | `kumo.pick(x,y)` | Read the sample at a CSS pixel relative to the canvas. `point.position` uses the displayed placement, `pixel` is the stored depth pixel and `time` is in seconds. Use `kumo.clear()` to clear the selection. |
+| `kumo.locate(point.id)` | Select that exact sample without changing the camera or filters. Returns `no_sample` if filtered out. |
+| `kumo.reveal(point.id)` | Select its recording and floor and try different camera angles. Also works on opening the page with `#point=` followed by the URL-encoded ID. Check `marker` for `visible`, `covered`, `gap`, `outside` or `none`. |
+| `kumo.preview()` | When `preview` is `ready`, returns the point ID, photo reference and a marked PNG data URL. `none` means no point, `unavailable` means previews were omitted and `error` means the selected preview failed to open. |
 
 ## Read the drawing
 

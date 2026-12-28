@@ -1,13 +1,88 @@
-import { transform } from './capture.ts'
+import { transform, type XYZ } from './capture.ts'
 import { bounds } from './geometry.ts'
 import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
 import { floorIndex, type HomePage, type HomePoint, type HomeSelection } from './homeview.ts'
 import { withinView } from './local.ts'
 import { multiply } from './places.ts'
+import { closeCrop, depthToStored, type Pixel, toUpright, uprightSize } from './upright.ts'
 import type { RoomPoints } from './view.ts'
 
 type Source = HomePage['sources'][number]
 type Range = { recordingId: string; frame: PointFrame; start: number; end: number }
+
+function address(id: string) {
+  if (typeof id !== 'string') return null
+  const match = /^([^/]+)\/depth\/(\d+)\/(\d+),(\d+)$/.exec(id)
+  if (!match) return null
+  const [, room, at, x, y] = match
+  const values = [at, x, y].map(Number)
+  if (values.some((v, i) => !Number.isSafeInteger(v) || String(v) !== match[i + 2])) return null
+  return { room, at: values[0], x: values[1], y: values[2] }
+}
+
+export function roomAtPoint(page: HomePage, data: Map<string, Uint8Array>, id: string) {
+  const key = address(id)
+  if (!key) return null
+  const source = page.sources.find((s) => s.recordingId === key.room)
+  const bytes = data.get(key.room)
+  if (!source || !bytes) return null
+  let offset = 0
+  for (const frame of source.frames) {
+    const end = offset + frame.count * pointBytes
+    if (frame.index === key.at) {
+      const u = key.x / frame.step,
+        v = key.y / frame.step
+      for (let i = offset; i < end; i += pointBytes) {
+        if (bytes[i] !== u || bytes[i + 1] !== v) continue
+        const m = multiply(source.transform, frame.pose)
+        const [fx, fy, cx, cy] = frame.lens
+        const d = (bytes[i + 2] + bytes[i + 3] * 256) / depthUnits
+        const target = transform(m, (d * (u - cx)) / fx, (d * (cy - v)) / fy, -d)
+        const floors = page.groups[source.group - 1].floors
+        const floor = floorIndex(floors, target[1])
+        const selection: HomeSelection = {
+          group: source.group,
+          floor: floor + 1,
+          cut: target[1] <= floors[floor].y + 2.1,
+          sources: [source.recordingId],
+          look: 'colour',
+          view: null,
+          placement: 'home',
+        }
+        const azimuth = (Math.atan2(m[12] - target[0], m[14] - target[2]) * 180) / Math.PI
+        return { selection, target, azimuth }
+      }
+      return null
+    }
+    offset = end
+  }
+  return null
+}
+
+export const markerTolerance = 0.06
+
+export function roomCamera(
+  { target, azimuth }: { target: XYZ; azimuth: number },
+  gap: (view: { target: XYZ; azimuth: number; elevation: number; distance: number }) => number | null,
+) {
+  const start = { target, azimuth, elevation: 56, distance: 7 }
+  let best = start,
+    closest = Infinity
+  for (const elevation of [56, 43, 67, 30, 77, 18]) {
+    for (const turn of [0, -32, 32, -67, 67]) {
+      const view = { ...start, azimuth: azimuth + turn, elevation }
+      const difference = gap(view)
+      if (difference === null) continue
+      const error = Math.abs(difference)
+      if (error < markerTolerance) return view
+      if (error < closest) {
+        closest = error
+        best = view
+      }
+    }
+  }
+  return best
+}
 
 export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice: HomeSelection) {
   const group = page.groups[choice.group - 1]
@@ -95,16 +170,62 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
     const { recordingId, frame } = range
     const bytes = data.get(recordingId) as Uint8Array
     const i = samples[index]
+    const u = bytes[i],
+      v = bytes[i + 1]
+    const pixel: Pixel = [u * frame.step, v * frame.step]
+    const depthMetres = (bytes[i + 2] + bytes[i + 3] * 256) / depthUnits
+    const [fx, fy, cx, cy] = frame.lens
+    const recordingPosition = transform(
+      frame.pose,
+      (depthMetres * (u - cx)) / fx,
+      (depthMetres * (cy - v)) / fy,
+      -depthMetres,
+    )
+    const { turn, index: at } = frame
+    const size = uprightSize(frame, turn)
+    const stored = depthToStored(frame, pixel)
+    const original = toUpright(frame, turn, [
+      Math.min(frame.imageWidth - 1, Math.round(stored[0])),
+      Math.min(frame.imageHeight - 1, Math.round(stored[1])),
+    ])
+    const focal =
+      frame.step * Math.sqrt((fx * fy * frame.imageWidth * frame.imageHeight) / (frame.width * frame.height))
+    const zoom = closeCrop(size, original, focal / depthMetres)
+    const sampleId = `${recordingId}/depth/${at}`
+    const subject = { room: recordingId, pixel: { frame: at, x: original[0], y: original[1] } }
+    const other = area && (area.from.recordingId === recordingId ? area.to : area.from)
     return {
+      id: `${sampleId}/${pixel.join(',')}`,
+      sampleId,
+      group: choice.group,
+      placement: choice.placement,
+      view: choice.view,
       recordingId,
-      frame: frame.index,
+      frame: at,
       time: frame.time,
-      pixel: [bytes[i] * frame.step, bytes[i + 1] * frame.step],
-      depthMetres: (bytes[i + 2] + bytes[i + 3] * 256) / depthUnits,
+      pixel,
+      depthMetres,
+      recordingPosition,
+      photo: { sampleId: `${recordingId}/image/${at}`, pixel: original, size, turn },
+      lookCloser: { room: recordingId, frame: at, zoom },
+      findAngles: other ? { ...subject, inRoom: other.recordingId } : subject,
+      buildDetail: { ...subject, page: true },
       position: [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]],
     }
   }
-  return { ok: true as const, cloud, count, available, observation }
+  function locate(id: string) {
+    const key = address(id)
+    if (!key) return null
+    const range = frames.find((f) => f.recordingId === key.room && f.frame.index === key.at)
+    const bytes = data.get(key.room)
+    if (!range || !bytes) return null
+    const u = key.x / range.frame.step,
+      v = key.y / range.frame.step
+    for (let i = range.start; i < range.end; i++)
+      if (bytes[samples[i]] === u && bytes[samples[i] + 1] === v) return i
+    return null
+  }
+  return { ok: true as const, cloud, count, available, observation, locate }
 }
 
 export function homeAngles(cloud: RoomPoints, stacked: boolean, source?: Source, picture?: number) {

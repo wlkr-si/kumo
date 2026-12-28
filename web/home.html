@@ -44,7 +44,7 @@
           <div id="model">
             <div id="canvas"></div>
             <p id="message" role="status">Opening the recordings…</p>
-            <output id="point" hidden></output>
+            <span id="pin" aria-hidden="true" hidden></span>
           </div>
           <div class="compare">
             <fieldset id="fits" class="modes" aria-label="Alignment" hidden>
@@ -55,6 +55,37 @@
           </div>
         </section>
         <aside aria-label="Home details">
+          <div class="stack" id="sample" hidden>
+            <div class="bar">
+              <h2>Selected point</h2>
+              <button type="button" id="clear-sample">Clear</button>
+            </div>
+            <div>
+              <p id="sample-name"></p>
+              <output id="point"></output>
+              <p id="visibility" hidden></p>
+            </div>
+            <canvas
+              id="sample-view"
+              role="img"
+              aria-label="Recorded colour preview with the selected point marked"
+              hidden
+            ></canvas>
+            <p id="sample-status" role="status" hidden></p>
+            <dl>
+              <dt>Depth</dt>
+              <dd id="depth-value"></dd>
+              <dt>Depth pixel</dt>
+              <dd id="depth-pixel"></dd>
+              <dt>Photo pixel</dt>
+              <dd id="photo-pixel"></dd>
+            </dl>
+            <div class="sample-actions">
+              <a id="room-view" href="#model">Show in room</a>
+              <button type="button" id="sample-copy">Copy for agent</button>
+            </div>
+            <textarea id="sample-text" aria-label="Point and agent actions" readonly hidden></textarea>
+          </div>
           <div class="stack">
             <div class="bar">
               <h2>Recordings</h2>
@@ -80,7 +111,8 @@
             <p>
               Drag to orbit. Scroll or pinch to zoom. Pan with two fingers or the right mouse button. On the
               model, use the arrow keys and + or −. Choose a point or press Enter at the centre to see its
-              recording, time and depth pixel.
+              recording, time and source pixels. Escape clears the point. Copy for agent includes requests for
+              the original photo, other camera angles and a 3D detail.
             </p>
             <p>
               Each dot comes from a depth frame. Gaps can mean missing views, sampling or a surface facing
