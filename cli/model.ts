@@ -1,8 +1,8 @@
 import { readFile, stat } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
-import { parseArgs } from 'node:util'
-import { gzipSync } from 'node:zlib'
-import type { XYZ } from '../core/capture.ts'
+import { parseArgs, promisify } from 'node:util'
+import { gzip } from 'node:zlib'
+import { frameColours, type XYZ } from '../core/capture.ts'
 import { modelPicture } from '../core/drawmodel.ts'
 import { type ModelStop, validateStops } from '../core/modelstops.ts'
 import { type ModelFrame, type ModelView, modelView, sceneSummary, viewpoints } from '../core/modelview.ts'
@@ -10,7 +10,6 @@ import { type Model, modelByteLimit, readModel } from '../core/readmodel.ts'
 import { Refusal } from '../core/select.ts'
 import type { PhotoRows } from '../core/texels.ts'
 import type { Pixel } from '../core/upright.ts'
-import { depthFrame } from '../core/walkframes.ts'
 import { encodeTexture, textureStream } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, withScan } from './files.ts'
 import type { HomeRequest } from './home.ts'
@@ -66,13 +65,35 @@ export async function finishPicture<T>(
   }
 }
 
-async function pageBytes(
-  glb: Uint8Array,
-  view: ModelView,
-  { info }: Model,
-  hash?: string,
-  inputs?: { path: string; recordingId: string; stamp: string }[],
-) {
+const compress = promisify(gzip)
+type Input = { path: string; recordingId: string; stamp: string }
+
+async function modelPreviews(info: Model['info'], inputs: Input[]) {
+  const parts: string[] = []
+  for (const [i, source] of info.sources.entries()) {
+    const input = inputs.find((m) => m.recordingId === source.recordingId)
+    if (!input) throw changed()
+    await withScan(input.path, async ({ scan, stamp, opened }) => {
+      if (input.stamp !== stamp || input.recordingId !== opened.recordingId) throw changed()
+      const frames = info.cameras
+        .filter((c) => c.recordingId === source.recordingId)
+        .map((c) => ({
+          index: c.frame,
+          width: c.depthWidth,
+          height: c.depthHeight,
+          step: c.stride,
+        }))
+      parts.push(
+        ...(await framePreviews(i, frames, ({ index, step }) =>
+          frameColours(scan, scan.frames[index], step),
+        )),
+      )
+    })
+  }
+  return parts
+}
+
+async function pageBytes(glb: Uint8Array, view: ModelView, { info }: Model, hash?: string, inputs?: Input[]) {
   const template = await readFile(new URL('./model.html', import.meta.url), 'utf8').catch(() => null)
   const slot = '<script id="model-data" type="application/octet-stream"></script>'
   if (!template?.includes(slot))
@@ -81,30 +102,11 @@ async function pageBytes(
   const key = hash ? await cacheKey('model-page', hash, sha256(template), initial) : undefined
   const previous = await verifiedExport(key, '.html')
   if (previous) return { key, bytes: previous.bytes, hash: previous.sha256, reused: true }
-  const parts = [initial, data('model-data', gzipSync(glb, { level: 1 }))]
-  if (inputs)
-    for (const [i, source] of info.sources.entries()) {
-      const input = inputs.find((m) => m.recordingId === source.recordingId)
-      if (!input) throw changed()
-      await withScan(input.path, async ({ scan, stamp, opened }) => {
-        if (input.stamp !== stamp || input.recordingId !== opened.recordingId) throw changed()
-        const frames = info.cameras
-          .filter((c) => c.recordingId === source.recordingId)
-          .map((c) => ({
-            index: c.frame,
-            width: c.depthWidth,
-            height: c.depthHeight,
-            step: c.stride,
-          }))
-        parts.push(
-          ...(await framePreviews(
-            i,
-            frames,
-            async ({ index, step }) => (await depthFrame(scan, index, { held: false, step })).rgba,
-          )),
-        )
-      })
-    }
+  const [compressed, previews] = await Promise.all([
+    compress(glb, { level: 1 }),
+    inputs ? modelPreviews(info, inputs) : [],
+  ])
+  const parts = [initial, data('model-data', compressed), ...previews]
   const at = template.indexOf(slot)
   parts.unshift(template.slice(0, at))
   parts.push(template.slice(at + slot.length))

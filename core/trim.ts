@@ -1,10 +1,10 @@
-import type { fuse } from './fusion.ts'
+import type { Mesh } from './fusion.ts'
 import { Refusal } from './recording.ts'
 
 const tooLarge = () =>
   new Refusal('complex_surface', 'Too many surface edges. Name fewer connected recordings.', 'unavailable')
 
-export function trim({ positions: p, indices: faces }: ReturnType<typeof fuse>, margin: Float32Array) {
+export function trim({ positions: p, indices: faces }: Mesh, margin: Float32Array) {
   const n = margin.length
   const edges = new Map<number, number>()
   const extra: number[] = []

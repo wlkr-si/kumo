@@ -1,4 +1,4 @@
-import type { fuse } from './fusion.ts'
+import type { Mesh } from './fusion.ts'
 import { faceNormals } from './geometry.ts'
 import { Refusal } from './recording.ts'
 import { type Choice, choose, painter } from './texture.ts'
@@ -9,8 +9,7 @@ import type { DepthFrame } from './walkframes.ts'
 export const primaryPhotos = 300
 export const extraPhotos = 48
 
-type Mesh = ReturnType<typeof fuse>
-type View = DepthFrame & { priority: number; weak?: Float32Array }
+type View = DepthFrame & { priority: number; weak?: Float32Array; screen?: Float32Array }
 type Cell = { x: number; y: number; z: number; ids: number[] }
 
 function regions(p: Float32Array) {
@@ -32,7 +31,7 @@ function regions(p: Float32Array) {
 }
 
 const shift = 4
-function occlusion({ depth, width, height }: View) {
+function screen({ depth, width, height }: View) {
   const columns = ((width - 1) >> shift) + 1
   const farthest = new Float32Array(columns * (((height - 1) >> shift) + 1))
   for (let j = 0; j < height; j++) {
@@ -43,6 +42,13 @@ function occlusion({ depth, width, height }: View) {
       if (z > farthest[k]) farthest[k] = z
     }
   }
+  return farthest
+}
+
+function occlusion(f: View) {
+  const { width, height } = f
+  const columns = ((width - 1) >> shift) + 1
+  const farthest = f.screen ?? screen(f)
   return (l: number, t: number, r: number, b: number, threshold: number) => {
     const left = Math.max(0, l) >> shift,
       right = Math.min(width - 1, r) >> shift
@@ -143,19 +149,39 @@ function example(data: Uint16Array, i: number, id: number, u: number, v: number,
   data[4 * i + 3] = Math.round(depth * 10000)
 }
 
-function observe(p: Float32Array, step: number, frames: View[], mesh?: Mesh) {
+type Samples = ReturnType<typeof observations>
+
+function observations(n: number, shared: boolean) {
+  const counts = (size: number) =>
+    shared ? new Uint16Array(new SharedArrayBuffer(2 * size)) : new Uint16Array(size)
+  return {
+    support: counts(n),
+    conflicts: counts(n),
+    sample: counts(4 * n),
+    through: counts(4 * n),
+    margin: shared ? new Float32Array(new SharedArrayBuffer(4 * n)) : new Float32Array(n),
+  }
+}
+
+export type VertexBatch = {
+  positions: Float32Array
+  step: number
+  frames: View[]
+  stride: number
+  offset: number
+  normals?: Float32Array
+  samples: Samples
+}
+
+export type Readers = { count: number; observe: (part: VertexBatch) => Promise<Choice[]> }
+
+export function observe({ positions: p, step, frames, normals, stride, offset, samples }: VertexBatch) {
   const bins = regions(p)
   const n = p.length / 3
-  const support = new Uint16Array(n),
-    conflicts = new Uint16Array(n)
-  const sample = new Uint16Array(4 * n),
-    through = new Uint16Array(4 * n)
-  const forWeight = new Float32Array(n),
-    against = new Float32Array(n)
+  const { support, conflicts, sample, through, margin } = samples
+  const against = new Float32Array(n)
   const best = new Float32Array(n),
     risk = new Float32Array(n)
-  const stride = n < 100000 ? 1 : 8
-  const normals = mesh && directions(mesh, stride)
   const size = Math.ceil(n / stride)
   const ids = new Uint32Array(size),
     values = new Uint8Array(size)
@@ -173,7 +199,7 @@ function observe(p: Float32Array, step: number, frames: View[], mesh?: Mesh) {
         const weight = 1 / (0.4 + range * range)
         if (Math.abs(gap) < tol) {
           support[i]++
-          forWeight[i] += weight
+          margin[i] += weight
           const rate = (1 - Math.abs(gap) / tol) * weight
           if (rate > best[i]) {
             best[i] = rate
@@ -188,7 +214,7 @@ function observe(p: Float32Array, step: number, frames: View[], mesh?: Mesh) {
           const cos = (normals[3 * s] * x + normals[3 * s + 1] * y + normals[3 * s + 2] * z) / Math.sqrt(r2)
           if (cos < 0.08) return
           const quality = (f.priority * edge(f, u, v)) / (1 + (gap / tol) ** 2)
-          ids[count] = s
+          ids[count] = s + offset
           values[count++] = Math.min(255, Math.round((quality * Math.sqrt(cos) * 165) / Math.sqrt(0.6 + r2)))
         } else if (gap > 1.35 * tol) {
           conflicts[i]++
@@ -204,13 +230,66 @@ function observe(p: Float32Array, step: number, frames: View[], mesh?: Mesh) {
     )
     if (normals) choices.push({ faces: ids.slice(0, count), values: values.slice(0, count), total: 0 })
   }
-  const margin = forWeight
   for (let i = 0; i < n; i++) {
-    const a = forWeight[i],
+    const a = margin[i],
       b = against[i]
     margin[i] = support[i] >= 2 ? (a - b) / (a + b) : -1
   }
-  return { support, conflicts, sample, through, margin, choices, stride, size }
+  return choices
+}
+
+export async function readings(mesh: Mesh, frames: View[], readers?: Readers) {
+  const { positions, step } = mesh
+  const n = positions.length / 3
+  const stride = n < 100000 ? 1 : 8
+  const size = Math.ceil(n / stride)
+  const normals = directions(mesh, stride)
+  const count = readers && n >= 240000 ? readers.count : 1
+  const samples = observations(n, count > 1)
+  for (const frame of frames) frame.screen = screen(frame)
+  const tasks = []
+  for (let k = 0; k < count; k++) {
+    const offset = Math.floor((k * size) / count)
+    const end = Math.floor(((k + 1) * size) / count)
+    const a = offset * stride,
+      b = end * stride
+    const part = {
+      positions: positions.subarray(a * 3, b * 3),
+      step,
+      frames,
+      stride,
+      offset,
+      normals: normals.subarray(offset * 3, end * 3),
+      samples: {
+        support: samples.support.subarray(a, b),
+        conflicts: samples.conflicts.subarray(a, b),
+        sample: samples.sample.subarray(4 * a, 4 * b),
+        through: samples.through.subarray(4 * a, 4 * b),
+        margin: samples.margin.subarray(a, b),
+      },
+    }
+    if (readers && k + 1 < count) {
+      part.positions = part.positions.slice()
+      tasks.push(readers.observe(part))
+    } else tasks.push(observe(part))
+  }
+  const pieces = await Promise.all(tasks)
+  const choices =
+    pieces.length === 1
+      ? pieces[0]
+      : frames.map((_, i) => {
+          const n = pieces.reduce((sum, rows) => sum + rows[i].faces.length, 0)
+          const faces = new Uint32Array(n),
+            values = new Uint8Array(n)
+          let at = 0
+          for (const rows of pieces) {
+            faces.set(rows[i].faces, at)
+            values.set(rows[i].values, at)
+            at += rows[i].faces.length
+          }
+          return { faces, values, total: 0 }
+        })
+  return { ...samples, choices, stride, size }
 }
 
 function join(a: Uint16Array, b: Uint16Array) {
@@ -220,12 +299,13 @@ function join(a: Uint16Array, b: Uint16Array) {
   return data
 }
 
-export function witness(mesh: Mesh, frames: View[]) {
+export function witness(mesh: Mesh, frames: View[], raw: Awaited<ReturnType<typeof readings>>) {
   const { step } = mesh
-  const raw = observe(mesh.positions, step, frames, mesh)
   const { choices, stride, size } = raw
   const { positions: p, indices: t, removed, clipped } = trim(mesh, raw.margin)
-  const boundary = observe(p.subarray(mesh.positions.length), step, frames)
+  const positions = p.subarray(mesh.positions.length)
+  const boundary = observations(positions.length / 3, false)
+  if (positions.length) observe({ positions, step, frames, stride: 1, offset: 0, samples: boundary })
   const support = join(raw.support, boundary.support)
   const kept = new Uint8Array(p.length / 3)
   let end = 0

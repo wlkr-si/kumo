@@ -224,8 +224,27 @@ export async function observations(scan: Scan, f: Frame, includeColour = true) {
   }
 }
 
+export async function frameColours(scan: Scan, frame: Frame, step: number) {
+  const pixels = frame.width * frame.height
+  const rgba = await scan.source.bytes(frame.offset + 5 * pixels, 4 * pixels)
+  requireValue(rgba.length === 4 * pixels, 'Incomplete camera colour data.')
+  if (step === 1) return rgba
+  const width = Math.floor(frame.width / step)
+  const height = Math.floor(frame.height / step)
+  const result = new Uint8Array(4 * width * height)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const first = 4 * step * (y * frame.width + x)
+      for (let k = 0; k < 4; k++) result[4 * (y * width + x) + k] = rgba[first + k]
+    }
+  return result
+}
+
 export function relativePhotoSize(scan: Scan, n: number) {
-  const around = scan.frames.slice(Math.max(0, n - 6), n + 7).map((f) => f.jpegBytes).sort((a, b) => a - b)
+  const around = scan.frames
+    .slice(Math.max(0, n - 6), n + 7)
+    .map((f) => f.jpegBytes)
+    .sort((a, b) => a - b)
   return scan.frames[n].jpegBytes / (around[around.length >> 1] || 1)
 }
 

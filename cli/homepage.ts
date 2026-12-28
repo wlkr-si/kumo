@@ -8,7 +8,7 @@ import { Refusal } from '../core/recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from '../core/refinement.ts'
 import { uprightTurn } from '../core/upright.ts'
 import { depthFrame } from '../core/walkframes.ts'
-import { encodeTexture } from './draw.ts'
+import { textureStream } from './draw.ts'
 import { withScan } from './files.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
@@ -20,36 +20,42 @@ export async function framePreviews(
   frames: PreviewFrame[],
   read: (f: PreviewFrame) => Uint8Array | undefined | Promise<Uint8Array>,
 ) {
+  if (!frames.length) return []
+  const encoder = textureStream()
   const rgba = new Uint8Array(previewSize * previewSize * 4)
   const parts: string[] = []
   let id = '',
     height = 0
   const finish = async () => {
     const bytes = rgba.subarray(0, previewSize * height * 4)
-    parts.push(data(id, await encodeTexture({ width: previewSize, height, rgba: bytes })))
+    parts.push(data(id, await encoder.encode({ width: previewSize, height, rgba: bytes })))
   }
-  for (const [index, frame] of frames.entries()) {
-    const box = previewLocation(source, index, frame)
-    const pixels = await read(frame)
-    if (!pixels || pixels.length !== 4 * box.width * box.height)
-      throw new Refusal(
-        'missing_preview',
-        'Could not prepare the selected camera frame. Export without --previews.',
-        'invalid',
-      )
-    if (id && box.id !== id) {
-      await finish()
-      rgba.fill(0)
-      height = 0
+  try {
+    for (const [index, frame] of frames.entries()) {
+      const box = previewLocation(source, index, frame)
+      const pixels = await read(frame)
+      if (!pixels || pixels.length !== 4 * box.width * box.height)
+        throw new Refusal(
+          'missing_preview',
+          'Could not prepare the selected camera frame. Export without --previews.',
+          'invalid',
+        )
+      if (id && box.id !== id) {
+        await finish()
+        rgba.fill(0)
+        height = 0
+      }
+      height = Math.max(height, box.y + box.height)
+      id = box.id
+      const stride = 4 * box.width
+      for (let y = 0; y < box.height; y++)
+        rgba.set(pixels.subarray(y * stride, (y + 1) * stride), 4 * ((box.y + y) * previewSize + box.x))
     }
-    height = Math.max(height, box.y + box.height)
-    id = box.id
-    const stride = 4 * box.width
-    for (let y = 0; y < box.height; y++)
-      rgba.set(pixels.subarray(y * stride, (y + 1) * stride), 4 * ((box.y + y) * previewSize + box.x))
+    if (id) await finish()
+    return parts
+  } finally {
+    await encoder.close()
   }
-  if (id) await finish()
-  return parts
 }
 
 export async function buildHomePage(

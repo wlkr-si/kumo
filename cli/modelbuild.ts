@@ -1,9 +1,11 @@
+import { availableParallelism } from 'node:os'
 import { photo, type Scan } from '../core/capture.ts'
 import type { TextureSource } from '../core/detailmap.ts'
-import { type ModelSurface, modelSurface } from '../core/model.ts'
+import { type ModelSurface, modelSurface, type SurfaceWorkers } from '../core/model.ts'
 import { modelGLB, modelInfo, modelPhotoKey } from '../core/modelasset.ts'
 import type { ModelStop } from '../core/modelstops.ts'
 import { RecordingError, Refusal } from '../core/recording.ts'
+import type { Choice } from '../core/texture.ts'
 import { balancePhotos } from '../core/texels.ts'
 import { type ScanFile, withScan } from './files.ts'
 import { type HomeRequest, loadHome, requireCurrent } from './home.ts'
@@ -56,6 +58,22 @@ export async function identifyModelSource({ path, stamp, opened, scan }: ScanFil
   return digestOf(scan)
 }
 
+function workers(): SurfaceWorkers | undefined {
+  const count = Math.min(3, Math.floor(availableParallelism() / 2))
+  if (count < 2 || process.availableMemory() < 4 * 2 ** 30) return
+  return {
+    count,
+    async integrate(part) {
+      const { made, stop } = apart<void>({ do: 'integrate', part })
+      return made.finally(stop)
+    },
+    async observe(part) {
+      const { made, stop } = apart<Choice[]>({ do: 'observe', part })
+      return made.finally(stop)
+    },
+  }
+}
+
 export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, stops?: ModelStop[]) {
   const { home, members, leftOut } = await loadHome(request, undefined, identifyModelSource)
   if (leftOut.length)
@@ -79,7 +97,7 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
         hashes.set(input.recordingId, input.sha256)
         return read(i + 1)
       })
-    const surface = await modelSurface(home, scans)
+    const surface = await modelSurface(home, scans, workers())
     const info = await modelInfo(surface, hashes, stops)
     const photos = await modelTextures(surface, scans)
     return modelGLB(info, surface, photos)

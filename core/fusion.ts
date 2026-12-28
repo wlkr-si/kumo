@@ -15,10 +15,33 @@ const large = () =>
     'unavailable',
   )
 
+const blockBytes = 9 * volume
+const frameBits = 32 - 18
+
 class Block {
-  sum = new Float32Array(volume)
-  weight = new Float32Array(volume)
-  hits = new Uint8ClampedArray(volume)
+  ranges: number[] = []
+  sum!: Float32Array
+  weight!: Float32Array
+  hits!: Uint8ClampedArray
+  set(buffer: ArrayBufferLike, i: number) {
+    const start = i * blockBytes
+    this.sum = new Float32Array(buffer, start, volume)
+    this.weight = new Float32Array(buffer, start + 4 * volume, volume)
+    this.hits = new Uint8ClampedArray(buffer, start + 8 * volume, volume)
+  }
+  range(frame: number) {
+    const a = index(
+      Math.max(0, this.left - this.x),
+      Math.max(0, this.top - this.y),
+      Math.max(0, this.front - this.z),
+    )
+    const b = index(
+      Math.min(7, this.right - this.x),
+      Math.min(7, this.bottom - this.y),
+      Math.min(7, this.back - this.z),
+    )
+    return (frame << 18) | (b << 9) | a
+  }
   left = 0
   top = 0
   front = 0
@@ -127,7 +150,24 @@ function affected(
   return active
 }
 
-function accumulate(frame: DepthFrame, active: Block[], step: number, band: number, origin: XYZ) {
+export type BlockBatch = {
+  frames: DepthFrame[]
+  blocks: { x: number; y: number; z: number; ranges: number[] }[]
+  buffer: ArrayBufferLike
+  step: number
+  band: number
+  origin: XYZ
+}
+
+export function integrate({ frames, blocks, buffer, step, band, origin }: BlockBatch) {
+  for (const [i, { x, y, z, ranges }] of blocks.entries()) {
+    const block = new Block(x, y, z)
+    block.set(buffer, i)
+    for (const row of ranges) accumulate(frames[row >>> 18], block, step, band, origin, row)
+  }
+}
+
+function accumulate(frame: DepthFrame, block: Block, step: number, band: number, origin: XYZ, row: number) {
   const {
     pose: m,
     lens: [fx, fy, cx, cy],
@@ -141,37 +181,35 @@ function accumulate(frame: DepthFrame, active: Block[], step: number, band: numb
   const x0 = origin[0] - m[12],
     y0 = origin[1] - m[13],
     z0 = origin[2] - m[14]
-  for (const block of active) {
-    const left = Math.max(block.x, block.left),
-      end = Math.min(block.x + 7, block.right)
-    const top = Math.max(block.y, block.top),
-      bottom = Math.min(block.y + 7, block.bottom)
-    const back = Math.min(block.z + 7, block.back)
-    const { sum, weight, hits } = block
-    const x = x0 + left * step
-    for (let k = Math.max(block.z, block.front); k <= back; k++) {
-      const z = z0 + k * step
-      for (let j = top; j <= bottom; j++) {
-        const y = y0 + j * step
-        let a = m[0] * x + m[1] * y + m[2] * z
-        let b = m[4] * x + m[5] * y + m[6] * z
-        let depth = -(m[8] * x + m[9] * y + m[10] * z)
-        let at = index(left, j, k)
-        for (let i = left; i <= end; i++, at++, a += dx, b += dy, depth -= dz) {
-          if (depth < 0.12) continue
-          const u = Math.floor(cx + (fx * a) / depth + 0.5)
-          if (u < 0 || u >= w) continue
-          const v = Math.floor(cy - (fy * b) / depth + 0.5)
-          if (v < 0 || v >= h) continue
-          const reading = d[v * w + u]
-          const diff = reading - depth
-          if (!reading || Math.abs(diff) >= band) continue
-          const taper = 1 - (diff * diff) / (band * band)
-          const value = (taper * taper * taper) / (0.25 + depth * depth)
-          sum[at] += value * diff
-          weight[at] += value
-          hits[at]++
-        }
+  const left = block.x + (row & 7),
+    end = block.x + ((row >> 9) & 7)
+  const top = block.y + ((row >> 3) & 7),
+    bottom = block.y + ((row >> 12) & 7)
+  const back = block.z + ((row >> 15) & 7)
+  const { sum, weight, hits } = block
+  const x = x0 + left * step
+  for (let k = block.z + ((row >> 6) & 7); k <= back; k++) {
+    const z = z0 + k * step
+    for (let j = top; j <= bottom; j++) {
+      const y = y0 + j * step
+      let a = m[0] * x + m[1] * y + m[2] * z
+      let b = m[4] * x + m[5] * y + m[6] * z
+      let depth = -(m[8] * x + m[9] * y + m[10] * z)
+      let at = index(left, j, k)
+      for (let i = left; i <= end; i++, at++, a += dx, b += dy, depth -= dz) {
+        if (depth < 0.12) continue
+        const u = Math.floor(cx + (fx * a) / depth + 0.5)
+        if (u < 0 || u >= w) continue
+        const v = Math.floor(cy - (fy * b) / depth + 0.5)
+        if (v < 0 || v >= h) continue
+        const reading = d[v * w + u]
+        const diff = reading - depth
+        if (!reading || Math.abs(diff) >= band) continue
+        const taper = 1 - (diff * diff) / (band * band)
+        const value = (taper * taper * taper) / (0.25 + depth * depth)
+        sum[at] += value * diff
+        weight[at] += value
+        hits[at]++
       }
     }
   }
@@ -269,7 +307,37 @@ function extract(blocks: Map<number, Block>, step: number, origin: XYZ) {
   return { positions: points.subarray(0, vertices * 3), indices, step }
 }
 
-export function fuse(frames: DepthFrame[], step = 0.032) {
+export type Integrators = { count: number; integrate: (slab: BlockBatch) => Promise<void> }
+
+async function distribute(
+  blocks: Map<number, Block>,
+  config: Omit<BlockBatch, 'blocks' | 'buffer'>,
+  team: Integrators,
+) {
+  const bins = Array.from({ length: team.count }, () => [] as Block[])
+  let next = 0
+  for (const block of blocks.values()) bins[next++ % bins.length].push(block)
+  const tasks = bins.map((bin, i) => {
+    const remote = i + 1 < bins.length
+    const size = bin.length * blockBytes
+    const buffer = remote ? new SharedArrayBuffer(size) : new ArrayBuffer(size)
+    const segments = bin.map((block, id) => {
+      block.set(buffer, id)
+      const { x, y, z, ranges } = block
+      block.ranges = []
+      return { x, y, z, ranges }
+    })
+    const slab = { ...config, blocks: segments, buffer }
+    return remote ? team.integrate(slab) : integrate(slab)
+  })
+  await Promise.all(tasks)
+}
+
+export type Mesh = ReturnType<typeof extract>
+
+export async function fuse(frames: DepthFrame[], workers?: Integrators, step = 0.032) {
+  let queued = 0
+  let team = frames.length <= 1 << frameBits ? workers : undefined
   if (!(step >= 0.01 && step <= 0.1)) throw large()
   if (!frames.length)
     throw new Refusal('no_depth', 'Choose a walk with measured depth and camera positions.', 'unavailable')
@@ -291,7 +359,20 @@ export function fuse(frames: DepthFrame[], step = 0.032) {
         'This lens does not support a perspective surface. Choose another recording.',
         'unavailable',
       )
-    accumulate(f, affected(f, i, step, band, blocks, origin), step, band, origin)
+    const active = affected(f, i, step, band, blocks, origin)
+    if (!team) {
+      for (const block of active) {
+        if (!block.sum) block.set(new ArrayBuffer(blockBytes), 0)
+        accumulate(f, block, step, band, origin, block.range(0))
+      }
+      continue
+    }
+    for (const block of active) block.ranges.push(block.range(i))
+    queued += active.length
+    if (queued >= 2_000_000 || i === frames.length - 1) {
+      await distribute(blocks, { frames, step, band, origin }, team)
+      team = undefined
+    }
   }
   return extract(blocks, step, origin)
 }

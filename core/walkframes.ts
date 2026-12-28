@@ -194,13 +194,21 @@ function smaller(frame: ColourFrame, columns: number): ColourFrame {
 export async function depthFrame(
   scan: Scan,
   index: number,
-  { held, step, colour = !held, retainWeak }: { held: boolean; step?: number; colour?: boolean; retainWeak?: boolean },
+  { held, step, colour = !held, retainWeak, shared }: {
+    held: boolean
+    step?: number
+    colour?: boolean
+    retainWeak?: boolean
+    shared?: boolean
+  },
 ): Promise<ColourFrame> {
   const f = scan.frames[index]
   const stride = step ?? Math.ceil(Math.max(f.width, f.height) / 320)
   const width = Math.floor(f.width / stride)
   const height = Math.floor(f.height / stride)
-  const depth = new Float32Array(width * height)
+  const depth = shared
+    ? new Float32Array(new SharedArrayBuffer(4 * width * height))
+    : new Float32Array(width * height)
   const data = await observations(scan, f, colour)
   const weak = retainWeak ? new Float32Array(depth.length) : undefined
   const rgba = !colour
