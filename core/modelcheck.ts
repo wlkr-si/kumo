@@ -117,7 +117,11 @@ function assess(observed: Float32Array, rendered: Float32Array, width: number, l
   }
 }
 
-async function checkFrame(view: ReservedView, scan: Scan, render: ReturnType<typeof depthRenderer>) {
+async function checkFrame(
+  view: ReservedView,
+  scan: Scan,
+  render: ReturnType<typeof depthRenderer>['render'],
+) {
   const { recordingId, frame, time, pose } = view
   const { camera, step, depth, levels } = await checkFrameDepth(scan, frame, pose)
   const { depth: rendered, point } = render(camera)
@@ -314,7 +318,7 @@ export async function checkSurface(
 ) {
   const { info } = model
   const selected = await reservedViews(info, scans, request, saved)
-  const render = depthRenderer(model)
+  const { render, picture } = depthRenderer(model)
   const rows: Row[] = []
   let best: FrameResult | undefined
   for (const view of selected.views) {
@@ -368,7 +372,7 @@ export async function checkSurface(
     ],
   }
   const { point: _, ...frame } = best
-  return { result, frame, rows, scan, tracks: selected.tracks }
+  return { result, frame, rows, scan, tracks: selected.tracks, picture }
 }
 
 export type ModelCheck = Awaited<ReturnType<typeof checkSurface>>

@@ -6,7 +6,6 @@ import { type CloseCheck, checkCloseUp } from '../core/closecheck.ts'
 import { comparisonCamera, drawCheck } from '../core/drawcheck.ts'
 import { closeView, drawClose } from '../core/drawclose.ts'
 import { detailPicture } from '../core/drawdetail.ts'
-import { renderSurface } from '../core/drawmodel.ts'
 import type { ModelInfo } from '../core/modelasset.ts'
 import { checkSurface } from '../core/modelcheck.ts'
 import type { ModelFrame } from '../core/modelstops.ts'
@@ -136,8 +135,7 @@ export async function renderCheck(
     async function picture() {
       const pixels = await readPixels(await photo(scan, scan.frames[frame]))
       async function home(camera: PerspectiveCamera) {
-        const view = renderSurface(model, { look: 'colour', floor: null, cut: false }, [], camera)
-        return (await finishPicture(model, view)).pixels
+        return (await finishPicture(model, check.picture(camera))).pixels
       }
       if (local?.local) {
         const view = closeView(check)

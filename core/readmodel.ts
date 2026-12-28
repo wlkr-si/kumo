@@ -136,7 +136,7 @@ function unpack(data: Uint8Array): Model {
     check(
       vertices <= 8_000_000 && views.length === n * 2 && sample.length === n * 4 && through.length === n * 4,
     )
-    check(positions.every(Number.isFinite))
+    for (let i = 0; i < positions.length; i++) check(Number.isFinite(positions[i]))
     for (const arr of [sample, through]) {
       const lane = Number(arr === through)
       for (let j = 0; j < n; j++) {
@@ -179,13 +179,8 @@ function unpack(data: Uint8Array): Model {
       const image = doc.images[doc.textures[map.index].source],
         jpeg = bytes(image.bufferView)
       const uv = access(a.TEXCOORD_0, 2, Float32Array)
-      check(
-        uv.length === 2 * n &&
-          uv.every((v) => v >= 0 && v <= 1) &&
-          image.mimeType === 'image/jpeg' &&
-          jpeg[0] === 255 &&
-          jpeg[1] === 216,
-      )
+      for (let i = 0; i < uv.length; i++) check(uv[i] >= 0 && uv[i] <= 1)
+      check(uv.length === 2 * n && image.mimeType === 'image/jpeg' && jpeg[0] === 255 && jpeg[1] === 216)
       patch.texture = { source, jpeg, uv }
     } else check(a.TEXCOORD_0 === undefined)
     patches.push(patch)
@@ -204,11 +199,9 @@ function unpack(data: Uint8Array): Model {
       const indices = access(g.indices, 1, Uint32Array)
       triangles += indices.length / 3
       if (part.texture?.source.supplemental) recovered += indices.length / 3
-      check(
-        triangles <= 5_600_000 &&
-          indices.length % 3 === 0 &&
-          indices.every((i) => i < part.positions.length / 3),
-      )
+      check(triangles <= 5_600_000 && indices.length % 3 === 0)
+      const limit = part.positions.length / 3
+      for (let i = 0; i < indices.length; i++) check(indices[i] < limit)
       part.sections.push({ floor, overhead, indices })
     }
   }
