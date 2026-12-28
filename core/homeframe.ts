@@ -4,6 +4,7 @@ import { bounds } from './geometry.ts'
 import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
 import { floorIndex, type HomePage, type HomePoint, type HomeSelection } from './homeview.ts'
 import { withinView } from './local.ts'
+import { reframe } from './reframe.ts'
 import { multiply } from './places.ts'
 import { closeCrop, depthToStored, type Pixel, toUpright, uprightSize } from './upright.ts'
 import type { RoomPoints } from './view.ts'
@@ -191,6 +192,12 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
     const side = area && (recordingId === area.from.recordingId ? area.from : area.to)
     const placement =
       area && choice.placement === 'local' && side === area.from ? area.intoGroup : source.transform
+    const track =
+      choice.placement === 'refined'
+        ? page.refinements
+            ?.find((r) => r.group === choice.group)
+            ?.tracks.find((t) => t.recordingId === recordingId)
+        : undefined
     const on = selected.has(recordingId)
     const b = data.get(recordingId)
     if (!b || b.length !== pointBytes * source.count)
@@ -202,8 +209,12 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
       const start = first
       first += frame.count * pointBytes
       if (side && (frame.index < side.firstFrame || frame.index > side.lastFrame)) continue
-      const m = multiply(placement, frame.pose)
-      const global = placement === source.transform ? m : multiply(source.transform, frame.pose)
+      const global = multiply(source.transform, frame.pose)
+      const m = track
+        ? reframe(track, frame.index, frame.time, global)
+        : placement === source.transform
+          ? global
+          : multiply(placement, frame.pose)
       const [fx, fy, cx, cy] = frame.lens
       const begin = count
       for (let i = start; i < first; i += pointBytes) {

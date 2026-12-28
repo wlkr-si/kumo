@@ -16,6 +16,7 @@ Give a [place](places.md), or one or more rooms or scan paths. Without an output
 ./kumo home dist/home-1.kumo dist/home-2.kumo --page rooms.html --json
 ./kumo home dist/home-1.kumo dist/home-2.kumo --page evidence.html --previews --json
 ./kumo home Home plan.png --page home.html --json
+./kumo home WALK1 WALK2 --page comparison.html --previews --refine --json
 ```
 
 Give a new HTML path. The page includes private camera colours, depth points, names and locations within the home. It needs a browser with WebGL 2 and works without a connection. Kumo never launches a browser for this command. In an AI app set `page: true` on `draw_home` and open the returned local `page.path`. Omit the option to skip building the 3D view.
@@ -25,6 +26,19 @@ Choose a floor, or **All** to keep the original vertical spacing. Each floor sta
 Choose an area to compare the **Whole fit** with the **Local fit**. The page uses the same frame ranges, radius and height limits as [the overlap picture](align.md). The observations and camera stay fixed while the placement changes. Each gap is the median over corresponding details with their camera pair left out of its own local fit. This shows agreement in that area. It does not establish dimensions or change the plan, saved placements or routes. Saved mappings alone provide no local comparison.
 
 The page keeps up to 1.8 million depth samples in total, at most 600,000 per recording. It looks at up to 288 frames per recording, skips missing or low-confidence depth and favours nearby surfaces facing the camera within each small spatial cell. A sample keeps its frame, depth pixel, colour and depth rounded to 0.1 mm. That is the storage precision. Sensor and tracking errors can be much larger. Choose a visible point to see the observation behind it. Where several dots blend at an edge, check the original frame. Use the original recordings to measure.
+
+### Compare a walk with and without camera corrections
+
+When a wall doubles or a doorway looks fuzzy, ask for `--refine` with `--page`, or set `page: true, refine: true` on `draw_home`. Choose **By source**. Switch between **Whole fit** and **Refined** to see the same samples from the same angle. In a checked area you can also choose **Local fit**. The floor, cutaway and area boundaries use the original placement in all three views.
+
+Kumo starts with the automatic joins in each group. It uses depth from up to 180 frames per walk to adjust camera positions and horizontal angles. It matches nearby patches that face the same way. Neighbouring camera corrections move together, with more freedom at a possible tracking jump. Kumo interpolates within a continuous section and leaves sections without a fit alone. A correction affects the displayed model only. Original samples, the plan, routes, measurements and saved mappings stay as they were.
+
+Check `page.refinements` for each group's `applied`, `code` and `message`. Kumo checks both directions of every join using separate frames left out of this adjustment. It also checks repeat observations within a recording at least 12 seconds apart. Large shifts, thin overlap, conflicting checks or little improvement keep the whole fit. A checked result starts in **Refined**. A gain across a group can still make a particular corner worse.
+
+- `total` sums comparisons between walks. `comparisons` also includes return visits where `from` equals `to`. A patch can count in more than one comparison. Counts describe these checks across the group regardless of the current floor or what is hidden.
+- `before` and `after` count source patches with a similarly oriented surface within 3.5 cm along the patch normal. `gained` and `lost` count changes on the same source samples. The point the other camera sees may change. These are signs of surface agreement. They do not give the physical accuracy of a dimension.
+- `beforeMissing` and `afterMissing` count patches with no comparable surface. `beforeFree` and `afterFree` flag patches where a camera saw through the proposed surface with no supporting match. Those sets can overlap. `worst` identifies the frame with the largest drop in matches, if any.
+- `tracks` identifies recordings, possible breaks and fitted frame counts. In the page, `kumo.list().refinements` includes the actual corrections at those frames. Each knot gives a time in seconds, camera position `eye` in original group metres, a `shift` in metres and `yaw` in radians about the camera’s vertical axis.
 
 ### Follow a point to a photograph or a model
 
@@ -50,6 +64,7 @@ Wait for `window.kumo?.ready` or check `window.kumo?.error`. A failed action ret
 | `kumo.snapshot()` | Current selection, camera, sample counts, point, `marker` and `preview`. For an image wait until `rendered` is true, the marker has left `moving` and the preview has left `loading`. |
 | `kumo.select({group:1,floor:1,look:'source'})` | Choose a group and floor. Set `floor:null` for all floors. A selection can also include `sources` as a list of recording IDs, `look:'colour'` or `cut:false`. |
 | `kumo.select({view:id})` | Enter a checked area of the current group. Switch with `kumo.select({placement:'home'})` or `placement:'local'`. Use `view:null` to leave. |
+| `kumo.select({placement:'refined'})` | Show the checked adjustment. Switch back with `placement:'home'`. If unavailable, check `kumo.list().refinements` for the reason. |
 | `kumo.setCamera({azimuth:45,elevation:60})` | Adjust the view in degrees. Elevations range from −90 to 90. Negative values look up. Also accepts positive `distance` and `target:[x,y,z]` in metres. Use `kumo.top()` or `kumo.reset()` for preset cameras. |
 | `kumo.pick(x,y)` | Read the sample at a CSS pixel relative to the canvas. `point.position` uses the displayed placement, `pixel` is the stored depth pixel and `time` is in seconds. Use `kumo.clear()` to clear the selection. |
 | `kumo.locate(point.id)` | Select that exact sample without changing the camera or filters. Returns `no_sample` if filtered out. |

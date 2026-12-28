@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
+import { refine, sampleTrack, type TrackInput } from '../core/refinement.ts'
 import type { Home } from '../core/home.ts'
 import { type PointFrame, previewLocation, previewSize, sampleHome } from '../core/homepoints.ts'
 import { homeIndex, type HomePage } from '../core/homeview.ts'
@@ -52,6 +53,7 @@ export async function buildHomePage(
   title: string,
   omitted: number,
   previews = false,
+  refineWalks = false,
 ) {
   const template = await readFile(new URL('./home.html', import.meta.url), 'utf8').catch(() => null)
   const slot = '<script id="home-data" type="application/json"></script>'
@@ -69,6 +71,7 @@ export async function buildHomePage(
     previews,
   }
   const parts: string[] = []
+  const inputs = new Map<string, TrackInput>()
   for (const [i, source] of sources.entries()) {
     const member = members.find((m) => m.recordingId === source.recordingId)
     if (!member)
@@ -84,7 +87,9 @@ export async function buildHomePage(
           'The file changed while Kumo was reading it. Try again.',
           'invalid',
         )
-      const { bytes, images, ...sample } = await sampleHome(scan, sources.length, previews)
+      const track = refineWalks ? sampleTrack(scan, source.recordingId, source.transform) : null
+      const { bytes, images, ...sample } = await sampleHome(scan, sources.length, previews, track?.add)
+      if (track) inputs.set(source.recordingId, track.walk)
       if (!sample.count)
         throw new Refusal(
           'no_samples',
@@ -107,6 +112,24 @@ export async function buildHomePage(
       }
     })
   }
+  if (refineWalks) {
+    page.refinements = groups.map(({ group }) => {
+      const walks = sources
+        .filter((s) => s.group === group)
+        .map((s) => inputs.get(s.recordingId) as TrackInput)
+      const ids = new Set(walks.map((w) => w.recordingId))
+      const pairs = home.joins.flatMap(({ how, found }) =>
+        how === 'computed' && found?.walk && ids.has(found.from) && ids.has(found.to)
+          ? [{ from: found.from, to: found.to }]
+          : [],
+      )
+      return refine(group, walks, pairs)
+    })
+  }
+  const summaries = page.refinements?.map(({ tracks, ...r }) => ({
+    ...r,
+    tracks: tracks.map(({ recordingId, breaks, knots }) => ({ recordingId, breaks, frames: knots.length })),
+  }))
   const header = `<script id="home-data" type="application/json">${inert(page)}</script>`
   const html = template.replace(slot, () => [header, ...parts].join('\n'))
   const key = `home-${createHash('sha256').update(html).digest('hex').slice(0, 24)}`
@@ -116,6 +139,7 @@ export async function buildHomePage(
     return {
       path,
       bytes: Buffer.byteLength(html),
+      ...(summaries ? { refinements: summaries } : {}),
       previews,
       groups,
       omitted,

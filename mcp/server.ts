@@ -871,6 +871,7 @@ function createServer() {
         from: z.string().optional(),
         to: z.string().optional(),
         page: z.boolean().optional().describe('Save a private offline 3D home for inspection.'),
+        refine: z.boolean().optional().describe('With page, compare camera positions adjusted across joined walks. Check page.refinements before using the reconstruction. Original samples, plan and measurements stay unchanged.'),
         previews: z.boolean().optional().describe('With page, include reduced camera views for selected points. Includes areas outside the cutaway.'),
       }),
     },

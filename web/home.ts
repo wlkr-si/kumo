@@ -262,7 +262,11 @@ async function open() {
       press(button, state.floor === i + 1)
     }
     press(all, state.floor === null && !area)
-    get('fits').hidden = !area
+    const fit = page.refinements?.find((r) => r.group === state.group)
+    get('fits').hidden = !area && !fit?.applied
+    get('refined').hidden = !fit?.applied
+    get('local').hidden = !area
+    press(get('refined'), state.placement === 'refined')
     get('leave').hidden = !area
     get('checks').hidden = !views.some((v) => v.group === state.group)
     for (const { button, view } of areaButtons) {
@@ -303,11 +307,16 @@ async function open() {
       [
         page.omitted ? `Recordings left out of this home · ${page.omitted}.` : '',
         reason,
+        fit && !fit.applied ? fit.message : '',
         warnings.length ? `Possible tracking shifts in ${warnings.join(', ')}.` : '',
       ]
         .filter(Boolean)
         .join(' '),
     )
+    const score = fit?.applied && fit.total
+    const summary = score
+      ? `Whole group · ${score.gained.toLocaleString()} matches gained and ${score.lost.toLocaleString()} lost within 3.5 cm.`
+      : ''
     if (area) {
       const { beforeMetres, afterMetres, count } = area.crossCheck
       const pair = areaButtons.findIndex((b) => b.view === area) + 1
@@ -316,7 +325,12 @@ async function open() {
       )
       say('scope', `Area ${pair} · ${area.radiusMetres.toFixed(1)} m radius\n${ranges.join('\n')}`)
       const gap = state.placement === 'home' ? beforeMetres : afterMetres
-      say('readout', `Area ${pair} · ${cm(gap)} median gap across ${count} details. Comparison only.`)
+      say(
+        'readout',
+        state.placement === 'refined'
+          ? summary
+          : `Area ${pair} · ${cm(gap)} median gap across ${count} details. Comparison only.`,
+      )
     } else {
       say(
         'scope',
@@ -325,9 +339,10 @@ async function open() {
       )
       say(
         'readout',
-        groups.length > 1
-          ? `Group ${state.group} of ${groups.length} · Separate groups have no confirmed join.`
-          : 'Drag to orbit · Scroll or pinch to zoom · Choose a point to inspect',
+        summary ||
+          (groups.length > 1
+            ? `Group ${state.group} of ${groups.length} · Separate groups have no confirmed join.`
+            : 'Drag to orbit · Scroll or pinch to zoom · Choose a point to inspect'),
       )
     }
   }
@@ -474,6 +489,7 @@ async function open() {
   get('reset').onclick = () => reset()
   get('cutaway').onclick = () => select({ cut: !state.cut })
   get('whole').onclick = () => select({ placement: 'home' })
+  get('refined').onclick = () => select({ placement: 'refined' })
   get('local').onclick = () => select({ placement: 'local' })
   get('leave').onclick = () => select({ view: null })
   get('colour').onclick = () => select({ look: 'colour' })
@@ -495,6 +511,7 @@ async function open() {
     use: 'inspection-only',
     omitted: page.omitted,
     previews: page.previews,
+    ...(page.refinements ? { refinements: page.refinements } : {}),
     groups,
     sources: sources.map(({ frames, transform: _, ...s }) => ({ ...s, frames: frames.length })),
     views,
