@@ -1,5 +1,6 @@
 import type { PerspectiveCamera } from './camera.ts'
 import { renderPatches } from './drawdetail.ts'
+import { faceNormals } from './geometry.ts'
 import {
   evidenceColour,
   includesLayer,
@@ -9,13 +10,10 @@ import {
   modelProjection,
 } from './modelview.ts'
 import type { Model } from './readmodel.ts'
+import { visibleTriangles } from './render.ts'
 import type { Pixel } from './upright.ts'
 
-export function modelMesh({ patches }: Model, view: ModelSelection) {
-  const parts = patches.flatMap((patch, id) =>
-    patch.sections.filter((s) => includesLayer(view, s)).map((section) => ({ patch, id, section, start: 0 })),
-  )
-  const length = parts.reduce((n, p) => n + p.section.indices.length, 0)
+export function modelLayers({ patches }: Model, view: ModelSelection) {
   const positions = new Float32Array(patches.reduce((n, p) => n + p.positions.length, 0))
   const offsets = new Uint32Array(patches.length)
   let offset = 0
@@ -24,18 +22,33 @@ export function modelMesh({ patches }: Model, view: ModelSelection) {
     offsets[id] = offset / 3
     offset += patch.positions.length
   }
-  const indices = new Uint32Array(length)
-  const layer = new Uint16Array(length / 3)
-  const where = new Uint16Array(length / 3)
-  let end = 0
-  for (const [i, part] of parts.entries()) {
-    const t = part.section.indices
-    part.start = end / 3
-    for (let j = 0; j < t.length; j++) indices[end++] = t[j] + offsets[part.id]
-    layer.fill(part.id, part.start, end / 3)
-    where.fill(i, part.start, end / 3)
+  const parts = patches.flatMap((patch, id) =>
+    patch.sections
+      .filter((s) => includesLayer(view, s))
+      .map((section) => ({ patch, id, section, offset: offsets[id], start: 0 })),
+  )
+  const count = parts.reduce((n, p) => n + p.section.indices.length / 3, 0)
+  const layer = new Uint16Array(count),
+    where = new Uint16Array(count)
+  let start = 0
+  for (const [i, p] of parts.entries()) {
+    p.start = start
+    const end = start + p.section.indices.length / 3
+    layer.fill(p.id, start, end)
+    where.fill(i, start, end)
+    start = end
   }
-  return { positions, indices, layer, where, parts }
+  return { positions, parts, layer, where }
+}
+
+export function modelMesh(model: Model, view: ModelSelection) {
+  const layout = modelLayers(model, view)
+  const indices = new Uint32Array(layout.layer.length * 3)
+  for (const { section, offset, start } of layout.parts) {
+    const t = section.indices
+    for (let j = 0; j < t.length; j++) indices[3 * start + j] = t[j] + offset
+  }
+  return { ...layout, indices }
 }
 
 export function modelPicture(model: Model, view: ModelView, probes: Pixel[]) {
@@ -54,8 +67,10 @@ export function renderSurface<V extends ModelSelection>(
   const low = m[8] - 0.4 * m[0] + 0.75 * m[4],
     up = m[9] - 0.4 * m[1] + 0.75 * m[5],
     back = m[10] - 0.4 * m[2] + 0.75 * m[6]
-  const shade = new Uint32Array(layer.length)
-  function paint(face: number, n: Float32Array) {
+  const mesh = { positions, indices }
+  const n = faceNormals(mesh)
+  const shade = new Uint32Array(view.look === 'colour' ? 0 : layer.length)
+  function paint(face: number) {
     if (shade[face]) return shade[face]
     const i = 3 * face
     if (view.look === 'support') {
@@ -76,7 +91,7 @@ export function renderSurface<V extends ModelSelection>(
   const description = { ...view, hiddenTriangles: info.surface.triangles - layer.length }
   return renderPatches(
     camera,
-    { positions, indices },
+    (c) => visibleTriangles(c, mesh, n),
     layer,
     patches,
     description,

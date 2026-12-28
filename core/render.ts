@@ -89,9 +89,9 @@ type Target = {
   cut: number
   depth: Float32Array
   source: Int32Array
-  leftOut: Uint8Array
+  flags: Uint8Array
 }
-type Pass = 'front' | 'both' | 'left out'
+type Pass = 'front' | 'both' | 'left out' | 'nearest'
 
 function targetFor(camera: PerspectiveCamera, cut: number): Target {
   const total = camera.width * camera.height
@@ -100,98 +100,148 @@ function targetFor(camera: PerspectiveCamera, cut: number): Target {
     cut,
     depth: new Float32Array(total).fill(Infinity),
     source: new Int32Array(total).fill(-1),
-    leftOut: new Uint8Array(total),
+    flags: new Uint8Array(total),
   }
 }
 
+export type ProjectedBlock = {
+  start: number
+  end: number
+  nearest: number
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+function covered({ depth, camera }: Target, block: ProjectedBlock) {
+  const nearest = Math.fround(block.nearest)
+  if (nearest < camera.near) return false
+  for (let y = block.top; y <= block.bottom; y++) {
+    const last = y * camera.width + block.right
+    for (let i = y * camera.width + block.left; i <= last; i++) if (depth[i] >= nearest) return false
+  }
+  return true
+}
+
+function recordNearest(target: Target, at: number, d: number, face: number) {
+  const { depth, source, flags } = target
+  const rounded = Math.fround(d)
+  if (rounded > depth[at]) return
+  const roundedUp = Number(d < rounded)
+  if (rounded === depth[at]) {
+    if (roundedUp !== flags[at]) {
+      if (!roundedUp) return
+    } else if (roundedUp ? face <= source[at] : face >= source[at]) return
+  }
+  flags[at] = roundedUp
+  depth[at] = rounded
+  source[at] = face
+}
+
 export function visibleTriangles(
-  camera: PerspectiveCamera, mesh: Triangles, normals = faceNormals(mesh), spans?: number[],
+  camera: PerspectiveCamera,
+  mesh: Triangles,
+  normals = faceNormals(mesh),
+  blocks?: ProjectedBlock[],
+  order?: Uint32Array,
 ) {
   const result = targetFor(camera, Infinity)
-  if (spans) {
-    for (let i = 0; i < spans.length; i += 2)
-      drawMesh(result, mesh, normals, 'front', spans[i], spans[i + 1])
+  if (blocks) {
+    blocks.sort((a, b) => a.nearest - b.nearest)
+    for (const block of blocks) {
+      if (covered(result, block)) continue
+      drawMesh(result, mesh, normals, 'nearest', block.start, block.end, order)
+    }
   } else drawMesh(result, mesh, normals, 'front')
   return { depth: result.depth, source: result.source }
 }
 
+function clippedTriangle(camera: PerspectiveCamera, near: number, corner: number[]) {
+  const [fx, fy, cx, cy] = camera.intrinsics
+  const ring: number[] = []
+  for (let a = 0; a < 9; a += 3) {
+    const b = (a + 3) % 9
+    const da = corner[a + 2],
+      db = corner[b + 2]
+    if (da >= near) ring.push(cx + (fx * corner[a]) / da, cy - (fy * corner[a + 1]) / da, 1 / da)
+    if (da >= near !== db >= near) {
+      const t = (near - da) / (db - da)
+      const x = corner[a] + (corner[b] - corner[a]) * t,
+        y = corner[a + 1] + (corner[b + 1] - corner[a + 1]) * t
+      ring.push(cx + (fx * x) / near, cy - (fy * y) / near, 1 / near)
+    }
+  }
+  return ring
+}
+
 function drawMesh(
-  { camera, cut, depth, source, leftOut }: Target,
+  target: Target,
   mesh: Triangles,
   normals: Float32Array,
   pass: Pass,
   start = 0,
   end = mesh.indices.length,
+  order?: Uint32Array,
 ) {
-  const { width, height, pose: m, far } = camera
+  const { camera, cut, depth, source, flags: leftOut } = target
+  const { pose: m, width, height, far } = camera
   const rest = pass === 'left out'
   const near = rest ? settings.leastNear : camera.near
   const [fx, fy, cx, cy] = camera.intrinsics
   const { positions: p, indices } = mesh
-  const ring = new Float64Array(12)
-  const corner = new Float64Array(9)
   for (let i = start; i < end; i += 3) {
-    const first = 3 * indices[i]
-    const facing =
-      normals[i] * (m[12] - p[first]) +
-      normals[i + 1] * (m[13] - p[first + 1]) +
-      normals[i + 2] * (m[14] - p[first + 2])
-    if (pass === 'front' && !(facing > 0)) continue
-    let lowest = Infinity,
-      highest = -Infinity,
-      closest = Infinity,
-      behind = 0
-    for (let k = 0; k < 3; k++) {
-      const at = 3 * indices[i + k]
-      const dx = p[at] - m[12],
-        dy = p[at + 1] - m[13],
-        dz = p[at + 2] - m[14]
-      const d = -(m[8] * dx + m[9] * dy + m[10] * dz)
-      corner[3 * k] = m[0] * dx + m[1] * dy + m[2] * dz
-      corner[3 * k + 1] = m[4] * dx + m[5] * dy + m[6] * dz
-      corner[3 * k + 2] = d
-      if (d < near) behind++
-      closest = Math.min(closest, d)
-      lowest = Math.min(lowest, p[at + 1])
-      highest = Math.max(highest, p[at + 1])
-    }
-    if (behind === 3 || (!rest && lowest > cut)) continue
-    if (rest && facing > 0 && highest <= cut && closest >= camera.near) continue
-    let count = 0
-    for (let k = 0; k < 3; k++) {
-      const a = 3 * k,
-        b = 3 * ((k + 1) % 3)
-      const da = corner[a + 2],
-        db = corner[b + 2]
-      if (da >= near) {
-        ring[3 * count] = cx + (fx * corner[a]) / da
-        ring[3 * count + 1] = cy - (fy * corner[a + 1]) / da
-        ring[3 * count++ + 2] = 1 / da
-      }
-      if (da >= near !== db >= near) {
-        const t = (near - da) / (db - da)
-        ring[3 * count] = cx + (fx * (corner[a] + (corner[b] - corner[a]) * t)) / near
-        ring[3 * count + 1] = cy - (fy * (corner[a + 1] + (corner[b + 1] - corner[a + 1]) * t)) / near
-        ring[3 * count++ + 2] = 1 / near
-      }
-    }
-    const crossing = highest > cut
-    for (let k = 2; k < count; k++) {
-      const ax = ring[0],
-        ay = ring[1],
-        bx = ring[3 * k - 3],
-        by = ring[3 * k - 2],
-        qx = ring[3 * k],
-        qy = ring[3 * k + 1]
+    const a = 3 * indices[i]
+    const dxA = p[a] - m[12],
+      dyA = p[a + 1] - m[13],
+      dzA = p[a + 2] - m[14]
+    const facing = -(normals[i] * dxA + normals[i + 1] * dyA + normals[i + 2] * dzA)
+    if ((pass === 'front' || pass === 'nearest') && !(facing > 0)) continue
+    const b = 3 * indices[i + 1],
+      c = 3 * indices[i + 2]
+    const dxB = p[b] - m[12],
+      dyB = p[b + 1] - m[13],
+      dzB = p[b + 2] - m[14]
+    const dxC = p[c] - m[12],
+      dyC = p[c + 1] - m[13],
+      dzC = p[c + 2] - m[14]
+    const ad = -(m[8] * dxA + m[9] * dyA + m[10] * dzA)
+    const bd = -(m[8] * dxB + m[9] * dyB + m[10] * dzB)
+    const qd = -(m[8] * dxC + m[9] * dyC + m[10] * dzC)
+    if (ad < near && bd < near && qd < near) continue
+    const crossing = cut < Infinity && Math.max(p[a + 1], p[b + 1], p[c + 1]) > cut
+    if (crossing && !rest && Math.min(p[a + 1], p[b + 1], p[c + 1]) > cut) continue
+    if (rest && facing > 0 && !crossing && Math.min(ad, bd, qd) >= camera.near) continue
+    const au = m[0] * dxA + m[1] * dyA + m[2] * dzA,
+      av = m[4] * dxA + m[5] * dyA + m[6] * dzA
+    const bu = m[0] * dxB + m[1] * dyB + m[2] * dzB,
+      bv = m[4] * dxB + m[5] * dyB + m[6] * dzB
+    const qu = m[0] * dxC + m[1] * dyC + m[2] * dzC,
+      qv = m[4] * dxC + m[5] * dyC + m[6] * dzC
+    const clipped =
+      ad < near || bd < near || qd < near
+        ? clippedTriangle(camera, near, [au, av, ad, bu, bv, bd, qu, qv, qd])
+        : null
+    const last = clipped?.length ?? 9
+    for (let j = 6; j < last; j += 3) {
+      const ax = clipped ? clipped[0] : cx + (fx * au) / ad,
+        bx = clipped ? clipped[j - 3] : cx + (fx * bu) / bd,
+        qx = clipped ? clipped[j] : cx + (fx * qu) / qd
+      const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, qx))),
+        x1 = Math.min(width - 1, Math.floor(Math.max(ax, bx, qx)))
+      if (x0 > x1) continue
+      const ay = clipped ? clipped[1] : cy - (fy * av) / ad,
+        by = clipped ? clipped[j - 2] : cy - (fy * bv) / bd,
+        qy = clipped ? clipped[j + 1] : cy - (fy * qv) / qd
+      const y0 = Math.max(0, Math.ceil(Math.min(ay, by, qy))),
+        y1 = Math.min(height - 1, Math.floor(Math.max(ay, by, qy)))
+      if (y0 > y1) continue
       const area = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax)
       if (!area) continue
-      const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, qx))),
-        x1 = Math.min(width - 1, Math.floor(Math.max(ax, bx, qx))),
-        y0 = Math.max(0, Math.ceil(Math.min(ay, by, qy))),
-        y1 = Math.min(height - 1, Math.floor(Math.max(ay, by, qy)))
-      const ia = ring[2],
-        ib = ring[3 * k - 1] - ia,
-        iq = ring[3 * k + 2] - ia
+      const face = order ? order[i / 3] : i / 3
+      const ia = clipped ? clipped[2] : 1 / ad,
+        ib = (clipped ? clipped[j - 1] : 1 / bd) - ia,
+        iq = (clipped ? clipped[j + 2] : 1 / qd) - ia
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++) {
           const at = y * width + x
@@ -204,17 +254,21 @@ function drawMesh(
             continue
           }
           const d = 1 / (ia + s * ib + t * iq)
+          if (pass === 'nearest') {
+            if (d <= far) recordNearest(target, at, d, face)
+            continue
+          }
           if (!(d < depth[at]) || d > far) continue
           if (crossing && m[13] + d * ((m[1] * (x - cx)) / fx + (m[5] * (cy - y)) / fy - m[9]) > cut) continue
           depth[at] = d
-          source[at] = i / 3
+          source[at] = face
         }
     }
   }
 }
 
 function drawCloud(
-  { camera, cut, depth, source, leftOut }: Target,
+  { camera, cut, depth, source, flags: leftOut }: Target,
   cloud: RoomCloud,
   rest: boolean,
   only?: Uint8Array,
@@ -336,7 +390,7 @@ function backdrop(x: number, y: number, leftOut: number): readonly number[] {
 export type Gaps = { wider: RoomCloud; close: (seen: Uint8Array, width: number, height: number) => Uint8Array }
 
 function closeGaps(target: Target, small: PerspectiveCamera, cloud: RoomCloud, { wider, close }: Gaps) {
-  const { camera, cut, source, depth, leftOut } = target
+  const { camera, cut, source, depth, flags: leftOut } = target
   const { detail } = settings
   const seen = new Uint8Array(source.length)
   for (let k = 0; k < source.length; k++) if (source[k] >= 0) seen[k] = 1
@@ -366,7 +420,7 @@ function closeGaps(target: Target, small: PerspectiveCamera, cloud: RoomCloud, {
   })
   drawCloud(rest, cloud, true, wanted)
   each((k, from) => {
-    leftOut[k] = rest.leftOut[from]
+    leftOut[k] = rest.flags[from]
   })
 }
 
@@ -423,11 +477,11 @@ export function render(
         for (let k = 0; k < detail * detail; k++) {
           const from = (y * detail + Math.floor(k / detail)) * wide + x * detail + (k % detail)
           if (target.source[from] < 0) {
-            const nothing = backdrop(x, y, target.leftOut[from])
+            const nothing = backdrop(x, y, target.flags[from])
             r += nothing[0]
             g += nothing[1]
             b += nothing[2]
-            if (target.leftOut[from]) leftOut[at] = 1
+            if (target.flags[from]) leftOut[at] = 1
             continue
           }
           r += tint[3 * from]

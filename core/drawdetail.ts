@@ -32,10 +32,12 @@ export function detailPicture(
     layer.fill(i, start / 3, n / 3)
   }
 
+  const mesh = { positions, indices }
+  const normals = faceNormals(mesh)
   const hiddenTriangles = nearby ? info.surface.triangles - nearby.triangles : 0
   return renderPatches(
     camera,
-    { positions, indices },
+    (c) => visibleTriangles(c, mesh, normals),
     layer,
     groups,
     view.surfaces ? { ...view, hiddenTriangles } : view,
@@ -69,13 +71,13 @@ export function detailPicture(
 
 export function renderPatches<V extends object, P>(
   camera: PerspectiveCamera,
-  mesh: { positions: Float32Array; indices: Uint32Array },
+  project: (camera: PerspectiveCamera) => ReturnType<typeof visibleTriangles>,
   layer: Uint8Array | Uint16Array,
   groups: Pick<PreviewPatch, 'texture'>[],
   view: V,
   probes: Pixel[],
   pick: (face: number, position: XYZ) => P,
-  shade?: (face: number, normals: Float32Array) => number,
+  shade?: (face: number) => number,
 ) {
   const { width, height } = camera
   for (const [x, y] of probes)
@@ -86,9 +88,8 @@ export function renderPatches<V extends object, P>(
         'request',
       )
   const large = resized(camera, width * 2, height * 2)
-  const normals = faceNormals(mesh)
-  const { source, depth } = visibleTriangles(large, mesh, normals)
-  const centre = probes.length ? visibleTriangles(camera, mesh, normals) : null
+  const { source, depth } = project(large)
+  const centre = probes.length ? project(camera) : null
   const values = new Uint16Array(3 * width * height)
   const next = new Int32Array(depth.length)
   const heads = new Int32Array(groups.length).fill(-1)
@@ -101,7 +102,7 @@ export function renderPatches<V extends object, P>(
       const patch = layer[face]
       if (groups[patch].texture) coloured++
       if (shade) {
-        const rgb = shade(face, normals)
+        const rgb = shade(face)
         const at = 3 * (Math.floor(i / (4 * width)) * width + ((i % (2 * width)) >> 1))
         values[at] += rgb >> 16
         values[at + 1] += (rgb >> 8) & 255
