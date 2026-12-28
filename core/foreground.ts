@@ -1,5 +1,5 @@
 import { type PerspectiveCamera, placeAt } from './camera.ts'
-import { surfaceDepth } from './checkmesh.ts'
+import { depthIndex, surfaceDepth } from './checkmesh.ts'
 import { example, join, observations, observe, type VertexBatch, type witness } from './witness.ts'
 
 type Surface = ReturnType<typeof witness>
@@ -11,29 +11,31 @@ const maxCorners = 800_000
 const gap = 0.13
 
 export type GapBatch = {
-  mesh: Pick<Surface, 'positions' | 'indices'>
+  mesh: ReturnType<typeof depthIndex>
   views: { id: number; frame: Frames[number] }[]
 }
 
 export function gaps({ mesh, views }: GapBatch) {
-  const render = surfaceDepth(mesh)
   const points: number[] = []
   const source: number[] = []
   const faces: number[] = []
-  for (const {
-    id,
-    frame: { width, height, depth, pose, lens },
-  } of views) {
+  for (const { id, frame } of views) {
+    const width = Math.ceil(frame.width / step)
+    const height = Math.ceil(frame.height / step)
+    const [fx, fy, cx, cy] = frame.lens
     const camera: PerspectiveCamera = {
       kind: 'perspective',
       width,
       height,
-      pose,
-      intrinsics: lens,
+      pose: frame.pose,
+      intrinsics: [fx / step, fy / step, cx / step, cy / step],
       near: 0.02,
       far: 100,
     }
-    const model = render(camera)
+    const model = surfaceDepth(mesh, camera)
+    const depth = new Float32Array(width * height)
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) depth[y * width + x] = frame.depth[step * (y * frame.width + x)]
     const index = new Uint32Array(width * height)
     function corner(k: number) {
       if (!index[k]) {
@@ -41,7 +43,7 @@ export function gaps({ mesh, views }: GapBatch) {
         const y = Math.floor(k / width)
         const p = placeAt(camera, x, y, depth[k])
         points.push(p[0], p[1], p[2])
-        source.push(id, k)
+        source.push(id, step * (y * frame.width + x))
         index[k] = points.length / 3
       }
       return index[k] - 1
@@ -55,12 +57,12 @@ export function gaps({ mesh, views }: GapBatch) {
       if (!low || Math.max(x, y, z) - low >= 0.036 + low * 0.008) return
       faces.push(corner(a), corner(b), corner(c))
     }
-    for (let y = 0; y + step < height; y += step) {
-      for (let x = 0; x + step < width; x += step) {
+    for (let y = 0; y + 1 < height; y++) {
+      for (let x = 0; x + 1 < width; x++) {
         const a = y * width + x,
-          b = a + step * width,
-          c = b + step,
-          d = a + step
+          b = a + width,
+          c = b + 1,
+          d = a + 1
         if (Math.abs(depth[b] - depth[d]) < Math.abs(depth[a] - depth[c])) {
           add(b, c, d)
           add(b, d, a)
@@ -88,10 +90,11 @@ async function missing({ positions, indices }: Surface, frames: Frames, team?: G
     return { id, frame: frames[id] }
   })
   const parts = team?.count ?? 1
+  const mesh = depthIndex({ positions, indices }, parts > 1)
   const batches = []
   for (let i = 0; i < parts; i++) {
     const part = {
-      mesh: { positions, indices },
+      mesh,
       views: views.slice(Math.floor((i * count) / parts), Math.floor(((i + 1) * count) / parts)),
     }
     batches.push(team && i + 1 < parts ? team.gaps(part) : gaps(part))

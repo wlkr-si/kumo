@@ -8,7 +8,7 @@ import { type ProjectedBlock, visibleTriangles } from './render.ts'
 
 type Part = { section: { indices: Uint32Array }; start: number; offset: number }
 
-function bins(positions: Float32Array, parts: Part[], triangles: number) {
+function bins(positions: Float32Array, parts: Part[], triangles: number, shared = false) {
   const cells = new Map<number, number>()
   const order = new Uint16Array(triangles)
   const list: { key: number; start: number; end: number; lo: number[]; hi: number[] }[] = []
@@ -53,7 +53,9 @@ function bins(positions: Float32Array, parts: Part[], triangles: number) {
     cursor += b.end
     b.end = b.start
   }
-  const packed = new Uint32Array(triangles * 3)
+  const packed = shared
+    ? new Uint32Array(new SharedArrayBuffer(12 * triangles))
+    : new Uint32Array(triangles * 3)
   const faces = new Uint32Array(order.length)
   for (const { section, start, offset } of parts) {
     const { indices } = section
@@ -109,23 +111,35 @@ function projectBlocks(camera: PerspectiveCamera, bins: Bin[]) {
   return blocks
 }
 
-function renderer(positions: Float32Array, parts: Part[], triangles: number) {
-  const { mesh, sorted, faces } = bins(positions, parts, triangles)
-  const normals = faceNormals(mesh)
-  const draw = (camera: PerspectiveCamera, ordered = false) =>
-    visibleTriangles(camera, mesh, normals, projectBlocks(camera, sorted), ordered ? faces : undefined)
-  return { draw, faces }
+export function depthIndex(surface: { positions: Float32Array; indices: Uint32Array }, shared: boolean) {
+  const parts = [{ section: surface, start: 0, offset: 0 }]
+  const { mesh, sorted } = bins(surface.positions, parts, surface.indices.length / 3, shared)
+  const copy = (data: Float32Array) => {
+    if (!shared) return data
+    const array = new Float32Array(new SharedArrayBuffer(data.byteLength))
+    array.set(data)
+    return array
+  }
+  return {
+    mesh: { positions: copy(mesh.positions), indices: mesh.indices },
+    normals: copy(faceNormals(mesh)),
+    sorted,
+  }
 }
 
-export function surfaceDepth(surface: { positions: Float32Array; indices: Uint32Array }) {
-  const parts = [{ section: surface, start: 0, offset: 0 }]
-  const { draw } = renderer(surface.positions, parts, surface.indices.length / 3)
-  return (camera: PerspectiveCamera) => draw(camera).depth
+export function surfaceDepth(
+  { mesh, normals, sorted }: ReturnType<typeof depthIndex>,
+  camera: PerspectiveCamera,
+) {
+  return visibleTriangles(camera, mesh, normals, projectBlocks(camera, sorted)).depth
 }
 
 export function depthRenderer(model: Model) {
   const { positions, parts, where, layer } = modelLayers(model, { floor: null, cut: false, look: 'shape' })
-  const { draw, faces } = renderer(positions, parts, layer.length)
+  const { mesh, sorted, faces } = bins(positions, parts, layer.length)
+  const normals = faceNormals(mesh)
+  const draw = (camera: PerspectiveCamera, ordered = false) =>
+    visibleTriangles(camera, mesh, normals, projectBlocks(camera, sorted), ordered ? faces : undefined)
   function render(camera: PerspectiveCamera) {
     const { width } = camera
     const { depth, source } = draw(camera)

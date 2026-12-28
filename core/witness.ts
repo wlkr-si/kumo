@@ -12,10 +12,13 @@ export const extraPhotos = 48
 type View = DepthFrame & { priority: number; weak?: Float32Array; screen?: Float32Array }
 type Cell = { x: number; y: number; z: number; ids: number[] }
 
-function regions(p: Float32Array) {
+function regions(p: Float32Array, faces?: Uint32Array) {
+  const used = faces ? new Uint8Array(p.length / 3) : undefined
+  if (used && faces) for (let j = 0; j < faces.length; j++) used[faces[j]] = 1
   const size = 0.3
   const map = new Map<number, Cell>()
   for (let i = 0; i < p.length; i += 3) {
+    if (used && !used[i / 3]) continue
     const x = Math.floor(p[i] / size),
       y = Math.floor(p[i + 1] / size),
       z = Math.floor(p[i + 2] / size)
@@ -31,13 +34,14 @@ function regions(p: Float32Array) {
 }
 
 const shift = 4
-function screen({ depth, width, height }: View) {
+function screen({ depth, width, height }: View, weak?: Float32Array) {
   const columns = ((width - 1) >> shift) + 1
   const farthest = new Float32Array(columns * (((height - 1) >> shift) + 1))
   for (let j = 0; j < height; j++) {
     const offset = (j >> shift) * columns
     for (let i = 0; i < width; i++) {
-      const z = depth[j * width + i],
+      const ix = j * width + i
+      const z = weak ? Math.max(depth[ix], weak[ix]) : depth[ix],
         k = offset + (i >> shift)
       if (z > farthest[k]) farthest[k] = z
     }
@@ -45,10 +49,10 @@ function screen({ depth, width, height }: View) {
   return farthest
 }
 
-function occlusion(f: View) {
+function occlusion(f: View, colour: boolean) {
   const { width, height } = f
   const columns = ((width - 1) >> shift) + 1
-  const farthest = f.screen ?? screen(f)
+  const farthest = colour && f.weak ? screen(f, f.weak) : (f.screen ?? screen(f))
   return (l: number, t: number, r: number, b: number, threshold: number) => {
     const left = Math.max(0, l) >> shift,
       right = Math.min(width - 1, r) >> shift
@@ -59,6 +63,8 @@ function occlusion(f: View) {
     return true
   }
 }
+
+const photoTolerance = (step: number, range: number) => 0.012 + step + 0.014 * range
 
 type Visit = (i: number, range: number, u: number, v: number, depth: number, strong: boolean) => void
 
@@ -77,7 +83,8 @@ function project(
     width: w,
     height: h,
   } = f
-  const hidden = colour ? undefined : occlusion(f)
+  const hidden = occlusion(f, colour)
+  const pad = colour ? 1 : 0
   for (const cell of cells) {
     const x0 = cell.x - m[12],
       y0 = cell.y - m[13],
@@ -98,7 +105,8 @@ function project(
     const v0 = cy + 0.5 + top / (top < 0 ? near : far),
       v1 = cy + 0.5 + bottom / (bottom < 0 ? far : near)
     if (v1 < 0 || v0 >= h) continue
-    if (hidden?.(u0, v0, u1, v1, near - surfaceTolerance(step, near) - 1e-6)) continue
+    const tol = colour ? 1.6 * photoTolerance(step, near) : surfaceTolerance(step, near)
+    if (hidden(u0 - pad, v0 - pad, u1 + pad, v1 + pad, near - tol - 1e-6)) continue
     const ids = cell.ids
     for (let k = 0; k < ids.length; k++) {
       const i = ids[k],
@@ -390,7 +398,7 @@ function nearbyColour(f: View, u: number, v: number, range: number, tolerance: n
 
 export function photoRater(mesh: Pick<Mesh, 'positions' | 'indices' | 'step'>) {
   const { positions: p, step } = mesh
-  const bins = regions(p)
+  const bins = regions(p, mesh.indices)
   const indices = new Uint32Array(p.length / 3),
     values = new Float32Array(indices.length)
   const { rate, label } = painter(mesh)
@@ -402,7 +410,7 @@ export function photoRater(mesh: Pick<Mesh, 'positions' | 'indices' | 'step'>) {
       f,
       (i, range, u, v, depth, strong) => {
         if (u < 1 || u > f.width - 2 || v < 1 || v > f.height - 2) return
-        const tolerance = 0.012 + step + 0.014 * range
+        const tolerance = photoTolerance(step, range)
         const delta = Math.abs(depth - range) / tolerance
         const score =
           depth && delta <= 1.6

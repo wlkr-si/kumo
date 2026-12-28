@@ -1,4 +1,3 @@
-import { availableParallelism } from 'node:os'
 import { photo, type Scan } from '../core/capture.ts'
 import type { TextureSource } from '../core/detailmap.ts'
 import type { gaps } from '../core/foreground.ts'
@@ -13,7 +12,7 @@ import { type HomeRequest, loadHome, requireCurrent } from './home.ts'
 import { keepTracks, walkDigest } from './homecache.ts'
 import { changed, digestOf } from './kept.ts'
 import { modelKey, sha256, verifiedExport } from './modelcache.ts'
-import { paintGroups } from './paint.ts'
+import { paintGroups, surfaceWorkers } from './paint.ts'
 import { apart } from './side.ts'
 
 export async function modelTextures(
@@ -73,8 +72,8 @@ async function hashSource({ path, stamp, opened, scan }: ScanFile, parallel: boo
 }
 
 function workers(): SurfaceWorkers | undefined {
-  const count = Math.min(3, Math.floor(availableParallelism() / 2))
-  if (count < 2 || process.availableMemory() < 4 * 2 ** 30) return
+  const count = surfaceWorkers()
+  if (count < 2) return
   return {
     count,
     async gaps(part) {

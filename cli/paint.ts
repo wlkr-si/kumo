@@ -95,6 +95,14 @@ function remotePainter(): Painter {
   }
 }
 
+export function surfaceWorkers(pixels = 0) {
+  const memory = process.availableMemory()
+  if (memory < 4 * 2 ** 30) return 1
+  const roomy = memory >= 6 * 2 ** 30
+  const limit = pixels ? Math.floor((roomy ? 12_000_000 : 10_000_000) / pixels) : Infinity
+  return Math.max(1, Math.min(roomy ? 4 : 3, Math.floor(availableParallelism() / 2), limit))
+}
+
 export async function paintGroups(
   groups: Patch[],
   show: (index: number, patch: Patch, submit: Painter['submit']) => Promise<void>,
@@ -105,8 +113,7 @@ export async function paintGroups(
     const { imageWidth, imageHeight } = texture.source
     pixels = Math.max(pixels, imageWidth * imageHeight)
   }
-  const limit = process.availableMemory() >= 4 * 2 ** 30 ? Math.floor(10_000_000 / pixels) : 1
-  const count = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2), limit, groups.length))
+  const count = Math.min(groups.length, surfaceWorkers(pixels))
   const separate = groups.length >= 6 && pixels >= 1_000_000 && existsSync(paintModule)
   const queue = groups.entries()
   const failures: { index: number; error: unknown }[] = []
