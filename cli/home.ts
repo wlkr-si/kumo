@@ -468,10 +468,10 @@ async function readKept(key: string, from: Side, to: Side) {
   return !pair || (pair.from === from.recordingId && pair.to === to.recordingId) ? kept : null
 }
 
-export async function compareWalkFiles(a: ScanFile, b: ScanFile) {
+export async function compareScanFiles(a: ScanFile, b: ScanFile, kind: 'walk' | 'any') {
   if (a.opened.recordingId === b.opened.recordingId) throw sameRecording()
   const first = isWalk(a.scan), second = isWalk(b.scan)
-  if (!first && !second)
+  if (kind === 'walk' && !first && !second)
     throw new Refusal('not_walks', 'Include a long walk with depth. Use places align for two room scans.', 'unavailable')
   const side = async (file: ScanFile) => ({
     path: file.path, stamp: file.stamp, recordingId: file.opened.recordingId,

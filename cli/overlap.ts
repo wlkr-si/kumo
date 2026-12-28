@@ -7,7 +7,7 @@ import { cameraPose, depthFrame, type DepthFrame } from '../core/walkframes.ts'
 import { comparisonArgs, outputComparison } from './comparison.ts'
 import { readPhotograph } from './draw.ts'
 import { type ScanFile, withScan } from './files.ts'
-import { compareWalkFiles, requireCurrent } from './home.ts'
+import { compareScanFiles, requireCurrent } from './home.ts'
 
 async function source(scan: Scan, view: LocalView, key: 'from' | 'to'): Promise<OverlapSource> {
   const frames: DepthFrame[] = []
@@ -34,7 +34,7 @@ async function source(scan: Scan, view: LocalView, key: 'from' | 'to'): Promise<
 export async function renderOverlap(from: string, to: string, id?: string, out?: string | false) {
   return withScan(from, (a) =>
     withScan(to, async (b) => {
-      const { found, reused } = await compareWalkFiles(a, b)
+      const { found, reused } = await compareScanFiles(a, b, 'walk')
       const { view, ...details } = chooseOverlap(found, id)
       const at = (s: ScanFile, frame: number) => ({
         frame,

@@ -223,6 +223,12 @@ export async function observations(scan: Scan, f: Frame, includeColour = true) {
     rgba: data.subarray(5 * pixels),
   }
 }
+
+export function relativePhotoSize(scan: Scan, n: number) {
+  const around = scan.frames.slice(Math.max(0, n - 6), n + 7).map((f) => f.jpegBytes).sort((a, b) => a - b)
+  return scan.frames[n].jpegBytes / (around[around.length >> 1] || 1)
+}
+
 export async function photo(scan: Scan, f: Frame) {
   return scan.source.bytes(f.offset + 9 * f.width * f.height, f.jpegBytes)
 }

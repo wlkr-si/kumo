@@ -11,8 +11,9 @@ type Comparison = { drawing: Drawing; raster: Parameters<typeof png>[0] }
 export async function outputComparison(picture: Comparison | null, out?: string | false) {
   if (!picture || out === false) return
   const { raster, drawing } = picture
-  drawing.backdrop = { data: png(raster), type: 'image/png', turn: 0 }
-  if (out && extname(out).toLowerCase() === '.svg') {
+  const vector = !!out && extname(out).toLowerCase() === '.svg'
+  drawing.backdrop = { data: png(raster, vector ? 'file' : 'backdrop'), type: 'image/png', turn: 0 }
+  if (vector) {
     try {
       await save(out, svg(drawing))
     } catch (e) {
@@ -21,6 +22,17 @@ export async function outputComparison(picture: Comparison | null, out?: string 
     return
   }
   return (await drawMarks(drawing, out)).jpeg
+}
+
+export async function comparisonPath(path: string | undefined) {
+  if (path === undefined) return false
+  const out = resolve(path)
+  if (!/\.(svg|png)$/i.test(out))
+    throw new Refusal('invalid_argument', 'Choose a new PNG or SVG file.', 'request')
+  if (await exists(out))
+    throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
+  await requireOutputFolder(out)
+  return out
 }
 
 export async function comparisonArgs(argv: string[], command: 'overlap' | 'revisit') {
@@ -41,17 +53,8 @@ export async function comparisonArgs(argv: string[], command: 'overlap' | 'revis
   const { values, positionals } = args
   const count = pair ? 2 : 1
   const path = positionals[count]
-  if (
-    positionals.length < count ||
-    positionals.length > count + 1 ||
-    (path !== undefined && !/\.(svg|png)$/i.test(path))
-  )
+  if (positionals.length < count || positionals.length > count + 1)
     throw new Refusal('invalid_argument', help, 'request')
-  const out = path ? resolve(path) : false
-  if (out) {
-    if (await exists(out))
-      throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
-    await requireOutputFolder(out)
-  }
+  const out = await comparisonPath(path)
   return { values, positionals, out } as const
 }

@@ -1,4 +1,4 @@
-import { type Frame, type Scan, transform, type XYZ } from './capture.ts'
+import { type Frame, relativePhotoSize as sharpness, type Scan, transform, type XYZ } from './capture.ts'
 import { Refusal } from './select.ts'
 import {
   type Crossing,
@@ -270,11 +270,6 @@ function windowsOf(nodes: Node[], size = 14) {
   for (let from = 0; from < nodes.length; from += size)
     out.push([from, nodes.length - from < 1.5 * size ? nodes.length : from + size])
   return out.filter(([from], i) => !i || from < out[i - 1][1] || out[i - 1][1] < nodes.length)
-}
-
-const sharpness = (scan: Scan, n: number) => {
-  const around = scan.frames.slice(Math.max(0, n - 6), n + 7).map((f) => f.jpegBytes)
-  return scan.frames[n].jpegBytes / (middle(around) || 1)
 }
 
 export async function pickIn(scan: Scan, read: Photographs, pick: Pick) {

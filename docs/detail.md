@@ -20,6 +20,27 @@ Open `desk.html` offline in a browser with WebGL 2. Drag to orbit, pinch or scro
 
 **Keep the outputs private.** The page embeds full original camera pictures, including areas outside the selected radius. The GLB includes cropped, masked textures, frame references, camera calibration and poses. Neither is a redaction tool. The MCP preview goes to the connected app. The model and page are local files.
 
+## Find another camera angle
+
+When a surface looks wrong or a cable disappears, look for another **recorded** view. Pick a distinctive corner or label in the upright photo. Use the full photo coordinates even if you found it in a crop.
+
+```sh
+./kumo angles dist/office.kumo angles.png --pixel 9,79,45 --json
+./kumo angles "office" comparison.svg --pixel 9,79,45 --in "second pass" --json
+```
+
+The first command works on the generated office. It shows two tentative views. In the second command, substitute two overlapping scans and a pixel from the first one. Omit the output path for data alone. Keep the comparisons private. They contain original photo crops.
+
+Over [MCP](connect.md), call `find_angles` with `room` and `pixel` as below. Add `inRoom` to search a second recording. Without it, the search stays within the continuous stretch of the first recording. With it, Kumo needs a successful [alignment](align.md). A local comparison applies only to a point inside its checked region and frame ranges. The search does not change a saved placement.
+
+1. Compare the starting photo with up to three suggestions. A ring marks the selected region. `scale` compares pixels per metre at the two depths. Motion blur and viewing angle can still hide details.
+2. Pass a view’s `lookCloser` to `look_closer` for a larger crop. Check the surrounding objects. An orange ring means `tentative`. See `cautions` for weak or repetitive patterns, mismatched surroundings, depth edges or too few supporting views. `different_locations` means the point lies over 12 cm from a stronger or better-ranked match. Check for similar objects and tracking shifts.
+3. If the subject checks out, pass the view’s `buildDetail` to `build_detail`. This starts a new model at the suggested pixel in that recording. The suggestion is `null` for tentative matches. Always check the returned surface and photos.
+
+`ray.recordedDepthMetres` is the starting reading. If several nearby frames favour another depth, `ray.shifted` is true and `searchDepthMetres` guides just this search. The support lists exclude the starting frame. `views[].match.support` lists other camera positions that found a similar point in the target recording. Frames can share the same tracking error. These scores do not establish identity or dimensions.
+
+`no_other_view` means no candidate passed inspection. The search considers up to 160 nearby views with a compatible camera angle. A plain surface, an obstruction or a turn away from the subject may leave no match. An object can still be there. Choose a more distinctive point or use the original photo.
+
 ## For an agent
 
 Start from a frame and a full-resolution upright photo pixel, with the top left at `0,0`. The radius in metres defaults to 1.5 and can range from 0.2 to 3. The three CLI outputs are optional. With no paths the command returns the facts and any requested probes.
