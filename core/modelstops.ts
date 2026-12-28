@@ -59,4 +59,5 @@ export function validateStops(stops: ModelStop[], cameras?: ModelFrame[]) {
     used.add(key)
     if (cameras) recordingCamera(cameras, s)
   }
+  return used
 }
