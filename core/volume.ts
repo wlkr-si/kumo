@@ -53,6 +53,7 @@ function integrate(
   hits: Uint8Array,
   contribution: number,
   blocks: number,
+  room: boolean,
 ) {
   const {
     pose: m,
@@ -67,7 +68,7 @@ function integrate(
   const bx = corner[0] - m[12],
     by = corner[1] - m[13],
     bz = corner[2] - m[14]
-  const band = Math.max(0.022, step * 2.5)
+  const band = Math.max(0.022, room ? Math.min(0.12, step * 5) : step * 2.5)
   for (let t = 0; t < tiles.length; t += 3) {
     const left = tiles[t],
       top = tiles[t + 1],
@@ -88,8 +89,9 @@ function integrate(
           if (u < 0 || u >= w || v < 0 || v >= h) continue
           const reading = d[u + w * v]
           const diff = reading - depth
-          if (Math.abs(diff) > band) continue
-          const weight = contribution / (0.25 + depth * depth)
+          if (!reading || (room ? Math.abs(diff) >= band : Math.abs(diff) > band)) continue
+          const taper = room ? 1 - (diff * diff) / (band * band) : 1
+          const weight = (contribution * taper * taper * taper) / (0.25 + depth * depth)
           sums[id] += diff * weight
           weights[id] += weight
           hits[id]++
@@ -254,14 +256,23 @@ function observed(
     }
   }
   const omit = new Uint8Array(seen.length)
-  for (let i = 0; i < seen.length; i++) if (seen[i] < 1 || free[i] > seen[i]) omit[i] = 1
+  for (let i = 0; i < seen.length; i++) {
+    const enough = local ? seen[i] >= 2 && seen[i] > free[i] : seen[i] >= 1 && seen[i] >= free[i]
+    if (!enough) omit[i] = 1
+  }
+  const same = (a: number, b: number) =>
+    p[3 * a] === p[3 * b] && p[3 * a + 1] === p[3 * b + 1] && p[3 * a + 2] === p[3 * b + 2]
   let count = 0
-  for (let i = 0; i < t.length; i += 3)
-    if (omit[t[i]] + omit[t[i + 1]] + omit[t[i + 2]] < 2) {
-      t[count++] = t[i]
-      t[count++] = t[i + 1]
-      t[count++] = t[i + 2]
-    }
+  for (let i = 0; i < t.length; i += 3) {
+    const a = t[i],
+      b = t[i + 1],
+      c = t[i + 2]
+    if (omit[a] + omit[b] + omit[c] >= 2) continue
+    if (local && (!seen[a] || !seen[b] || !seen[c] || same(a, b) || same(b, c) || same(a, c))) continue
+    t[count++] = a
+    t[count++] = b
+    t[count++] = c
+  }
   return {
     ...mesh,
     indices: t.subarray(0, count),
@@ -289,7 +300,7 @@ export function reconstruct(
     weights = new Float32Array(total),
     hits = new Uint8Array(total)
   for (const frame of frames)
-    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1, blocks)
+    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1, blocks, room)
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
   const nearby = room ? localViews(centre, frames, step, sums, hits, n) : null
   return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame)
