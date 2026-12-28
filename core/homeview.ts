@@ -4,6 +4,7 @@ import type { PickAt } from './size.ts'
 import type { Pixel, Turn } from './upright.ts'
 import type { PointFrame } from './homepoints.ts'
 import type { LocalView } from './local.ts'
+import type { Refinement } from './refinement.ts'
 import { multiply } from './places.ts'
 
 type Side = Pick<LocalView['from'], 'firstFrame' | 'lastFrame' | 'centre' | 'frame'> & { recordingId: string }
@@ -89,7 +90,7 @@ export function homeIndex(home: Home) {
   return { groups, sources, views }
 }
 
-export type HomeIndex = ReturnType<typeof homeIndex>
+export type HomeIndex = ReturnType<typeof homeIndex> & { refinements?: Refinement[] }
 export type HomePage = Omit<HomeIndex, 'sources'> & {
   kind: 'kumo-home'
   version: 1
@@ -110,7 +111,7 @@ export type HomeSelection = {
   sources: string[]
   view: string | null
   look: 'colour' | 'source'
-  placement: 'home' | 'local'
+  placement: 'home' | 'local' | 'refined'
   cut: boolean
 }
 
@@ -129,6 +130,10 @@ export function homeChoices(page: HomeIndex, group = 1, view: string | null = nu
   )
 }
 
+function preferred(page: HomeIndex, group: number) {
+  return page.refinements?.some((r) => r.group === group && r.applied) ? 'refined' : 'home'
+}
+
 export function startHome(page: HomeIndex, group = 1): HomeSelection {
   return {
     group,
@@ -136,7 +141,7 @@ export function startHome(page: HomeIndex, group = 1): HomeSelection {
     sources: homeChoices(page, group).map((s) => s.recordingId),
     view: null,
     look: 'colour',
-    placement: 'home',
+    placement: preferred(page, group),
     cut: true,
   }
 }
@@ -161,12 +166,14 @@ export function selectHome(page: HomeIndex, current: HomeSelection, changes: Par
   if (changedView || changedGroup) {
     const previous = page.views.find((v) => v.group === next.group && v.id === current.view)
     if (changes.floor === undefined) next.floor = next.view ? null : (previous?.floor ?? 1)
-    next.placement = changes.placement ?? (next.view ? 'local' : 'home')
+    next.placement = changes.placement ?? (next.view ? 'local' : preferred(page, next.group))
     next.look = changes.look ?? (next.view ? 'source' : 'colour')
   }
   if (next.floor !== null && (!group.floors.some((f) => f.floor === next.floor) || next.view))
     return invalid('unknown_floor', 'Choose one floor or an area to compare.')
-  if (!['local', 'home'].includes(next.placement) || (!next.view && next.placement === 'local'))
+  if (next.placement === 'refined' && preferred(page, next.group) !== 'refined')
+    return invalid('no_refinement', 'Open a home with a checked refinement for this group.')
+  if (!['local', 'home', 'refined'].includes(next.placement) || (!next.view && next.placement === 'local'))
     return invalid('no_local_view', 'Choose a checked area before using its local fit.')
   if (!['colour', 'source'].includes(next.look) || typeof next.cut !== 'boolean')
     return invalid('invalid_style', 'Choose colour or source and set cut to true or false.')

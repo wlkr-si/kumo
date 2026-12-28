@@ -44,7 +44,7 @@ import { type Room, scanDirectory } from './rooms.ts'
 import { apart } from './side.ts'
 
 const help =
-  'Use ./kumo home PLACE [NEW.svg|NEW.png], or ./kumo home ROOM ROOM... [NEW.svg|NEW.png], with [--from SPOT --to SPOT] [--page NEW.html [--previews]] [--json]. See docs/home.md.'
+  'Use ./kumo home PLACE [NEW.svg|NEW.png], or ./kumo home ROOM ROOM... [NEW.svg|NEW.png], with [--from SPOT --to SPOT] [--page NEW.html [--previews] [--refine]] [--json]. See docs/home.md.'
 const mostRecordings = 12
 const helperFlag = '--fit-for-parent'
 const invalid = (message: string) => new Refusal('invalid_argument', message, 'request')
@@ -492,7 +492,7 @@ export async function compareScanFiles(a: ScanFile, b: ScanFile, kind: 'walk' | 
   return { found, reused: false }
 }
 
-export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string; page?: string | boolean; previews?: boolean }
+export type HomeRequest = { place?: string; rooms?: string[]; from?: string; to?: string; page?: string | boolean; previews?: boolean; refine?: boolean }
 
 const longestName = 26
 
@@ -629,10 +629,11 @@ async function describe(home: Home, members: Input[]) {
 }
 
 export async function renderHome(
-  { place: query, rooms, from, to, page, previews }: HomeRequest,
+  { place: query, rooms, from, to, page, previews, refine }: HomeRequest,
   out?: string | false,
   seconds?: number,
 ) {
+  if (refine && !page) throw invalid('Include a private 3D home page to compare camera placements.')
   if (previews && !page) throw invalid('Include a private home page to save the camera previews.')
   if ((from === undefined) !== (to === undefined))
     throw invalid('Give both ends, from and to, for a route or a distance.')
@@ -655,7 +656,7 @@ export async function renderHome(
   const answer = await describe(home, members)
   const title = place ? `${place.name} from above` : 'Home from above'
   const { drawing, cameras } = drawHome(home, title, route && { group: 0, storey: route.storey, found: route.found })
-  const writePage = page ? await buildHomePage(home, members, place?.name ?? 'Home', leftOut.length, previews) : null
+  const writePage = page ? await buildHomePage(home, members, place?.name ?? 'Home', leftOut.length, previews, refine) : null
   await Promise.all(members.map(requireCurrent))
   let jpeg: string | undefined
   if (out === undefined || (out && extname(out).toLowerCase() === '.png'))
@@ -706,7 +707,7 @@ function parse(argv: string[]) {
     return parseArgs({
       args: joined,
       allowPositionals: true,
-      options: { from: { type: 'string' }, to: { type: 'string' }, page: { type: 'string' }, previews: { type: 'boolean' }, json: { type: 'boolean' } },
+      options: { from: { type: 'string' }, to: { type: 'string' }, page: { type: 'string' }, previews: { type: 'boolean' }, refine: { type: 'boolean' }, json: { type: 'boolean' } },
     })
   } catch (e) {
     throw invalid(
@@ -766,6 +767,8 @@ function summary(home: Omit<Awaited<ReturnType<typeof renderHome>>, 'jpeg'>) {
     for (const u of home.route.unknown)
       lines.push(`  Not seen: ${u.metres.toFixed(2)} m from ${u.from.join(', ')} to ${u.to.join(', ')}`)
   }
+  for (const fit of home.page?.refinements ?? [])
+    lines.push('', `Group ${fit.group} · ${fit.message}`)
   if (home.page) lines.push('', `3D home for inspection · ${home.page.path}`)
   for (const l of home.leftOut ?? []) lines.push('', `${l.recording} left out. ${l.message}`)
   return `${lines.join('\n')}\n`
@@ -793,7 +796,7 @@ export async function home(argv: string[]) {
     known.some((p) => p.id === first || p.name.toLowerCase() === first.trim().toLowerCase())
   const { from, to } = values
   const request = isPlace ? { place: first, from, to } : { rooms: positionals, from, to }
-  const { jpeg: _, ...result } = await renderHome({ ...request, page, previews: values.previews }, out ?? false)
+  const { jpeg: _, ...result } = await renderHome({ ...request, page, previews: values.previews, refine: values.refine }, out ?? false)
   if (values.json) return result
   process.stdout.write(summary(result))
 }

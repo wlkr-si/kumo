@@ -1,6 +1,6 @@
 import type { Frame, Scan } from './capture.ts'
 import { uprightTurn, type Turn } from './upright.ts'
-import { cameraPose, depthFrame, walkSelection, type ColourFrame } from './walkframes.ts'
+import { cameraPose, depthFrame, walkSelection, type ColourFrame, type DepthFrame } from './walkframes.ts'
 
 export type PointFrame = Pick<ColourFrame, 'index' | 'lens' | 'pose'> &
   Pick<Frame, 'width' | 'height' | 'imageWidth' | 'imageHeight'> & {
@@ -170,7 +170,12 @@ export function unpackHomeSamples(packed: Uint8Array, count: number) {
   return bytes
 }
 
-export async function sampleHome(scan: Scan, recordings: number, previews = false) {
+export async function sampleHome(
+  scan: Scan,
+  recordings: number,
+  previews = false,
+  collect?: (frame: DepthFrame) => void,
+) {
   const images = new Map<number, Uint8Array>()
   const { indices, extra } = walkSelection(scan)
   const selected = [...indices, ...extra].sort((a, b) => a - b)
@@ -184,6 +189,7 @@ export async function sampleHome(scan: Scan, recordings: number, previews = fals
     const f = scan.frames[index]
     const step = Math.ceil(Math.max(f.width, f.height) / previewTile)
     const frame = await depthFrame(scan, index, { held: false, step })
+    collect?.(frame)
     samples.add(frame, frames.length, selected.length > 100 && frame.width * frame.height > 24000 ? 2 : 1)
     const { width, height, imageWidth, imageHeight } = f
     if (previews) images.set(index, frame.rgba)
