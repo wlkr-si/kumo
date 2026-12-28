@@ -107,6 +107,7 @@ export function roomContext(scan: Scan, model: DetailSurface, kept: Uint8Array) 
   const all = frameArea(model, geometry.indices, kept, !nearby)
   const context = {
     bounds: all.bounds,
+    correction: model.correction,
     firstTime: scan.frames[frames[0].index].time,
     lastTime: scan.frames[frames[frames.length - 1].index].time,
     focus: { eye: centre, target: anchor.world, fov: 55 },

@@ -29,11 +29,13 @@ export function detailProjection(view: DetailView) {
   return lookAt(view?.eye, view?.target, { ...detailLens, fov: view?.fov })
 }
 
+type Counts = { least: number; most: number; conflicts: number }
+
 export type DetailPick = {
   recordingId: string
   position: XYZ
-  observations: { least: number; most: number; conflicts: number }
-  photo: { frame: number; time: number; pixel: Pixel; size: Pixel } | null
+  observations: Counts & { recorded?: Counts; adjusted?: Counts }
+  photo: { frame: number; time: number; pixel: Pixel; size: Pixel; adjustedPose?: true } | null
 }
 
 export function photoPosition(source: TextureSource, [x, y, z]: XYZ): Pixel {
@@ -57,12 +59,25 @@ export function detailPick(
   source: TextureSource | null,
   seen: number[],
   conflicts: number[],
+  adjusted?: { seen: number[]; conflicts: number[] },
 ): DetailPick {
+  const counts = (a: number[], b: number[]) => ({
+    least: Math.min(...a),
+    most: Math.max(...a),
+    conflicts: Math.max(...b),
+  })
   const result: DetailPick = {
     recordingId: info.recordingId,
     position,
-    observations: { least: Math.min(...seen), most: Math.max(...seen), conflicts: Math.max(...conflicts) },
+    observations: counts(seen, conflicts),
     photo: null,
+  }
+  if (adjusted) {
+    result.observations.adjusted = counts(adjusted.seen, adjusted.conflicts)
+    result.observations.recorded = counts(
+      seen.map((value, i) => value - adjusted.seen[i]),
+      conflicts.map((value, i) => value - adjusted.conflicts[i]),
+    )
   }
   if (source) {
     const { frame, time, turn, imageWidth: w, imageHeight: h } = source
@@ -72,6 +87,7 @@ export function detailPick(
       result.photo = {
         frame,
         time,
+        ...(source.recordedPose ? { adjustedPose: true } : {}),
         pixel: [Math.min(size[0] - 1, Math.round(x)), Math.min(size[1] - 1, Math.round(y))],
         size,
       }

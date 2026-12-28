@@ -1,23 +1,37 @@
 import type { Scan, XYZ } from './capture.ts'
 import { cameraPath, continuous } from './crossing.ts'
+import { roomJoin } from './rejoin.ts'
 import { Refusal } from './recording.ts'
 import { pickEnd, type PickAt } from './size.ts'
 import { cameraPose, type ColourFrame, depthFrame, isPose, motionBreaks, worldPoint } from './walkframes.ts'
 import { reconstruct } from './volume.ts'
 
 export const detailScopes = ['detail', 'room'] as const
+export const trackingModes = ['checked', 'recorded'] as const
 export const roomRadius = { usual: 3, maximum: 4.5 } as const
 type Scope = (typeof detailScopes)[number]
-export type DetailRequest = { pixel: PickAt; radiusMetres: number; scope?: Scope }
+type Tracking = (typeof trackingModes)[number]
+export type DetailRequest = { pixel: PickAt; radiusMetres: number; scope?: Scope; tracking?: Tracking }
 
-export function detailRequest(pixel: PickAt, scope = 'detail', radius?: number): DetailRequest {
+export function detailRequest(
+  pixel: PickAt,
+  scope = 'detail',
+  radius?: number,
+  tracking?: string,
+): DetailRequest {
   if (scope !== 'detail' && scope !== 'room')
     throw new Refusal(
       'bad_scope',
       'Choose detail for a close-up or room for the area around the camera.',
       'request',
     )
-  return { pixel, scope, radiusMetres: radius ?? (scope === 'room' ? roomRadius.usual : 1.5) }
+  if (tracking !== undefined && (scope !== 'room' || (tracking !== 'checked' && tracking !== 'recorded')))
+    throw new Refusal(
+      'bad_tracking',
+      'For a room choose checked or recorded tracking. Omit tracking for a close-up.',
+      'request',
+    )
+  return { pixel, scope, radiusMetres: radius ?? (scope === 'room' ? roomRadius.usual : 1.5), tracking }
 }
 
 export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
@@ -30,6 +44,11 @@ export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
   while (first > 0 && start - scan.frames[first - 1].time <= seconds && connects(first)) first--
   while (last + 1 < eyes.length && scan.frames[last + 1].time - start <= seconds && connects(last + 1)) last++
   return { first, last }
+}
+
+function sampleRange(first: number, last: number, limit: number) {
+  const length = Math.min(limit, last - first + 1)
+  return Array.from({ length }, (_, i) => first + Math.floor((i * (last - first)) / Math.max(1, length - 1)))
 }
 
 export function detailWindow(scan: Scan, at: number, scope: Scope = 'detail') {
@@ -46,10 +65,8 @@ export function detailWindow(scan: Scan, at: number, scope: Scope = 'detail') {
     while (first > limits.first && nearby(first - 1)) first--
     while (last < limits.last && nearby(last + 1)) last++
   }
-  const count = Math.min(room ? 448 : 224, last - first + 1)
-  const indices = new Set([at])
-  for (let i = 0; i < count; i++)
-    indices.add(first + Math.floor((i * (last - first)) / Math.max(1, count - 1)))
+  const indices = new Set(sampleRange(first, last, room ? 448 : 224))
+  indices.add(at)
   return [...indices].sort((a, b) => a - b)
 }
 
@@ -149,7 +166,25 @@ export async function detailAnchor(scan: Scan, pixel: PickAt) {
   return anchor
 }
 
-async function detailFrames(scan: Scan, { pixel, radiusMetres: radius, scope = 'detail' }: DetailRequest) {
+function choose(frames: ColourFrame[], limit: number, keep?: number) {
+  if (frames.length <= limit) return frames
+  const count = keep === undefined ? limit : limit - 1
+  return frames.filter(
+    (r, i) =>
+      r.index === keep ||
+      Math.floor(((i + 1) * count) / frames.length) > Math.floor((i * count) / frames.length),
+  )
+}
+
+type Plan = NonNullable<Awaited<ReturnType<typeof roomJoin>>>
+type Correction =
+  | Extract<Plan, { status: 'unconfirmed' }>
+  | (Extract<Plan, { status: 'ready' }>['correction'] & { frames: number[]; weight: number })
+
+async function detailFrames(
+  scan: Scan,
+  { pixel, radiusMetres: radius, scope = 'detail', tracking }: DetailRequest,
+) {
   const maximum = scope === 'room' ? roomRadius.maximum : 3
   if (!(radius >= 0.2 && radius <= maximum))
     throw new Refusal('bad_radius', `Choose a radius from 0.2 to ${maximum} metres.`, 'request')
@@ -169,37 +204,66 @@ async function detailFrames(scan: Scan, { pixel, radiusMetres: radius, scope = '
   const projected =
     (radius / anchor.depth) ** 2 * (f.intrinsics[0] / f.imageWidth) * (f.intrinsics[1] / f.imageHeight)
   const minimum = Math.max(0.001, Math.min(0.04, 0.5 * projected))
-  const offered: ColourFrame[] = []
-  for (const index of detailWindow(scan, at, scope)) {
-    const frame = await depthFrame(scan, index, { held: false, colour: false, retainWeak: true })
-    frame.pose = cameraPose(frame.pose)
-    if (index === at || coverage(frame, centre, radius) > minimum) offered.push(frame)
+  async function collect(source: Scan, indices: number[]) {
+    const offered: ColourFrame[] = []
+    for (const index of indices) {
+      const frame = await depthFrame(source, index, { held: false, colour: false, retainWeak: true })
+      frame.pose = cameraPose(frame.pose)
+      if (index === at || coverage(frame, centre, radius) > minimum) offered.push(frame)
+    }
+    return offered
   }
-  const { usable: frames, conflicts } = consistent(offered, at, centre, radius)
-  if (frames.length < 3)
+  const window = detailWindow(scan, at, scope)
+  const initial = consistent(await collect(scan, window), at, centre, radius)
+  const join =
+    scope === 'room' && tracking !== 'recorded' ? await roomJoin(scan, at, window, initial.conflicts) : null
+  const conflicts = initial.conflicts
+  let chosen = choose(initial.usable, scope === 'room' ? 224 : 112, at)
+  let poses = scan
+  let correction: Correction | null = join?.status === 'unconfirmed' ? join : null
+  if (join?.status === 'ready') {
+    const { from, to, adjusted } = join.correction
+    const sample = sampleRange(join.first, join.last, 448)
+    const added = await collect(join.scan, sample)
+    const start = initial.usable.find((r) => r.index === at)
+    if (!start) throw new Error('Missing starting view')
+    const combined = adjusted === 'earlier' ? [...added, start] : [start, ...added]
+    const result = consistent(combined, at, centre, radius)
+    const extra = choose(
+      result.usable.filter((r) => r.index !== at),
+      112,
+    )
+    if (extra.length >= 3) {
+      chosen = adjusted === 'earlier' ? [...extra, ...chosen] : [...chosen, ...extra]
+      conflicts.push(...result.conflicts)
+      conflicts.sort((a, b) => a - b)
+      poses = join.scan
+      correction = { ...join.correction, frames: extra.map((r) => r.index), weight: 0.2 }
+    } else {
+      correction = {
+        status: 'unconfirmed',
+        from,
+        to,
+        reason: result.conflicts.length ? 'conflicting_views' : 'few_views',
+      }
+    }
+  }
+  if (chosen.length < 3)
     throw new Refusal(
       'few_views',
       'The selection needs depth from more nearby frames. Try another part of this recording.',
       'unavailable',
     )
-  const limit = scope === 'room' ? 224 : 112
-  const chosen =
-    frames.length <= limit
-      ? frames
-      : frames.filter(
-          (r, i) =>
-            r.index === at ||
-            Math.floor(((i + 1) * (limit - 1)) / frames.length) >
-              Math.floor((i * (limit - 1)) / frames.length),
-        )
   return {
     anchor,
     centre,
     radius,
     scope,
+    tracking: scope === 'room' ? (tracking ?? 'checked') : undefined,
+    correction,
     frames: chosen,
     conflicts,
-    otherVisits: otherVisits(scan, chosen, at),
+    otherVisits: otherVisits(poses, chosen, at),
   }
 }
 
@@ -244,6 +308,7 @@ export async function detailSurface(scan: Scan, request: DetailRequest) {
     region.frames,
     region.otherVisits,
     region.scope === 'room' ? region.anchor.frame : undefined,
+    region.correction?.status === 'applied' ? region.correction : undefined,
   )
   if (geometry.indices.length < 90)
     throw new Refusal(

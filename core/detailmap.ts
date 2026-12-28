@@ -8,6 +8,7 @@ import { cameraPose } from './walkframes.ts'
 export type TextureSource = {
   frame: number
   pose: number[]
+  recordedPose?: number[]
   intrinsics: number[]
   time: number
   turn: Turn
@@ -27,7 +28,8 @@ export type Patch = {
   texture: { source: TextureSource; xy: Float32Array } | null
 }
 
-function coordinates(scan: Scan, p: Float32Array, vertices: Uint32Array, frame: number) {
+function coordinates(scan: Scan, model: DetailSurface, vertices: Uint32Array, frame: number) {
+  const p = model.geometry.positions
   const photo = scan.frames[frame]
   const {
     imageWidth,
@@ -35,7 +37,10 @@ function coordinates(scan: Scan, p: Float32Array, vertices: Uint32Array, frame: 
     time,
     intrinsics: [fx, fy, cx, cy],
   } = photo
-  const m = cameraPose(photo.pose)
+  const recorded = cameraPose(photo.pose)
+  const input = model.frames.find((f) => f.index === frame)
+  if (!input) throw new Error(`Missing depth view for frame ${frame}`)
+  const m = input.pose
   const xy = new Float32Array(vertices.length * 2)
   let x0 = imageWidth,
     y0 = imageHeight,
@@ -65,6 +70,7 @@ function coordinates(scan: Scan, p: Float32Array, vertices: Uint32Array, frame: 
       frame,
       time,
       pose: m,
+      ...(m.some((v, i) => v !== recorded[i]) ? { recordedPose: recorded } : {}),
       intrinsics: photo.intrinsics,
       turn: uprightTurn(scan, frame),
       imageWidth,
@@ -127,7 +133,7 @@ export function patches(scan: Scan, model: DetailSurface) {
       }
     }
     const vertices = Uint32Array.from(local)
-    const texture = i === 0 ? null : coordinates(scan, positions, vertices, images[i - 1])
+    const texture = i === 0 ? null : coordinates(scan, model, vertices, images[i - 1])
     if (texture) {
       const { width, height, imageWidth, imageHeight } = texture.source
       pixels += width * height

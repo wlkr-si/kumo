@@ -26,7 +26,7 @@ The opening view favours surfaces close to the selection that the starting camer
 | --- | --- |
 | Model | The reconstructed shape with camera colour. Grey means no matching photo. Empty space may be unobserved. |
 | Shape | The same surface without the photos. A line visible only in Model might be a cable lying on a desk, a reflection or a printed mark. |
-| Support | Mint vertices have at least two agreeing depth frames. Grey vertices have fewer. Orange takes priority wherever a frame saw through the surface. Colours blend between vertices. |
+| Support | Mint vertices have at least two agreeing depth frames. Grey vertices have fewer. Violet means only adjusted views support a vertex. Orange takes priority wherever a frame saw through the surface. Colours blend between vertices. |
 | Photo | The full original frame. The page starts with your requested photo even when other pictures supplied all the colour. The small copy marks the pixel. Click the large photo to zoom and press Escape to return. |
 
 **Keep the outputs private.** The page embeds full original camera pictures, including areas outside the selected radius. The GLB includes cropped, masked textures, frame references, camera calibration and poses. Neither is a redaction tool. The MCP preview goes to the connected app. The model and page are local files.
@@ -77,7 +77,7 @@ The tool returns a rendered preview, a GLB path, the requested page path and str
 - `anchor.photo` gives the starting camera's time, pose, calibration, stored dimensions and clockwise turn to upright. Compare this image with the surface if the model seems to show a wall behind the object you picked.
 - `view.probes` samples the centres of up to 100 pixels of the **1120 × 840 preview**. A miss returns `point: null`. On a hit, `position` is a reconstructed point. The range of supporting counts and the highest conflicting count refer to the triangle's three vertices.
 - `point.photo` identifies the original frame, time in seconds, upright pixel and picture size. Pass that frame to `look_closer` and crop around the pixel. An unpainted point has no photo. In the example the first probe points to frame 9 and the second misses.
-- `frames` lists the depth inputs. `sources` lists the photos, their poses, intrinsics and texture crops in stored image coordinates. The GLB carries this result in `extras.kumo`, the source on each painted material and the two counts in the vertex attribute `_KUMO_VIEWS`. The selection ID identifies a recording, photo pixel, scope, radius and algorithm version. Compare file contents to tell exports apart.
+- `frames` lists the depth inputs. `sources` lists the photos, their poses, intrinsics and texture crops in stored image coordinates. The GLB carries this result in `extras.kumo`, the source on each painted material and the two counts in the vertex attribute `_KUMO_VIEWS`. The selection ID identifies a recording, photo pixel, scope, tracking mode, radius and algorithm version. Compare file contents to tell exports apart.
 - An offline page exposes `window.kumo.list()`, `snapshot()`, `setCamera({eye, target, fov})`, `save()` and the asynchronous `select({look, frame, enlarged, surfaces})`, `pick(x, y)`, `clear()`, `fit()`, `focus()` and `reset()`. Call `focus()` on a room model to face the starting point. Each selection field is optional. Choose `colour`, `shape`, `support` or `photo`. Use canvas CSS coordinates from the top left for picking. Read `snapshot().width` and `height` first. For a canvas of the same size and camera, probe `[x,y]` at `pick(x + 0.5, y + 0.5)`. The page and the preview can differ at triangle edges. Check `error.code` on refusals.
 
 ## Compare nearby surfaces with the full reconstruction
@@ -90,14 +90,32 @@ Use `--surfaces nearby` or `--surfaces all` with `--scope room`. In MCP set `sur
 
 Kumo looks for camera positions within 2.4 m and within the chosen radius. It checks the line from the starting camera to each position for an intervening surface with repeated depth. Nearby keeps triangles with support from those positions. It also keeps a small area around the selected point and its viewing ray. A doorway can expose another room. A desk can screen off part of the same room. The split is a viewing aid. It does not identify walls, prove clearance or remove private information.
 
+## Inspect a tracking correction
+
+A tracking jump can leave one side of a room missing. In a room model Kumo can bring in views from across one nearby jump. The starting camera, selected point and photo stay in the original coordinates. The correction applies only to this model. It does not change the walk, home, source recording, measurements or close-ups.
+
+The default for a room is `--tracking checked`. To compare, run the same request with `--tracking recorded` and new output paths. In MCP use `tracking: "recorded"` with `scope: "room"`. Reuse the same camera, surfaces and probes to compare the same sight lines. Omit tracking for a close-up.
+
+Read `context.correction` before using a room model.
+
+- `null` means no correction was attempted, including when you requested recorded tracking.
+- `status: "unconfirmed"` means Kumo stopped at the break. `from` and `to` identify the frames on either side. Check `reason` for a shift without enough evidence, a distant region, an unstable fit, too little confirmation, conflicting views or too few usable frames.
+- `status: "applied"` means the placement of the `earlier` or `later` views is inferred. `adjusted` names that side. `frames` lists its depth inputs. Multiply a recorded camera pose on the left by `transform` to obtain the pose in this model. Both are column-major 4 × 4 matrices. For a photo from this side `sources[].pose` is the adjusted camera and `recordedPose` preserves the original. The photo pixels are unchanged.
+
+Kumo first checks a sudden change of camera position against matching features and picture edges. `shift` describes this initial observation from earlier to later. Its displacement alone is not the correction. Kumo fits a rotation around gravity and a translation to depth surfaces. `fit.frames` lists the views paired for fitting. `fit.landmarkMedianMetres` describes the remaining disagreement between matched features.
+
+Other frames on both sides check the fit. `forwardDepth` and `reverseDepth` compare the same samples before and after alignment in each direction. A sample agrees when the two depths differ by less than 4 cm. At least 15% must agree after alignment, with a gain of over 2.5 percentage points and over a quarter more agreements than before. `support` names pairs that also improve picture edge agreement in both directions. At least two pairs must use different frames on each side. These checks use the same instrument. They do not establish physical accuracy.
+
+An applied correction adds depth at one fifth the usual weight. See `surface.byPose` for the counts of vertices with support from recorded poses, adjusted poses or both. At a picked point, `observations.recorded` and `observations.adjusted` split the support and conflict counts by pose. Each range is across the three corners. The minima can come from different corners. `photo.adjustedPose` marks a source picture projected from an inferred camera. In the GLB, `_KUMO_ADJUSTED` gives the adjusted subset of `_KUMO_VIEWS` in the same order, agreeing then conflicting. A large number of frames on one side can all share the same error.
+
 ## What the scan supports
 
 | Scope | Depth frames | Search before and after the selection | Colour photos |
 | --- | ---: | --- | ---: |
 | `detail` | Up to 112 | 20 seconds | Up to 16 |
-| `room` | Up to 224 | 120 seconds or until the camera moves more than 4.5 m from the starting camera | Up to 42 |
+| `room` | Up to 224 plus up to 112 adjusted | 120 seconds or until the camera moves more than 4.5 m from the starting camera | Up to 42 |
 
-Both scopes use one continuous part of one recording. Kumo stops when tracking breaks or nearby views strongly contradict the starting view. See `stoppedAt` and `notes`. A door opening during a scan can change what the camera sees. Inspect the original photos before deciding why surfaces disagree.
+Both scopes start with one continuous part of a recording. A room can add views within 50 seconds of a checked jump. Kumo stops at an unconfirmed break or when nearby views strongly contradict the starting view. See `stoppedAt` and `notes`. A door opening during a scan can change what the camera sees. Inspect the original photos before deciding why surfaces disagree.
 
 In a room, Kumo gives less weight to depth readings farther from each grid point. Their influence falls to zero at five grid steps, with a minimum distance of 2.2 cm and a maximum of 12 cm. Kumo then checks the surface against the recorded views. Each corner of a triangle must have a depth observation. At least two corners must each have two or more supporting views and more supporting views than conflicting ones. Kumo drops triangles with coincident corners. This can leave a gap where only one frame saw a thin edge. Check the photo for details such as cables.
 

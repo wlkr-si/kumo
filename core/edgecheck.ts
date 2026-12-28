@@ -10,7 +10,7 @@ function gradient({ grey: g, width: w }: WalkFrame, i: number) {
   return { x, y, size: Math.hypot(x, y) }
 }
 
-export function checkEdges(from: WalkFrame, to: WalkFrame, change: XYZ) {
+export function checkEdges(from: WalkFrame, to: WalkFrame, change: XYZ | ((point: XYZ) => XYZ)) {
   const { pose, width, height, lens: intrinsics } = to
   const camera: PerspectiveCamera = {
     kind: 'perspective',
@@ -44,7 +44,9 @@ export function checkEdges(from: WalkFrame, to: WalkFrame, change: XYZ) {
       const p = worldPoint(from, x, y)
       const old = locate(p)
       if (!old) continue
-      const next = locate([p[0] + change[0], p[1] + change[1], p[2] + change[2]])
+      const next = locate(
+        typeof change === 'function' ? change(p) : [p[0] + change[0], p[1] + change[1], p[2] + change[2]],
+      )
       if (!next) continue
       samples++
       const match = (target: typeof old) => {

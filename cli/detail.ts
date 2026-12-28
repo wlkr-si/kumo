@@ -7,13 +7,13 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { samePick } from '../core/size.ts'
 import { photo, type XYZ, type Scan } from '../core/capture.ts'
 import { checkSurfaces, surfacesFor } from '../core/detailview.ts'
-import { detailPicture } from '../core/drawdetail.ts'
+import { detailPicture, type PreviewGeometry, type PreviewPatch } from '../core/drawdetail.ts'
 import { Refusal } from '../core/select.ts'
 import type { Pixel } from '../core/upright.ts'
 import { requireCurrent, scanIdleMs } from './kept.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
-import { detailRequest, detailSurface, type DetailRequest, type DetailSurface } from '../core/detail.ts'
+import { detailRequest, detailSurface, type DetailRequest } from '../core/detail.ts'
 import { patches, type Patch } from '../core/detailmap.ts'
 import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
 import { exposure, texels } from '../core/texels.ts'
@@ -34,8 +34,8 @@ export type DetailOptions = {
 
 type Ready = {
   info: DetailInfo
-  groups: Patch[]
-  geometry: DetailSurface['geometry']
+  groups: PreviewPatch[]
+  geometry: PreviewGeometry
   glb: Uint8Array
   colours: Map<number, Uint8Array>
 }
@@ -81,15 +81,17 @@ function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, o
 
 export async function buildDetail(
   { scan, opened }: ScanFile,
-  request: DetailRequest,
+  input: DetailRequest,
   options: DetailOptions = {},
 ) {
+  const request = detailRequest(input.pixel, input.scope, input.radiusMetres, input.tracking)
   checkSurfaces(request.scope, options.surfaces)
   const retain = !!scanIdleMs()
   const last = retain ? recent.get(scan) : undefined
   if (
     last &&
     (last.info.scope ?? 'detail') === (request.scope ?? 'detail') &&
+    last.info.tracking === (request.scope === 'room' ? (request.tracking ?? 'checked') : undefined) &&
     last.info.radiusMetres === request.radiusMetres &&
     samePick(last.info.pixel, request.pixel)
   ) {
@@ -122,17 +124,27 @@ export async function buildDetail(
     photos.set(source.frame, await encodeTexture(picture))
     if (budget > 0) {
       const packed = deflateRawSync(picture.rgba, { level: 1 })
-      budget -= packed.byteLength
+      budget -= packed.buffer.byteLength
       colours.set(index, packed)
     }
   })
   const glb = detailGLB(info, model, groups, photos)
-  if (budget > glb.byteLength * 2 && scanIdleMs()) recent.set(scan, { info, geometry, groups, glb, colours })
+  if (budget > glb.byteLength && scanIdleMs()) {
+    const { positions, support, conflicts, adjusted } = geometry
+    const shape = { positions, support, conflicts, adjusted }
+    for (const view of Object.values(shape)) if (view) budget -= view.buffer.byteLength
+    const parts = groups.map(({ vertices, indices, nearbyIndices, texture }) => {
+      budget -= vertices.buffer.byteLength + indices.buffer.byteLength
+      return { vertices, indices, nearbyIndices, texture: texture ? { source: texture.source } : null }
+    })
+    if (budget >= glb.buffer.byteLength)
+      recent.set(scan, { info, geometry: shape, groups: parts, glb, colours })
+  }
   return { info, glb, reused: false, ...preview.finish() }
 }
 
 const help =
-  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
+  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--tracking checked|recorded] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
@@ -225,6 +237,7 @@ function parse(argv: string[]) {
       options: {
         pixel: text,
         scope: text,
+        tracking: text,
         surfaces: text,
         radius: text,
         picture: text,
@@ -250,6 +263,7 @@ export async function detail(argv: string[]) {
     { frame, x, y },
     v.scope,
     v.radius === undefined ? undefined : Number(v.radius),
+    v.tracking,
   )
   const { result } = await renderDetail(input, request, {
     model,

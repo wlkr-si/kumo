@@ -1,6 +1,6 @@
 import { placeAt, resized } from './camera.ts'
 import type { DetailSurface } from './detail.ts'
-import type { Patch } from './detailmap.ts'
+import type { Patch, TextureSource } from './detailmap.ts'
 import type { DetailInfo } from './detailmodel.ts'
 import { detailLens, detailPick, detailProjection, type DetailView, photoPosition } from './detailview.ts'
 import { Refusal } from './recording.ts'
@@ -10,11 +10,16 @@ import type { Pixel } from './upright.ts'
 
 type Pixels = { width: number; height: number; rgba: Uint8Array }
 const { width, height } = detailLens
+export type PreviewGeometry = Pick<
+  DetailSurface['geometry'],
+  'positions' | 'support' | 'conflicts' | 'adjusted'
+>
+export type PreviewPatch = Omit<Patch, 'texture'> & { texture: { source: TextureSource } | null }
 
 export function detailPicture(
   info: DetailInfo,
-  geometry: DetailSurface['geometry'],
-  groups: Patch[],
+  geometry: PreviewGeometry,
+  groups: PreviewPatch[],
   view: DetailView,
   probes: Pixel[],
 ) {
@@ -27,9 +32,9 @@ export function detailPicture(
         'request',
       )
   const large = resized(camera, width * 2, height * 2)
-  const { positions, support, conflicts } = geometry
+  const { positions, support, conflicts, adjusted } = geometry
   const nearby = view.surfaces === 'nearby' && 'context' in info ? info.context.nearby : null
-  const indices = new Uint32Array(nearby ? nearby.triangles * 3 : geometry.indices.length)
+  const indices = new Uint32Array(3 * (nearby?.triangles ?? info.surface.triangles))
   const layer = new Uint8Array(indices.length / 3)
   let n = 0
   for (const [i, group] of groups.entries()) {
@@ -114,6 +119,12 @@ export function detailPicture(
         frame,
         corners.map((v) => support[v]),
         corners.map((v) => conflicts[v]),
+        adjusted
+          ? {
+              seen: corners.map((v) => adjusted[2 * v]),
+              conflicts: corners.map((v) => adjusted[2 * v + 1]),
+            }
+          : undefined,
       ),
     }
   }

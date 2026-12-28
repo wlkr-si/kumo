@@ -63,6 +63,7 @@ async function start() {
   const pieces: { mesh: T.Mesh; material: T.Material; source: DetailInfo['sources'][number] | null }[] = []
   const repeated = new T.Color(0x99fbd4),
     few = new T.Color(0xa6b0ad),
+    inferred = new T.Color(0x969bff),
     conflict = new T.Color(0xffb976)
   gltf.scene.traverse((mesh) => {
     if (!(mesh instanceof T.Mesh)) return
@@ -70,9 +71,11 @@ async function start() {
     const source = info.sources.find((s) => s.frame === material.userData.frame) ?? null
     const g = mesh.geometry
     const views = g.getAttribute('_kumo_views')
+    const shifted = g.getAttribute('_kumo_adjusted')
     const colours = new Float32Array(3 * views.count)
     for (let i = 0; i < views.count; i++) {
-      const colour = views.getY(i) ? conflict : views.getX(i) >= 2 ? repeated : few
+      const n = views.getX(i)
+      const colour = views.getY(i) ? conflict : shifted?.getX(i) === n ? inferred : n >= 2 ? repeated : few
       colour.toArray(colours, 3 * i)
     }
     g.setAttribute('color', new T.BufferAttribute(colours, 3))
@@ -111,6 +114,7 @@ async function start() {
   const snapshot = () => ({
     id: info.id,
     scope: info.scope ?? 'detail',
+    ...(context ? { tracking: info.tracking, correction: context.correction?.status ?? null } : {}),
     ...(surfaces ? { surfaces, hiddenTriangles: hiddenCount() } : {}),
     look,
     frame: frame.frame,
@@ -265,9 +269,15 @@ async function start() {
     )
     get('centre-note').hidden = !initialFrame || !get('centre-note').textContent
     if (point) {
-      const { least, most, conflicts } = point.observations
+      const { recorded, adjusted, conflicts } = point.observations
+      const range = ({ least, most }: { least: number; most: number }) =>
+        least === most ? String(least) : `${least}–${most}`
       text('pixel', point.photo?.pixel.join(', ') ?? 'None')
-      text('seen', least === most ? String(least) : `${least}–${most}`)
+      text('seen', range(point.observations))
+      if (recorded && adjusted) {
+        text('recorded-count', range(recorded))
+        text('adjusted-count', range(adjusted))
+      }
       text('conflict', String(conflicts))
       text('coordinates', `${point.position.map((x) => x.toFixed(3)).join('  ')} m`)
     }
@@ -367,12 +377,19 @@ async function start() {
     }
     const ids = [hit.face.a, hit.face.b, hit.face.c]
     const counts = piece.mesh.geometry.getAttribute('_kumo_views')
+    const adjusted = piece.mesh.geometry.getAttribute('_kumo_adjusted')
     const selected = detailPick(
       info,
       hit.point.toArray(),
       piece.source,
       ids.map((i) => counts.getX(i)),
       ids.map((i) => counts.getY(i)),
+      adjusted
+        ? {
+            seen: ids.map((i) => adjusted.getX(i)),
+            conflicts: ids.map((i) => adjusted.getY(i)),
+          }
+        : undefined,
     )
     point = selected
     frame = piece.source ?? frame
@@ -399,8 +416,10 @@ async function start() {
   get('clear').onclick = clear
   get('download').onclick = save
   get<HTMLButtonElement>('download').disabled = false
-  for (const { frame, time } of choices)
-    frameList.add(new Option(`Frame ${frame} · ${stamp(time)}`, String(frame)))
+  for (const choice of choices) {
+    const suffix = 'recordedPose' in choice ? ' · Adjusted pose' : ''
+    frameList.add(new Option(`Frame ${choice.frame} · ${stamp(choice.time)}${suffix}`, String(choice.frame)))
+  }
   frameList.onchange = () => select({ frame: Number(frameList.value) })
   let click: { id: number; x: number; y: number } | undefined
   canvas.addEventListener('pointerdown', (e) => {
@@ -468,9 +487,21 @@ async function start() {
     document.title = 'Room view · kumo'
     text('name', 'Room view')
     text('radius-name', 'Camera radius')
+    const correction = context.correction
+    if (correction?.status === 'applied') {
+      get('adjusted-key').hidden = false
+      for (const id of ['recorded-label', 'recorded-count', 'adjusted-label', 'adjusted-count'])
+        get(id).hidden = false
+    }
+    const tracking =
+      correction?.status === 'applied'
+        ? ` Estimated alignment across frames ${correction.from} and ${correction.to}.`
+        : correction
+          ? ' Stopped at a tracking break.'
+          : ''
     text(
       'span',
-      `Partial view from ${stamp(context.firstTime)} to ${stamp(context.lastTime)}. Gaps do not establish clearance.`,
+      `Partial view from ${stamp(context.firstTime)} to ${stamp(context.lastTime)}.${tracking} Gaps do not establish clearance.`,
     )
     get('span').hidden = false
     get('focus').hidden = false

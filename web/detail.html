@@ -48,7 +48,12 @@
             <button type="button" id="fit">Fit view</button>
           </div>
           <span id="help">Drag to orbit · Scroll to zoom · Choose a point to inspect</span>
-          <span id="legend" hidden><i></i>Repeated <i></i>Limited <i></i>Conflicting</span>
+          <span id="legend" hidden>
+            <span><i></i>Repeated</span>
+            <span><i></i>Limited</span>
+            <span id="adjusted-key" hidden><i></i>Adjusted only</span>
+            <span><i></i>Conflicting</span>
+          </span>
         </div>
       </div>
       <aside aria-label="Model evidence">
@@ -69,6 +74,8 @@
             <dl>
               <dt>Photo pixel</dt><dd id="pixel"></dd>
               <dt>Supporting frames</dt><dd id="seen"></dd>
+              <dt id="recorded-label" hidden>Recorded poses</dt><dd id="recorded-count" hidden></dd>
+              <dt id="adjusted-label" hidden>Adjusted poses</dt><dd id="adjusted-count" hidden></dd>
               <dt>Conflicting frames</dt><dd id="conflict"></dd>
             </dl>
             <p id="coordinates"></p>
