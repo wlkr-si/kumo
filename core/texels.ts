@@ -125,28 +125,23 @@ function visible({ left, top, width: w, height: h }: TextureSource, xy: Float32A
 }
 
 function extend(rgba: Uint8Array, mask: Uint8Array, w: number, h: number) {
-  const line = (start: number, step: number, items: number) => {
-    let prev = -1
-    for (let k = 0, i = start; k < items; k++, i += step) {
-      if (mask[i] === 1) {
-        prev = i
-        continue
+  const colour = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h)
+  const grow = (start: number, dir: number) => {
+    for (let row = 0, i = start; row < h; row++) {
+      for (let col = 0; col < w; col++, i += dir) {
+        if (mask[i] === 1) continue
+        const left = col ? mask[i - dir] : 0
+        const above = row ? mask[i - w * dir] : 0
+        const horizontal = !above || (!!left && left <= above)
+        const distance = horizontal ? left : above
+        if (!distance || distance > 24 || (mask[i] && mask[i] <= distance + 1)) continue
+        mask[i] = distance + 1
+        colour[i] = colour[i - dir * (horizontal ? 1 : w)]
       }
-      if (prev < 0) continue
-      const distance = Math.abs((i - prev) / step)
-      if (distance > 5 || (mask[i] && mask[i] <= distance + 1)) continue
-      mask[i] = distance + 1
-      rgba.copyWithin(i * 4, prev * 4, prev * 4 + 4)
     }
   }
-  for (let y = 0; y < h; y++) {
-    line(y * w, 1, w)
-    line((y + 1) * w - 1, -1, w)
-  }
-  for (let x = 0; x < w; x++) {
-    line(x, w, h)
-    line((h - 1) * w + x, -w, h)
-  }
+  grow(0, 1)
+  grow(w * h - 1, -1)
 }
 
 export function texels(

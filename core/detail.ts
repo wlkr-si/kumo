@@ -83,6 +83,29 @@ function consistent(frames: ColourFrame[], at: number, centre: XYZ, radius: numb
   }
 }
 
+function otherVisits(scan: Scan, frames: ColourFrame[], at: number) {
+  const origin = frames.findIndex((f) => f.index === at)
+  const weights = new Map<number, number>()
+  const gap = Math.max(2, 3 / scan.info.hz)
+  for (const direction of [-1, 1]) {
+    let previous = at,
+      travel = 0,
+      away = false
+    for (let i = origin + direction; i >= 0 && i < frames.length; i += direction) {
+      const { index } = frames[i]
+      if (Math.abs(scan.frames[index].time - scan.frames[previous].time) > gap) away = true
+      for (let j = previous; j !== index; j += direction) {
+        const a = cameraPose(scan.frames[j].pose),
+          b = cameraPose(scan.frames[j + direction].pose)
+        travel += Math.hypot(a[12] - b[12], a[13] - b[13], a[14] - b[14])
+      }
+      if (away) weights.set(index, 1 / (1 + (travel / 2) ** 2))
+      previous = index
+    }
+  }
+  return weights
+}
+
 async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailRequest) {
   if (!(radius >= 0.2 && radius <= 3))
     throw new Refusal('bad_radius', 'Choose a radius from 0.2 to 3 metres.', 'request')
@@ -120,14 +143,14 @@ async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailR
             r.index === at ||
             Math.floor(((i + 1) * 111) / frames.length) > Math.floor((i * 111) / frames.length),
         )
-  return { anchor, centre, radius, frames: chosen, conflicts }
+  return { anchor, centre, radius, frames: chosen, conflicts, otherVisits: otherVisits(scan, chosen, at) }
 }
 
 export type DetailSurface = Awaited<ReturnType<typeof detailSurface>>
 
 export async function detailSurface(scan: Scan, request: DetailRequest) {
   const region = await detailFrames(scan, request)
-  const geometry = reconstruct(region.centre, region.radius, region.frames)
+  const geometry = reconstruct(region.centre, region.radius, region.frames, region.otherVisits)
   if (geometry.indices.length < 90)
     throw new Refusal(
       'missing_surface',

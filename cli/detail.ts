@@ -115,8 +115,8 @@ async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDet
     view: { eye, target, fov },
   } = result
   const originals: string[] = []
-  for (const { frame } of info.sources)
-    originals.push(data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
+  const frames = new Set([info.pixel.frame, ...info.sources.map((s) => s.frame)])
+  for (const frame of frames) originals.push(data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
   const start = `<script id="initial" type="application/json">${inert({ eye, target, fov })}</script>`
   return template.replace(slot, () => [start, data('detail-data', glb), ...originals].join('\n'))
 }

@@ -3,6 +3,9 @@ import type { DetailSurface } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
 import { bounds } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
+import { visibleTriangles } from './render.ts'
+import { uprightTurn } from './upright.ts'
+import { surfaceTolerance } from './volume.ts'
 import { sha256 } from './recording.ts'
 import { cameraPose } from './walkframes.ts'
 
@@ -24,11 +27,58 @@ export function detailCamera(centre: XYZ, pose: number[], radius: number) {
   return { eye, target: centre, fov: 56 }
 }
 
+function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
+  const {
+    frame,
+    time,
+    depth,
+    stored: [x, y],
+  } = anchor
+  const {
+    pose,
+    intrinsics: [fx, fy, cx, cy],
+    imageWidth,
+    imageHeight,
+  } = scan.frames[frame]
+  const photo = {
+    frame,
+    time,
+    imageWidth,
+    imageHeight,
+    turn: uprightTurn(scan, frame),
+    pose: cameraPose(pose),
+    intrinsics: scan.frames[frame].intrinsics,
+  }
+  const toleranceMetres = surfaceTolerance(geometry.step, depth)
+  const result = visibleTriangles(
+    {
+      kind: 'perspective',
+      width: 1,
+      height: 1,
+      pose: photo.pose,
+      near: 0.05,
+      far: 10,
+      intrinsics: [fx, fy, cx - x, cy - y],
+    },
+    geometry,
+  )
+  const found = result.depth[0]
+  if (!Number.isFinite(found))
+    return {
+      photo,
+      check: { status: 'missing' as const, toleranceMetres, depthMetres: null, differenceMetres: null },
+    }
+  const differenceMetres = found - depth
+  const status: 'agrees' | 'nearer' | 'farther' =
+    Math.abs(differenceMetres) < toleranceMetres ? 'agrees' : differenceMetres < 0 ? 'nearer' : 'farther'
+  return { photo, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
+}
+
 export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
   const { anchor, centre, radius, geometry, frames, conflicts } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
   const pixel = { frame, x, y }
-  const key = { kind: 'detail' as const, version: 1, recordingId, pixel, radiusMetres: radius }
+  const key = { kind: 'detail' as const, version: 2, recordingId, pixel, radiusMetres: radius }
   const id = `detail-${(await sha256(JSON.stringify(key))).slice(0, 24)}`
   const sources: (TextureSource & { triangles: number })[] = []
   const repeat = new Uint8Array(geometry.support.length)
@@ -47,12 +97,21 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       if (geometry.conflicts[v]) disputed++
     }
   }
+  const { photo, check } = atSelection(scan, model)
   const notes = [
     'Surfaces are reconstructed. A line in a photo may have no separate depth. Use the recording to measure.',
     'Photo colours are adjusted near seams. Dark gaps have no surface. Grey surfaces lack a matching picture.',
   ]
   if (conflicts.length)
     notes.push('Nearby views disagree about what was in the way. The model stops before those frames.')
+  if (check.status === 'missing')
+    notes.push(
+      'The model has no surface at the selected pixel. Check the original picture and try another frame.',
+    )
+  else if (check.status !== 'agrees')
+    notes.push(
+      `The first surface at the selected pixel is ${Math.round(100 * Math.abs(check.differenceMetres))} cm ${check.status} than the recorded depth. Check the original and choose a different view.`,
+    )
   if (weak || edge) notes.push('The centre is near a depth change. Check the source picture.')
   if (!scan.end || scan.tailIssue) notes.push('Only complete frames before the interruption were available.')
   return {
@@ -61,12 +120,13 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     time,
     centre,
     synthetic: scan.info.source === 'synthetic',
-    anchor: { depthMetres: depth, level, edge, weak },
+    anchor: { photo, depthMetres: depth, level, edge, weak, check },
     units: 'metres',
     coordinates: 'recording',
     up: 'Y',
     frames: frames.map((f) => f.index),
     stoppedAt: conflicts,
+    otherVisits: [...model.otherVisits].map(([frame, weight]) => ({ frame, weight })),
     surface: {
       vertices: count,
       triangles: geometry.indices.length / 3,
