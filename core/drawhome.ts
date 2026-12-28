@@ -302,7 +302,9 @@ function drawStorey(
       (slab) =>
         slabCorners(slab).every(
           ([px, py]) => px > bounds.left && px < bounds.right && py > bounds.top && py < bounds.bottom,
-        ) && ![...labels, ...avoid].some((other) => slabsTouch(slab, other)),
+        ) &&
+        !labels.some((other) => slabsTouch(slab, other)) &&
+        !avoid.some((other) => slabsTouch(slab, other)),
     )
   const settle = (options: { marks: Mark[]; slabs: Slab[] }[], avoid: Slab[]) => {
     const found = options.find((option) => free(option.slabs, avoid))
@@ -442,28 +444,51 @@ function drawStorey(
       paths,
     )
   }
+  const byRoom = rooms.map((): { spot: Flat; away: number }[] => [])
+  for (let j = 0; j < grid.rows; j += 4)
+    for (let i = 0; i < grid.columns; i += 4) {
+      const k = j * grid.columns + i
+      const n = storey.room[k]
+      if (!rooms[n]) continue
+      const spot = centreOf(grid, k)
+      const [x, z] = rooms[n].middle
+      byRoom[n].push({ spot, away: Math.hypot(spot[0] - x, spot[1] - z) })
+    }
+  const clear = [...solids, ...wallSlabs, ...paths]
   for (const [n, room] of rooms.entries()) {
     const title = `Room ${room.number}`
-    const spots: Flat[] = []
-    for (let j = 0; j < grid.rows; j += 4)
-      for (let i = 0; i < grid.columns; i += 4)
-        if (storey.room[j * grid.columns + i] === n) spots.push(centreOf(grid, j * grid.columns + i))
-    const away = ([a, b]: Flat) => Math.hypot(a - room.middle[0], b - room.middle[1])
-    spots.sort((a, b) => away(a) - away(b)).unshift(room.middle)
-    const rows = (size: number, [px, py]: Point) => [
-      write(title, [px, py - size * 0.45], size, { bold: true }),
-      write(`${room.floor.toFixed(1)} m² of floor seen`, [px, py + size * 0.6], Math.max(13, size * 0.62), {
-        color: ink.quiet,
-      }),
-    ]
-    const short = (size: number, spot: Point) => [write(title, spot, size, { bold: true })]
-    const option = (texts: Text[]) => ({ marks: texts, slabs: texts.map((text) => textSlab(text, 4)) })
-    const clear = [...solids, ...wallSlabs, ...paths]
+    const spots = byRoom[n].sort((a, b) => a.away - b.away).map((s) => at(s.spot))
+    spots.unshift(at(room.middle))
+    const trySize = (size: number, full: boolean, avoid: Slab[]) => {
+      const label = write(title, [0, 0], size, { bold: true })
+      const texts = [label]
+      if (full)
+        texts.push(
+          write(`${room.floor.toFixed(1)} m² of floor seen`, [0, 0], Math.max(13, size * 0.62), {
+            color: ink.quiet,
+          }),
+        )
+      const slabs = texts.map((text) => textSlab(text, 4))
+      for (const [x, y] of spots) {
+        slabs[0].x = x
+        slabs[0].y = full ? y - size * 0.45 : y
+        if (full) {
+          slabs[1].x = x
+          slabs[1].y = y + size * 0.6
+        }
+        if (!free(slabs, avoid)) continue
+        for (const [i, slab] of slabs.entries()) texts[i].at = [slab.x, slab.y]
+        labels.push(...slabs)
+        marks.push(...texts)
+        return true
+      }
+      return false
+    }
     const found =
-      [28, 22, 18].some((size) => settle(spots.map((spot) => option(rows(size, at(spot)))), clear)) ||
-      settle(spots.map((spot) => option(short(18, at(spot)))), clear) ||
-      settle(spots.map((spot) => option(short(18, at(spot)))), [])
-    if (!found) marks.push(...short(16, at(room.middle)))
+      [28, 22, 18].some((size) => trySize(size, true, clear)) ||
+      trySize(18, false, clear) ||
+      trySize(18, false, [])
+    if (!found) marks.push(write(title, at(room.middle), 16, { bold: true }))
   }
   if (route && route.line.length > 1) {
     const line = route.line.map(at)
@@ -480,7 +505,7 @@ function drawStorey(
         }),
       )
     })
-    settle(options, [...solids, ...wallSlabs, ...paths])
+    settle(options, clear)
   }
   for (const [n] of rooms.entries()) {
     const own = walls
@@ -523,7 +548,7 @@ function drawStorey(
         return { marks: [mark], slabs: [textSlab(mark, 2)] }
       }),
     )
-    settle(options, [...solids, ...wallSlabs, ...paths])
+    settle(options, clear)
   }
   for (const thing of things) {
     const odd = differing.has(thing.id)

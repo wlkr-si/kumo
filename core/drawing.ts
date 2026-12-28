@@ -92,27 +92,39 @@ export function slabCorners({ x, y, width, height, angle }: Slab): Point[] {
   const turn = (angle * Math.PI) / 180
   const c = Math.cos(turn),
     s = Math.sin(turn)
+  const dx = (width * c) / 2,
+    dy = (width * s) / 2
+  const px = (height * s) / 2,
+    py = (height * c) / 2
   return [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-  ].map(([i, j]) => [
-    x + (i * width * c) / 2 - (j * height * s) / 2,
-    y + (i * width * s) / 2 + (j * height * c) / 2,
-  ])
+    [x - dx + px, y - dy - py],
+    [x + dx + px, y + dy - py],
+    [x + dx - px, y + dy + py],
+    [x - dx - px, y - dy + py],
+  ]
 }
 
 export function slabsTouch(a: Slab, b: Slab) {
+  const reach = (Math.abs(a.width) + Math.abs(a.height) + Math.abs(b.width) + Math.abs(b.height)) / 2 + 1e-6
+  if (Math.abs(a.x - b.x) > reach || Math.abs(a.y - b.y) > reach) return false
   const p = slabCorners(a),
     q = slabCorners(b)
   for (const angle of [a.angle, a.angle + 90, b.angle, b.angle + 90]) {
     const c = Math.cos((angle * Math.PI) / 180),
       s = Math.sin((angle * Math.PI) / 180)
-    const along = (points: Point[]) => points.map(([x, y]) => x * c + y * s)
-    const m = along(p),
-      n = along(q)
-    if (Math.max(...m) <= Math.min(...n) || Math.max(...n) <= Math.min(...m)) return false
+    let p0 = Infinity,
+      p1 = -Infinity,
+      q0 = Infinity,
+      q1 = -Infinity
+    for (let i = 0; i < 4; i++) {
+      const x = p[i][0] * c + p[i][1] * s,
+        y = q[i][0] * c + q[i][1] * s
+      p0 = Math.min(p0, x)
+      p1 = Math.max(p1, x)
+      q0 = Math.min(q0, y)
+      q1 = Math.max(q1, y)
+    }
+    if (p1 <= q0 || q1 <= p0) return false
   }
   return true
 }
