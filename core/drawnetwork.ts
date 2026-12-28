@@ -142,7 +142,8 @@ function drawPanel(networks: Networks, map: CoverageMap, camera: PlanCamera, bou
     slabs.every(
       (slab) =>
         slabCorners(slab).every(([x, y]) => x > bounds.left && x < bounds.right && y > bounds.top && y < bounds.bottom) &&
-        ![...taken, ...avoid].some((other) => slabsTouch(slab, other)),
+        !taken.some((other) => slabsTouch(slab, other)) &&
+        !avoid.some((other) => slabsTouch(slab, other)),
     )
   const settle = (options: Text[][], avoid: Slab[] = []) => {
     const clearOf = (clear: Slab[]) => options.find((texts) => free(texts.map((t) => textSlab(t, 2)), clear))

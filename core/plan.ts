@@ -2951,35 +2951,46 @@ export const mix = (a: Flat, b: Flat, t: number): Flat => [a[0] + (b[0] - a[0]) 
 
 export function outlines(grid: Grid, state: number): Flat[][] {
   const { columns, rows } = grid
-  const field = new Float32Array(columns * rows)
-  for (let j = 1; j < rows - 1; j++)
+  const field = new Uint8Array(columns * rows)
+  const threshold = 8
+  const horizontal = [new Uint8Array(columns), new Uint8Array(columns), new Uint8Array(columns)]
+  for (let j = 0; j < rows; j++) {
+    const row = horizontal[j % 3]
+    const at = j * columns
+    let left = Number(grid.state[at] === state),
+      middle = Number(grid.state[at + 1] === state)
     for (let i = 1; i < columns - 1; i++) {
-      let sum = 0
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++)
-          sum += Number(grid.state[(j + dy) * columns + i + dx] === state) * (dx ? 1 : 2) * (dy ? 1 : 2)
-      field[j * columns + i] = sum / 16
+      const right = Number(grid.state[at + i + 1] === state)
+      row[i] = left + 2 * middle + right
+      left = middle
+      middle = right
     }
+    if (j < 2) continue
+    const prior = horizontal[(j - 1) % 3],
+      above = horizontal[(j - 2) % 3]
+    for (let i = 1; i < columns - 1; i++)
+      field[at - columns + i] = above[i] + 2 * prior[i] + row[i]
+  }
   const next = new Map<number, number[]>()
   const place = new Map<number, Flat>()
   const node = (a: number, b: number) => {
     const key = Math.min(a, b) * 2 + (Math.abs(a - b) === 1 ? 0 : 1)
     if (!place.has(key))
-      place.set(key, mix(centreOf(grid, a), centreOf(grid, b), (0.5 - field[a]) / (field[b] - field[a])))
+      place.set(key, mix(centreOf(grid, a), centreOf(grid, b), (threshold - field[a]) / (field[b] - field[a])))
     return key
   }
   for (let j = 0; j < rows - 1; j++)
     for (let i = 0; i < columns - 1; i++) {
       const at = j * columns + i
-      const inside = field[at] >= 0.5
+      const inside = field[at] >= threshold
       if (
-        (field[at + 1] >= 0.5) === inside &&
-        (field[at + columns] >= 0.5) === inside &&
-        (field[at + columns + 1] >= 0.5) === inside
+        (field[at + 1] >= threshold) === inside &&
+        (field[at + columns] >= threshold) === inside &&
+        (field[at + columns + 1] >= threshold) === inside
       )
         continue
       const ring = [at, at + 1, at + columns + 1, at + columns]
-      const on = ring.map((k) => field[k] >= 0.5)
+      const on = ring.map((k) => field[k] >= threshold)
       const starts: number[] = [],
         stops: number[] = []
       for (let n = 0; n < 4; n++) {
