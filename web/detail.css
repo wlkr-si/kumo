@@ -118,6 +118,7 @@ body[data-panel] main {
   font-size: 13px;
   color: var(--faint);
 }
+#centre-note,
 #cutoff {
   color: var(--ember);
 }

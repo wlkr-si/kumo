@@ -55,6 +55,7 @@ function integrate(
   sums: Float32Array,
   weights: Float32Array,
   hits: Uint8Array,
+  contribution: number,
 ) {
   const {
     pose: m,
@@ -89,7 +90,7 @@ function integrate(
           const reading = d[u + w * v]
           const diff = reading - depth
           if (Math.abs(diff) > band) continue
-          const weight = 1 / (0.25 + depth * depth)
+          const weight = contribution / (0.25 + depth * depth)
           sums[id] += diff * weight
           weights[id] += weight
           hits[id]++
@@ -173,6 +174,10 @@ function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Array)
   return { positions: Float32Array.from(points), indices: Uint32Array.from(faces), step }
 }
 
+export function surfaceTolerance(step: number, range: number) {
+  return 0.013 + 0.6 * step + 0.012 * range
+}
+
 function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
   const { positions: p, indices: t, step } = mesh
   const seen = new Uint8Array(p.length / 3),
@@ -195,7 +200,7 @@ function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
       const v = Math.round(cy - (fy * (m[4] * x + m[5] * y + m[6] * z)) / range)
       if (u < 0 || u >= w || v < 0 || v >= h) continue
       const gap = d[u + v * w] - range
-      const tolerance = 0.013 + 0.6 * step + 0.012 * range
+      const tolerance = surfaceTolerance(step, range)
       if (Math.abs(gap) < tolerance) seen[i / 3]++
       else if (gap > 1.35 * tolerance) free[i / 3]++
     }
@@ -218,13 +223,19 @@ function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
   }
 }
 
-export function reconstruct(centre: XYZ, radius: number, frames: ColourFrame[]) {
+export function reconstruct(
+  centre: XYZ,
+  radius: number,
+  frames: ColourFrame[],
+  otherVisits: Map<number, number>,
+) {
   const step = (2 * radius) / (n - 1)
   const corner = centre.map((x) => x - radius) as XYZ
   const sums = new Float32Array(total),
     weights = new Float32Array(total),
     hits = new Uint8Array(total)
-  for (const frame of frames) integrate(frame, corner, step, sums, weights, hits)
+  for (const frame of frames)
+    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1)
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
   return observed(surface(corner, step, sums, hits), frames)
 }

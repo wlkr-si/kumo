@@ -36,11 +36,11 @@ async function start() {
   const bytes = decode('detail-data')
   const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '')
   const info = gltf.parser.json.extras.kumo as DetailInfo
-  const choices = info.sources.slice().sort((a, b) => a.frame - b.frame)
-  const closest = choices.reduce((a, b) =>
-    Math.abs(a.frame - info.pixel.frame) <= Math.abs(b.frame - info.pixel.frame) ? a : b,
+  const originalFrame = info.anchor.photo
+  const choices = [originalFrame, ...info.sources.filter((s) => s.frame !== originalFrame.frame)].sort(
+    (a, b) => a.frame - b.frame,
   )
-  let frame = closest,
+  let frame = originalFrame,
     point: DetailPick | null = null,
     look: Look = 'colour',
     prior: Look = 'colour'
@@ -60,7 +60,7 @@ async function start() {
   gltf.scene.traverse((mesh) => {
     if (!(mesh instanceof T.Mesh)) return
     const material = mesh.material as T.Material
-    const source = choices.find((s) => s.frame === material.userData.frame) ?? null
+    const source = info.sources.find((s) => s.frame === material.userData.frame) ?? null
     const g = mesh.geometry
     const views = g.getAttribute('_kumo_views')
     const colours = new Float32Array(3 * views.count)
@@ -145,9 +145,13 @@ async function start() {
     if (before < 1 !== camera.aspect < 1) home()
     draw()
   }
+  function photoPixel() {
+    if (point?.photo?.frame === frame.frame) return point.photo.pixel
+    if (!point && frame.frame === info.pixel.frame) return [info.pixel.x, info.pixel.y]
+  }
   function fullSize(on: boolean) {
     get('large').toggleAttribute('data-enlarged', on)
-    const pixel = point?.photo?.pixel ?? [original.width / 2, original.height / 2]
+    const pixel = photoPixel() ?? [original.width / 2, original.height / 2]
     const box = get('large')
     box.scrollTop = on ? pixel[1] - box.clientHeight / 2 : 0
     box.scrollLeft = on ? pixel[0] - box.clientWidth / 2 : 0
@@ -173,8 +177,9 @@ async function start() {
         ctx.rotate((turn * Math.PI) / 180)
         ctx.drawImage(img, -w / 2, -h / 2, w, h)
         ctx.restore()
-        if (el === sample && point?.photo?.frame === id) {
-          const [x, y] = point.photo.pixel
+        const pixel = photoPixel()
+        if (el === sample && pixel) {
+          const [x, y] = pixel
           const radius = 0.022 * Math.max(w, h)
           ctx.beginPath()
           ctx.arc(x, y, radius, 0, Math.PI * 2)
@@ -220,7 +225,18 @@ async function start() {
     text('expand', viewing ? 'Back to model' : 'Expand')
     frameList.hidden = !hasPhoto
     frameList.value = String(frame.frame)
-    text('evidence', !hasPhoto ? 'No matching photo' : point ? 'Selected point' : 'Source photo')
+    const initialFrame = !point && frame.frame === info.pixel.frame
+    text(
+      'evidence',
+      !hasPhoto
+        ? 'No matching photo'
+        : point
+          ? 'Selected point'
+          : initialFrame
+            ? 'Starting point'
+            : 'Source photo',
+    )
+    get('centre-note').hidden = !initialFrame || !get('centre-note').textContent
     if (point) {
       const { least, most, conflicts } = point.observations
       text('pixel', point.photo?.pixel.join(', ') ?? 'None')
@@ -271,7 +287,7 @@ async function start() {
   }
   async function reset() {
     point = null
-    frame = closest
+    frame = originalFrame
     await select({ look: 'colour' })
     home()
     await photo()
@@ -375,6 +391,16 @@ async function start() {
     camera.position.setFromSpherical(v.makeSafe()).add(orbit.target)
     orbit.update()
   })
+  const { check, edge, weak } = info.anchor
+  const caution =
+    check.status === 'missing'
+      ? 'No surface at this pixel.'
+      : check.status !== 'agrees'
+        ? `The first surface is ${Math.round(100 * Math.abs(check.differenceMetres))} cm ${check.status} than the depth reading.`
+        : edge || weak
+          ? 'The starting pixel is near a depth change.'
+          : ''
+  if (caution) text('centre-note', `${caution} Check the original photo.`)
   text('place', `Frame ${info.pixel.frame} · ${stamp(info.time)}`)
   get('source').hidden = !info.synthetic
   text('radius', `${info.radiusMetres} m`)
