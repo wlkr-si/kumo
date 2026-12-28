@@ -56,7 +56,7 @@ Depth from a phone cannot tell a mirror from a doorway. A mirror shows a second 
 
 - What was seen only through a gap or past a wall is left out, unless the camera went past the line of that wall. The issue `seen_past_wall` names the walls. An alcove up to 1.5 m deep whose two sides were seen is kept.
 - A wall that seems to run on past a wall crossing it stops there. That end is a `crossing`, not a corner, and the length says "at least".
-- An `opening` has `walked` set to false when the camera only looked through it. It may be a doorway, glass or a mirror.
+- Each gap has its own `walked` flag. A continuous camera path through that gap gives `crossedAtFrame` in this recording. Check the picture with `./kumo picture ROOM NEW.png --frame N`. Looking through a gap, passing another opening in the wall or resuming on the other side leaves it unconfirmed. A gap could be glass or a reflection. A crossing does not establish the clear width.
 
 To include a real further room, walk into it while scanning. **Kumo cannot notice a mirror that covers a whole wall from side to side and top to bottom**, because no wall is left to show where the room ends. The plan then shows a room twice as long and gives no warning. Check a room with mirrors against what you can see.
 

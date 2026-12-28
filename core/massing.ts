@@ -488,7 +488,7 @@ function wallFaces(evidence: Evidence, wall: HomeWall, floor: number, massing: M
     massing.heads.set(opening, y)
     const frame = [opening.from, opening.to].map((t) => onWall(wall, t))
     const to = y ?? Math.min(top, floor + (from * (top - floor)) / rows)
-    const is = opening.walked.length || opening.other?.walked.length ? 'quiet' : 'worked'
+    const is = opening.crossings.size || opening.other?.crossings.size ? 'quiet' : 'worked'
     for (const [x, z] of frame) massing.edges.push({ id: opening.id, from: [x, floor, z], to: [x, to, z], is, facing: n })
     if (y !== null)
       massing.edges.push({ id: opening.id, from: [frame[0][0], y, frame[0][1]], to: [frame[1][0], y, frame[1][1]], is, facing: n })
