@@ -90,7 +90,8 @@ export async function buildDetail(
     const preview = previewOf(last, options)
     for (const [index, bytes] of last.colours) {
       const texture = last.groups[index].texture
-      if (texture) preview.tint(index, { ...texture.source, rgba: inflateRawSync(bytes) })
+      if (texture && preview.uses(index))
+        preview.tint(index, { ...(texture.source.reduced ?? texture.source), rgba: inflateRawSync(bytes) })
     }
     return { info: last.info, glb: last.glb, reused: true, ...preview.finish() }
   }

@@ -68,14 +68,15 @@ export function detailPicture(
     const texture = groups[index].texture
     if (!texture) return
     const { width: w, height: h, rgba } = pixels
+    const step = texture.source.reduced?.step ?? 1
     for (let i = heads[index]; i >= 0; i = next[i]) {
       const x = i % large.width,
         y = Math.floor(i / large.width)
       const at = 3 * ((y >> 1) * width + (x >> 1))
       const point = placeAt(large, x, y, depth[i])
       const [a, b] = photoPosition(texture.source, point)
-      const u = Math.max(0, Math.min(w - 1, a - texture.source.left))
-      const v = Math.max(0, Math.min(h - 1, b - texture.source.top))
+      const u = Math.max(0, Math.min(w - 1, (a - texture.source.left + 0.5) / step - 0.5))
+      const v = Math.max(0, Math.min(h - 1, (b - texture.source.top + 0.5) / step - 0.5))
       const left = Math.floor(u),
         top = Math.floor(v),
         s = u - left,
@@ -131,5 +132,5 @@ export function detailPicture(
       },
     }
   }
-  return { tint, finish }
+  return { uses: (index: number) => heads[index] >= 0, tint, finish }
 }

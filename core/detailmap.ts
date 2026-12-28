@@ -17,6 +17,7 @@ export type TextureSource = {
   top: number
   imageWidth: number
   imageHeight: number
+  reduced?: { width: number; height: number; step: 2 }
 }
 
 export type Patch = {
@@ -76,8 +77,27 @@ function coordinates(scan: Scan, p: Float32Array, vertices: Uint32Array, frame: 
   }
 }
 
+function largeTextures(): never {
+  throw new Refusal(
+    'large_textures',
+    'The photos need too much space. Try a smaller area or lower resolution recording.',
+    'unavailable',
+  )
+}
+
 export function patches(scan: Scan, model: DetailSurface) {
-  const { labels, images } = paint(model)
+  const room = model.scope === 'room'
+  let limit = 16
+  if (room) {
+    const largest = Math.max(
+      ...model.frames.map(({ index }) => {
+        const frame = scan.frames[index]
+        return frame.imageWidth * frame.imageHeight
+      }),
+    )
+    limit = Math.max(1, Math.min(42, Math.floor(120_000_000 / largest)))
+  }
+  const { labels, images } = paint(model, limit)
   const { positions, indices } = model.geometry
   const groups: Patch[] = []
   const counts = new Uint32Array(images.length + 1)
@@ -102,15 +122,24 @@ export function patches(scan: Scan, model: DetailSurface) {
     if (texture) {
       const { width, height, imageWidth, imageHeight } = texture.source
       pixels += width * height
-      if (imageWidth * imageHeight > 20_000_000 || pixels > 72_000_000)
-        throw new Refusal(
-          'large_textures',
-          'The photos need too much space. Try a smaller area or lower resolution recording.',
-          'unavailable',
-        )
+      if (imageWidth * imageHeight > 20_000_000) largeTextures()
     }
     groups.push({ vertices, indices: triangles, texture })
   }
+  const budget = 72_000_000
+  if (room && pixels > budget) {
+    const ranked = groups.slice().sort((a, b) => a.indices.length - b.indices.length)
+    for (const { texture } of ranked) {
+      if (!texture || texture.source.frame === model.anchor.frame) continue
+      const source = texture.source
+      const width = Math.ceil(source.width / 2)
+      const height = Math.ceil(source.height / 2)
+      source.reduced = { width, height, step: 2 }
+      pixels -= source.width * source.height - width * height
+      if (pixels <= budget) break
+    }
+  }
+  if (pixels > budget) largeTextures()
   if (!groups.some((g) => g.texture))
     throw new Refusal(
       'missing_texture',

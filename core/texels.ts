@@ -189,13 +189,17 @@ export function texels(
   const rgba = new Uint8Array(width * height * 4)
   new Uint32Array(rgba.buffer).fill(opaqueBlack)
   const { cols, rows, rgb } = balance
-  const offset = new Uint32Array(width)
-  const fraction = new Float64Array(width)
-  for (let x = 0; x < width; x++) {
-    const u = Math.max(0, ((x + left + 0.5) * cols) / imageWidth - 0.5)
-    offset[x] = Math.floor(u)
-    fraction[x] = u - offset[x]
-  }
+  const strip = new Float64Array(3 * width * rows)
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < width; x++) {
+      const u = Math.max(0, ((x + left + 0.5) * cols) / imageWidth - 0.5)
+      const l = Math.floor(u),
+        r = Math.min(cols - 1, l + 1),
+        t = u - l
+      const at = 3 * (y * width + x)
+      for (let k = 0; k < 3; k++)
+        strip[at + k] = rgb[3 * (y * cols + l) + k] * (1 - t) + rgb[3 * (y * cols + r) + k] * t
+    }
   for (let y = 0; y < height; y++) {
     const v = Math.max(0, ((y + top + 0.5) * rows) / imageHeight - 0.5)
     const a = Math.floor(v),
@@ -204,18 +208,31 @@ export function texels(
     for (let x = first[y]; x <= last[y]; x++) {
       const i = y * width + x
       if (!mask[i]) continue
-      const l = offset[x],
-        r = Math.min(cols - 1, l + 1),
-        t = fraction[x]
+      const lo = 3 * (a * width + x),
+        hi = 3 * (b * width + x)
       const j = (y + top) * picture.stride + (x + left) * 4
       for (let k = 0; k < 3; k++) {
-        const topRow = rgb[3 * (a * cols + l) + k] * (1 - t) + rgb[3 * (a * cols + r) + k] * t
-        const bottomRow = rgb[3 * (b * cols + l) + k] * (1 - t) + rgb[3 * (b * cols + r) + k] * t
-        const value = picture.rgba[j + k] + topRow * (1 - s) + bottomRow * s
+        const value = picture.rgba[j + k] + strip[lo + k] * (1 - s) + strip[hi + k] * s
         rgba[4 * i + k] = Math.max(0, Math.min(255, Math.round(value)))
       }
     }
   }
   extend(rgba, spans, width, height)
+  if (source.reduced) {
+    const { width: w, height: h } = source.reduced
+    const out = new Uint8Array(w * h * 4)
+    for (let y = 0; y < h; y++) {
+      const down = 2 * y + 1 < height ? 4 * width : 0
+      for (let x = 0; x < w; x++) {
+        const i = 4 * (y * w + x)
+        const a = 8 * (y * width + x)
+        const b = 2 * x + 1 < width ? a + 4 : a
+        for (let k = 0; k < 3; k++)
+          out[i + k] = (rgba[a + k] + rgba[b + k] + rgba[a + down + k] + rgba[b + down + k] + 2) >> 2
+        out[i + 3] = 255
+      }
+    }
+    return { width: w, height: h, rgba: out }
+  }
   return { width, height, rgba }
 }

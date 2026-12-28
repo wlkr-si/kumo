@@ -132,7 +132,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: 2,
+    version: room ? 3 : 2,
     recordingId,
     pixel,
     radiusMetres: radius,
@@ -164,6 +164,10 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   if (room)
     notes.push(
       'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
+    )
+  if (sources.some((source) => source.reduced))
+    notes.push(
+      'Some photo patches use half resolution. The source pixels still refer to the original pictures.',
     )
   if (conflicts.length)
     notes.push('Nearby views disagree about what was in the way. The model stops before those frames.')
@@ -273,9 +277,11 @@ export function detailGLB(
     if (texture) {
       const { xy, source } = texture
       const uv = new Float32Array(xy.length)
+      const { width, height } = source.reduced ?? source
+      const step = source.reduced?.step ?? 1
       for (let i = 0; i < xy.length; i += 2) {
-        uv[i] = (xy[i] - source.left + 0.5) / source.width
-        uv[i + 1] = (xy[i + 1] - source.top + 0.5) / source.height
+        uv[i] = (xy[i] - source.left + 0.5) / (width * step)
+        uv[i + 1] = (xy[i + 1] - source.top + 0.5) / (height * step)
       }
       attributes.TEXCOORD_0 = add(uv, 2)
       const jpeg = photos.get(source.frame)

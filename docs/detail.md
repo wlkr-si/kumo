@@ -81,13 +81,17 @@ The tool returns a rendered preview, a GLB path, the requested page path and str
 | Scope | Depth frames | Search before and after the selection | Colour photos |
 | --- | ---: | --- | ---: |
 | `detail` | Up to 112 | 20 seconds | Up to 16 |
-| `room` | Up to 224 | 120 seconds or until the camera moves more than 4.5 m from the starting camera | Up to 24 |
+| `room` | Up to 224 | 120 seconds or until the camera moves more than 4.5 m from the starting camera | Up to 42 |
 
 Both scopes use one continuous part of one recording. Kumo stops when tracking breaks or nearby views strongly contradict the starting view. See `stoppedAt` and `notes`. A door opening during a scan can change what the camera sees. Inspect the original photos before deciding why surfaces disagree.
 
 After a gap in usable frames longer than both two seconds and three nominal frame intervals, observations farther along the camera path carry less weight in the reconstruction. `otherVisits` lists those frames and their weights. The weight halves at two metres of travel. Support and conflict counts still count individual frames.
 
 Kumo adjusts colour near seams and extends edge colours inside each texture so shrinking the view introduces fewer dark lines. It leaves holes in the geometry open. A weak reading can guide colour where other frames support the shape. It cannot create geometry by itself.
+
+In room mode, Kumo favours photos that cover parts of the surface still missing colour. The largest image size limits the number of photos to a combined 120 million source pixels. To keep the exported textures within 72 million pixels, Kumo can halve the resolution of crops covering fewer triangles first. It preserves the starting photo's resolution if that photo supplies colour.
+
+For a reduced crop, `sources[].reduced` gives the exported width, height and `step` of 2. Each texture pixel averages a two-by-two block. An odd last row or column repeats at the edge. The crop coordinates, calibration and pixels returned by `point.photo` still refer to the original picture. Use those pixels to inspect small labels or cables.
 
 `surface.cellMetres` is grid spacing. It does not establish accuracy. Reflections, occlusion, motion and tracking drift can produce ghost edges or missing pieces. A hidden cable, an open port or an exact clearance needs separate evidence. Use the recording for measurements and check fit with an independent physical measurement.
 
