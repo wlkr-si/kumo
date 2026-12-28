@@ -44,7 +44,7 @@ export async function briefPlan(plan: PlanAnswer, scan: Scan, known?: Awaited<Re
       wall,
       bottom,
       top,
-      ...('walked' in rest ? { walked: rest.walked } : {}),
+      ...rest,
       ...place(id, [from, to]),
     })),
     things: [...plan.furniture, ...plan.items].map(({ id, kind, corners, sides, ...rest }) => ({

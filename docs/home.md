@@ -128,6 +128,8 @@ On `no_route`, check `recordedPassage` for the visit and pass each available `pa
 
 ### See through a doorway
 
+A walked opening and its entry in `route.through` include `crossings`, one `{room, frame}` per recording that crossed it. Pass an entry to `look_closer` to see the first crossing in that recording. `room` is the recording ID. The camera path must pass through this gap and continue on each side without a pause or a jump. Seeing through it or crossing another gap in the same wall leaves `walked` false.
+
 When a camera walked between two rooms, the opening can include an `approach`. Pass `approach.lookCloser` to `look_closer` for a photo from a few steps back. Its `from` and `to` are the room IDs in the direction the camera walked, which can be the reverse of your route. In the same recording, `crossedAtFrame` is the first frame on the far side. The camera may have turned by then.
 
 If the recordings support a view in the other direction, `approach.reverse` has its own room IDs, `lookCloser` and `crossedAtFrame`. Choose the direction that matches the route. Always use the recording ID inside the chosen `lookCloser`, since the return may be in another recording.
@@ -150,15 +152,15 @@ For grouped openings, `sameCrossing` lists the other IDs. Each item gives a `loo
 
 ### A door near the end of a hall
 
-A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame and show the crossing. Kumo checks the other recordings for a blockage and skips a doubtful match. At least one walk must see both sides of the frame at its position in the plan. If the other walk is slightly offset, Kumo can check the same crossing against the two side walls as that camera saw them. Both paths must cross the opening in the plan.
+A room can start partway down a narrow hall. Kumo looks for the top of a frame, its sides and clear space below. Two separate recordings must support the frame. At least one must see both sides of the frame at its position in the plan. Kumo checks the other recordings for a blockage and skips a doubtful match. A recording with views close to the threshold and on both sides can support the room boundary even when a pause leaves the crossing unconfirmed. If a walk is slightly offset, Kumo requires a continuous crossing before using that walk at its own wall position.
 
 If one camera sees the frame a little farther along the hall, Kumo can check up to 10 cm in either direction. The camera must pass both positions in one continuous crossing. Kumo compares the depths at the original position and reports the size of the shift in `inferredFrame.observations[].alongHallMetres`. The placement of the recording stays the same.
 
 If the hall turns just inside the door, clear views through the turn can keep the entrance with its room. A short wall fragment can suggest another opening at the turn. Kumo skips that extra opening only when it lines up with the frame, the same walks passed through both, and their depth readings see through it at body height and overhead. Where the two recordings disagree about a corner, Kumo can check the opening in each recording at the original wall position. Each walk must cross its own opening and see through it.
 
-Two orange ticks mark an inferred frame. They locate the crossing. The distance between the side walls does not give the clear width of the doorway. The plan leaves it unknown.
+Two orange ticks mark the position of an inferred frame. The distance between the side walls does not give the clear width of the doorway. The plan leaves it unknown.
 
-For these openings, `inferredFrame.sides` names the two walls. Pass each `inferredFrame.observations[].lookCloser` to `look_closer` for a photograph that contributed depth readings above the opening. Use `crossedAtFrame` in place of its `frame` to see the crossing. The same indices work with `./kumo picture ROOM NEW.png --frame N`. A camera can be looking away as it goes through.
+For these openings, `inferredFrame.sides` names the two walls. Pass each `inferredFrame.observations[].lookCloser` to `look_closer` for a photograph that contributed depth readings above the opening. When that recording also shows a crossing, use `crossedAtFrame` in place of its `frame` to see it. The same indices work with `./kumo picture ROOM NEW.png --frame N`. A camera can be looking away as it goes through.
 
 **What was seen is drawn, and nothing goes through it.** An open door can look like a short wall, a half wall or a narrow shelf beside the doorway. Kumo does not guess which it is. It takes a surface for an open door, and leaves it out, only in two cases:
 

@@ -4,6 +4,7 @@ import { damagedNote, sectionOf, type Surface } from './geometry.ts'
 import type { OpenedScan, OpenedVideo } from './recording.ts'
 import { Refusal } from './select.ts'
 import { roomCloud } from './view.ts'
+import { cameraPath, firstCrossing } from './crossing.ts'
 
 type Flat = [number, number]
 type Status = 'observed' | 'inferred'
@@ -861,7 +862,7 @@ type Opening = {
   kind: 'window' | 'door' | 'opening'
   ids: number[]
   span: Span
-  walked?: boolean
+  crossedAtFrame?: number
   cut?: boolean
   clear?: number
 }
@@ -3519,16 +3520,19 @@ async function readRoom(scan: Scan) {
     return `${kind}-${n}`
   }
   const buffer = new Float64Array(2 * rays.count)
-  const walkedHulls = hullsOf(walls).filter((hull) => wentPast(hull, eyes))
+  const steps = cameraPath(scan)
+  const path = steps.map(({ at: [x, , z] }): Flat => [x, z])
   for (const wall of walls) {
     wall.id = name('wall')
     const gaps = gapsOf(wall, rays, buffer, base)
-    const walked = walkedHulls.some((hull) => hull.walls.includes(wall))
     wall.openings = [
       ...openingsOf(p, wall, seen),
       ...gaps.map(({ from, to, sigma, clear }) => ({
         kind: 'opening' as const,
-        walked,
+        crossedAtFrame: firstCrossing(wall, from, to, path, steps, (_, n) => {
+          const y = steps[n].at[1]
+          return y >= wall.bottom - 0.25 && y <= wall.top + 0.25
+        }),
         ids: wall.ids,
         clear,
         span: { low: { at: from, sigma }, high: { at: to, sigma } },
@@ -3699,6 +3703,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
     bottom: number | null
     top: number | null
     walked?: boolean
+    crossedAtFrame?: number
   }[] = []
   const wallList = walls.map((wall) => {
     const { id } = wall
@@ -3723,7 +3728,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
         source,
       ),
     )
-    for (const { id: name, kind, ids, span, walked, cut, clear } of wall.openings) {
+    for (const { id: name, kind, ids, span, crossedAtFrame, cut, clear } of wall.openings) {
       const gap = kind === 'opening'
       const [bottom, top] = gap
         ? [base, null]
@@ -3737,7 +3742,7 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
         to: flat(ends[1]),
         bottom: floor === null || gap ? null : round(bottom - floor),
         top: floor === null || top === null ? null : round(top - floor),
-        ...(gap ? { walked: walked === true } : {}),
+        ...(gap ? { walked: crossedAtFrame !== undefined, crossedAtFrame } : {}),
       })
       measurements.push(
         measured(
@@ -3746,8 +3751,8 @@ export async function observePlan(opened: OpenedScan, scan: Scan) {
           [span.low, span.high],
           cut === true,
           gap
-            ? walked
-              ? `Gap in ${id} that the camera went past.`
+            ? crossedAtFrame !== undefined
+              ? `Gap in ${id} crossed at frame ${crossedAtFrame}. The gap size does not guarantee clearance.`
               : `Gap in ${id} that the camera saw through. It may be a doorway, glass or a mirror.`
             : `Extent of the part of ${id} the phone labelled as a ${kind}.${cut ? ' The wall beside it was not seen, so it may be wider.' : ''}`,
           [lift(ends[0], bottom), lift(ends[1], bottom)],
