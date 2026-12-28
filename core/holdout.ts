@@ -1,11 +1,11 @@
 import { type PerspectiveCamera, placeAt, project } from './camera.ts'
 import type { Scan } from './capture.ts'
-import { checkFrameDepth, checkStride, depthCell, jump } from './depthcheck.ts'
+import { checkFrameDepth, depthCell, jump, ratedDepth } from './depthcheck.ts'
 import { modelFrames } from './model.ts'
 import { Refusal } from './recording.ts'
 import type { PickAt } from './size.ts'
 import type { Pixel } from './upright.ts'
-import { type ColourFrame, cameraPose, depthFrame, isPose, worldPoint } from './walkframes.ts'
+import { type ColourFrame, cameraPose, isPose, worldPoint } from './walkframes.ts'
 
 type Reading = {
   frame: number
@@ -96,25 +96,28 @@ export async function heldRegion(
   candidates.sort((a, b) => elapsed(a) - elapsed(b) || a - b)
   const frames: ColourFrame[] = [],
     rays: Reading[] = []
+  const sourceLevels = new Map<number, number>()
   for (const index of candidates.slice(0, 32)) {
-    const f = await depthFrame(scan, index, { held: false, colour: false, retainWeak: true })
+    const { view: f, levels, step: stride } = await ratedDepth(scan, index, false)
     f.pose = cameraPose(f.pose)
     frames.push(f)
     if (rays.length < 9) {
       const source = scan.frames[index]
-      const hit = closest(f, camera, column, row, checkStride(source), source.time)
-      if (hit) rays.push(hit)
+      const hit = closest(f, camera, column, row, stride, source.time)
+      if (hit) {
+        rays.push(hit)
+        sourceLevels.set(index, levels[(hit.pixel[1] * f.width + hit.pixel[0]) / stride])
+      }
     }
   }
-  const reference = { ...check, column, row, rays }
+  const reference = { ...check, column, row, rays, sourceLevels }
   const centre = centreFrom(reference)
   const edge =
     (column > 0 && jump(reading, depth[i - 1])) ||
     (column + 1 < camera.width && jump(reading, depth[i + 1])) ||
     (row > 0 && jump(reading, depth[i - camera.width])) ||
     (row + 1 < camera.height && jump(reading, depth[i + camera.width]))
-  const address = (row * raw.width + column) * step
-  const level = (await scan.source.bytes(raw.offset + 4 * raw.width * raw.height + address, 1))[0]
+  const level = check.levels[i]
   const anchor = {
     ...pixel,
     stored,

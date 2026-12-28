@@ -2,6 +2,7 @@ import { placeAt } from './camera.ts'
 import type { Scan } from './capture.ts'
 import { depthRenderer } from './checkmesh.ts'
 import {
+  byConfidence,
   checkFrameDepth,
   checkPatch,
   type DepthCounts,
@@ -11,6 +12,8 @@ import {
   groups,
   jump,
   limits,
+  patchConfidence,
+  sensorConfidence,
 } from './depthcheck.ts'
 import { depthObservation } from './homeframe.ts'
 import type { Model } from './readmodel.ts'
@@ -59,13 +62,19 @@ function match(i: number, width: number, a: Float32Array, b: Float32Array) {
   return found
 }
 
-function assess(observed: Float32Array, rendered: Float32Array, width: number) {
+function assess(observed: Float32Array, rendered: Float32Array, width: number, levels: Uint8Array) {
   const labels = new Uint8Array(observed.length)
   const bins = new Uint32Array(groups.length)
+  const high = new Uint32Array(groups.length)
+  const medium = new Uint32Array(groups.length)
   for (let i = 0; i < observed.length; i++) {
     const k = difference(observed[i], rendered[i])
     labels[i] = k
     bins[k]++
+    if (k) {
+      if (levels[i] === 2) high[k]++
+      else medium[k]++
+    }
   }
   const count = (bins: Uint32Array) => {
     const out = empty()
@@ -97,18 +106,27 @@ function assess(observed: Float32Array, rendered: Float32Array, width: number) {
     outlines.possible++
     if (!recorded.edge[i]) outlines.withoutDepthEdge++
   }
-  return { labels, paired, counts: count(bins), edges: recorded.counts, modelEdges: model.counts, outlines }
+  return {
+    labels,
+    paired,
+    counts: count(bins),
+    byConfidence: { high: count(high), medium: count(medium) },
+    edges: recorded.counts,
+    modelEdges: model.counts,
+    outlines,
+  }
 }
 
 async function checkFrame(view: ReservedView, scan: Scan, render: ReturnType<typeof depthRenderer>) {
   const { recordingId, frame, time, pose } = view
-  const { camera, step, depth } = await checkFrameDepth(scan, frame, pose)
+  const { camera, step, depth, levels } = await checkFrameDepth(scan, frame, pose)
   const { depth: rendered, point } = render(camera)
-  const { labels, paired, ...summary } = assess(depth, rendered, camera.width)
+  const { labels, paired, ...summary } = assess(depth, rendered, camera.width, levels)
   return {
     camera,
     depth,
     rendered,
+    levels,
     point,
     labels,
     paired,
@@ -239,6 +257,8 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
         { group: 1, view: null, placement: refined ? 'refined' : 'home' },
       )
   const hit = Number.isFinite(rendered[at])
+  const patch = checkPatch(frameResult, rendered, x, y)
+  const level = frameResult.levels[at]
   return {
     turn,
     sample: {
@@ -252,8 +272,14 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
       photoPixel: photoAt(x, y),
       photoSize: size,
       requestedPixel: pixel,
-      measured: measured && { ...measured, buildDetail: { ...measured.buildDetail, holdOut: true } },
-      patch: checkPatch(frameResult, rendered, x, y),
+      measured: measured && {
+        ...measured,
+        level,
+        confidence: sensorConfidence(level),
+        buildDetail: { ...measured.buildDetail, holdOut: true },
+      },
+      patch,
+      patchByConfidence: patchConfidence(frameResult, rendered, patch),
       model: frameResult.point(at),
       modelDepthMetres: hit ? rendered[at] : null,
       modelPosition: hit ? placeAt(camera, x, y, rendered[at]) : null,
@@ -263,18 +289,21 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
 }
 
 function totals(rows: Row[]) {
+  const confidence = byConfidence()
   const counts = empty(),
     edges = empty(),
     modelEdges = empty()
   const outlines = { possible: 0, withoutDepthEdge: 0 }
   for (const row of rows) {
     add(counts, row.counts)
+    add(confidence.medium, row.byConfidence.medium)
+    add(confidence.high, row.byConfidence.high)
     add(edges, row.edges)
     add(modelEdges, row.modelEdges)
     outlines.possible += row.outlines.possible
     outlines.withoutDepthEdge += row.outlines.withoutDepthEdge
   }
-  return { frames: rows.length, counts, edges, modelEdges, outlines }
+  return { frames: rows.length, counts, byConfidence: confidence, edges, modelEdges, outlines }
 }
 
 export async function checkSurface(
@@ -330,6 +359,7 @@ export async function checkSurface(
     shown: { ...best.row, near: selected.near, camera: best.camera, turn, step: best.step, sample },
     notes: [
       'Use measured.buildDetail with build_detail for a separate reconstruction from nearby frames. Compare the same patch, including gaps, with anchor.patch.',
+      'byConfidence splits reliable readings by camera level. Medium is 1 and high is 2. Confidence is a sensor flag. It cannot certify an individual distance.',
       'This compares the exported surface with reserved depth using poses from the same recordings. Use independent measurements for fit.',
       'All reliable depth samples count, including gaps. A missing surface cannot establish clearance. Pixels without reliable depth are excluded.',
       'edges and modelEdges count checked samples next to a depth jump over 9 cm in the recording and the model respectively. They can overlap. Direction is relative to the camera.',

@@ -70,7 +70,7 @@ export function drawClose(
   ) => {
     marks.push({ kind: 'text', at: [x, y], text: s, size, color, bold, anchor })
   }
-  const { point, joint } = close
+  const { point, joint, otherViews } = close
   const source = sources.findIndex((s) => s.recordingId === shown.recordingId) + 1
   const heading = shown.near?.label ?? 'Depth at the mark'
   const origin = check.scan.info.source === 'synthetic' ? 'Generated walk' : 'Walk'
@@ -122,8 +122,20 @@ export function drawClose(
       'end',
     )
     if (i === 2) {
-      text(x, base + 72, `${patch.checked} reliable readings nearby`, 19, faint)
-      text(x, base + 102, `${patch.noDepth} without reliable depth`, 19, faint)
+      text(
+        x,
+        base + 72,
+        `${point.confidence === 'high' ? 'High' : 'Medium'} confidence at the mark`,
+        19,
+        faint,
+      )
+      text(
+        x,
+        base + 102,
+        `${otherViews.within3cm} of ${otherViews.samples.length} nearby views within 3 cm`,
+        19,
+        otherViews.within3cm === 0 ? amber : faint,
+      )
     } else {
       const c = i === 0 ? patch : close.patch.counts
       text(x, base + 72, `${c.within3cm} of ${c.checked} within 3 cm`, 19, faint)
