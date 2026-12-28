@@ -16,6 +16,14 @@ The GLB contains the surfaces, photo patches, camera information, recording iden
 
 The optional HTML works offline. Drag to orbit and scroll or pinch to zoom. Pick a floor, use **Top view** or visit a viewpoint. Click a surface to see its position and sources. With the canvas focused, use the arrows to turn, + and − to zoom, Enter to pick the centre and Escape to clear. Add `--previews` at build time for reduced pictures of the wider scene around depth samples. These take extra space. Both files can reveal private details, even outside the opening view.
 
+## Repeat a request
+
+The next `model` or `build_home_model` request can use the previous export, including across processes. The JSON reports `model.reused` and, when requested, `page.reused`. A different opening view can reuse the shape and photos while building a new page. A changed list of named cameras changes the GLB. A fresh picture and probes always use the requested view.
+
+Kumo checks the recording contents, placements, build and saved bytes. A missing or edited file can be rebuilt from the originals. New CLI outputs still need unused paths. To inspect an earlier version without consulting the current recordings, use `model-view`.
+
+The local cache keeps up to 24 small references for up to 90 days under `model-refs` in `KUMO_HOME` or `~/Library/Caches/Kumo`. Each contains an output path, length and checksums. The cache adds no copies of the models or pages. Removing a reference leaves your exports alone.
+
 ## Return to the same spot
 
 ```sh

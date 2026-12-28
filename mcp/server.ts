@@ -891,7 +891,7 @@ function createServer() {
     'build_home_model',
     {
       description:
-        'Build one textured 3D model from connected depth recordings. Give place or rooms as in draw_home. Returns a rendered view and a private GLB in metres. Keep the id for inspect_home_model. Use colour for appearance and depth for shape. A gap means unknown. Use source measurements for fit.',
+        'Build one textured 3D model from connected depth recordings. Give place or rooms as in draw_home. Returns a rendered view and a private GLB in metres. Keep the id for inspect_home_model. Check model.reused and page.reused for verified repeats. Use colour for appearance and depth for shape. A gap means unknown. Use source measurements for fit.',
       annotations: writes,
       inputSchema: z.strictObject({
         place: z.string().optional(),

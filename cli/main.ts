@@ -100,6 +100,7 @@ const usage = [
   '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
   '          Give two long scans or their room IDs. Omit the output to list frame ranges. No mapping changes. See docs/align.md.',
   '  ./kumo model PLACE|ROOM... NEW.glb [--page NEW.html [--previews]] [--picture NEW.png] [--json]',
+  '          Repeated builds verify existing exports. The JSON reports model.reused and page.reused.',
   '  ./kumo model-view MODEL.glb [NEW.png] [--page NEW.html] [--json]',
   '          Both accept --floor N|all or --at RECORDING_ID,FRAME, --height cut|full, --probe X,Y,',
   '          --look colour|shape|support, --eye X,Y,Z --target X,Y,Z and --fov DEG. On model, repeat',

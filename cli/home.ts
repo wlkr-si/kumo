@@ -161,7 +161,7 @@ async function buildApart({ path, recordingId, stamp }: Side) {
   }
 }
 
-type Identify = (file: ScanFile) => Promise<string>
+type Identify = (file: ScanFile, parallel: boolean) => Promise<string>
 
 async function readSource(input: Input, parallel: boolean, ready: () => Promise<() => void>, identify?: Identify) {
   return withScan(input.path, async (file) => {
@@ -178,7 +178,7 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
       const kept = known ? undefined : await readPlan(key, input.recordingId)
       const [plan, digest] = await Promise.allSettled([
         !known && !kept && parallel ? buildApart(input) : kept,
-        identify?.(file),
+        identify?.(file, parallel && !!(known || kept)),
       ])
       if (plan.status === 'rejected') throw plan.reason
       if (digest.status === 'rejected') throw digest.reason

@@ -3,12 +3,14 @@ import type { TextureSource } from '../core/detailmap.ts'
 import { type ModelSurface, modelSurface } from '../core/model.ts'
 import { modelGLB, modelInfo, modelPhotoKey } from '../core/modelasset.ts'
 import type { ModelStop } from '../core/modelstops.ts'
-import { Refusal } from '../core/recording.ts'
+import { RecordingError, Refusal } from '../core/recording.ts'
 import { balancePhotos } from '../core/texels.ts'
-import { withScan } from './files.ts'
+import { type ScanFile, withScan } from './files.ts'
 import { type HomeRequest, loadHome, requireCurrent } from './home.ts'
 import { changed, digestOf } from './kept.ts'
+import { modelKey, sha256, verifiedExport } from './modelcache.ts'
 import { paintGroups } from './paint.ts'
+import { apart } from './side.ts'
 
 export async function modelTextures(
   { geometry, groups, recordings }: ModelSurface,
@@ -34,8 +36,22 @@ export async function modelTextures(
   return photos
 }
 
+async function identify({ path, stamp, opened, scan }: ScanFile, parallel: boolean) {
+  if (parallel && scan.source.size >= 256 * 1024 * 1024) {
+    try {
+      return await digestOf(scan, () => {
+        const { made, stop } = apart<string>({ do: 'digest', path, stamp, recordingId: opened.recordingId })
+        return made.finally(stop)
+      })
+    } catch (e) {
+      if (e instanceof RecordingError) throw e
+    }
+  }
+  return digestOf(scan)
+}
+
 export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, stops?: ModelStop[]) {
-  const { home, members, leftOut } = await loadHome(request, undefined, ({ scan }) => digestOf(scan))
+  const { home, members, leftOut } = await loadHome(request, undefined, identify)
   if (leftOut.length)
     throw new Refusal(
       'incomplete_home',
@@ -43,6 +59,8 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
       'unavailable',
       { leftOut },
     )
+  const key = await modelKey(home, members, stops)
+  const previous = await verifiedExport(key, '.glb')
   const scans = new Map<string, Scan>()
   const hashes = new Map<string, string>()
   async function read(i: number): Promise<Uint8Array> {
@@ -60,7 +78,7 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
     const photos = await modelTextures(surface, scans)
     return modelGLB(info, surface, photos)
   }
-  const glb = await read(0)
+  const glb = previous?.bytes ?? (await read(0))
   await Promise.all(members.map(requireCurrent))
-  return { glb, members }
+  return { glb, members, key, hash: previous?.sha256 ?? sha256(glb), reused: !!previous }
 }
