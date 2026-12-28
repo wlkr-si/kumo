@@ -166,7 +166,7 @@ const result = read('web/index.html')
       `<template id="licenses">${licenses.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</template></body>`,
   )
 writeFileSync('dist/index.html', result)
-for (const name of ['walk', 'home', 'detail']) {
+for (const name of ['walk', 'home', 'detail', 'model']) {
   const app = await bundle(`web/${name}.ts`)
   const footer = name === 'home' ? await bundle('site/public/site-footer.js') : ''
   writeFileSync(

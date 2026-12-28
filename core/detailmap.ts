@@ -1,9 +1,9 @@
 import type { Scan } from './capture.ts'
 import type { DetailSurface } from './detail.ts'
-import type { OtherWalk } from './roompair.ts'
 import { Refusal } from './recording.ts'
+import type { OtherWalk } from './roompair.ts'
 import { paint } from './texture.ts'
-import { uprightTurn, type Turn } from './upright.ts'
+import { type Turn, uprightTurn } from './upright.ts'
 import { cameraPose } from './walkframes.ts'
 
 export type TextureSource = {
@@ -20,7 +20,7 @@ export type TextureSource = {
   top: number
   imageWidth: number
   imageHeight: number
-  reduced?: { width: number; height: number; step: 2 }
+  reduced?: { width: number; height: number; step: number }
 }
 
 export type Patch = {
@@ -44,15 +44,14 @@ function original(scan: Scan, index: number, other?: OtherWalk) {
   return { scan: other.scan, frame: index - scan.frames.length, recordingId: other.recordingId }
 }
 
-function coordinates(
-  primary: Scan,
-  model: DetailSurface,
+export function coordinates(
+  scan: Scan,
+  p: Float32Array,
   vertices: Uint32Array,
-  input: DetailSurface['frames'][number],
-  other?: OtherWalk,
+  frame: number,
+  m: number[],
+  recordingId?: string,
 ) {
-  const p = model.geometry.positions
-  const { scan, frame, recordingId } = original(primary, input.index, other)
   const photo = scan.frames[frame]
   const {
     imageWidth,
@@ -61,7 +60,6 @@ function coordinates(
     intrinsics: [fx, fy, cx, cy],
   } = photo
   const recorded = cameraPose(photo.pose)
-  const m = input.pose
   const xy = new Float32Array(vertices.length * 2)
   let x0 = imageWidth,
     y0 = imageHeight,
@@ -128,42 +126,24 @@ export function patches(scan: Scan, model: DetailSurface, other?: OtherWalk) {
     limit = Math.max(1, Math.min(42, Math.floor(120_000_000 / largest)))
   }
   const { labels, images } = paint(model, limit)
-  const { positions, indices } = model.geometry
-  const groups: Patch[] = []
-  const counts = new Uint32Array(images.length + 1)
-  const included = new Uint32Array(counts.length)
-  const { nearby } = model
-  for (let j = 0; j < labels.length; j++) {
-    counts[labels[j]]++
-    if (!nearby || nearby.faces[j]) included[labels[j]]++
-  }
-  let pixels = 0
-  for (let i = 0; i < counts.length; i++) {
-    if (!counts[i]) continue
-    const lookup = new Uint32Array(positions.length / 3)
-    const local: number[] = []
-    const triangles = new Uint32Array(counts[i] * 3)
-    const nearbyIndices = 3 * included[i]
-    let inside = 0,
-      outside = nearbyIndices
-    for (let j = 0; j < labels.length; j++) {
-      if (labels[j] !== i) continue
-      const near = !nearby || nearby.faces[j]
-      for (let k = 0; k < 3; k++) {
-        const v = indices[3 * j + k]
-        if (!lookup[v]) lookup[v] = local.push(v)
-        triangles[near ? inside++ : outside++] = lookup[v] - 1
-      }
-    }
-    const vertices = Uint32Array.from(local)
-    const texture = i === 0 ? null : coordinates(scan, model, vertices, images[i - 1], other)
-    if (texture) {
-      const { width, height, imageWidth, imageHeight } = texture.source
-      pixels += width * height
-      if (imageWidth * imageHeight > 20_000_000) largeTextures()
-    }
-    groups.push({ vertices, indices: triangles, nearbyIndices, texture })
-  }
+  const { groups, pixels: allPixels } = groupPatches(
+    model.geometry,
+    labels,
+    images.length,
+    (vertices, i) => {
+      const ref = original(scan, images[i].index, other)
+      return coordinates(
+        ref.scan,
+        model.geometry.positions,
+        vertices,
+        ref.frame,
+        images[i].pose,
+        ref.recordingId,
+      )
+    },
+    model.nearby?.faces,
+  )
+  let pixels = allPixels
   const budget = 72_000_000
   if (room && pixels > budget) {
     const ranked = groups.slice().sort((a, b) => a.indices.length - b.indices.length)
@@ -182,11 +162,60 @@ export function patches(scan: Scan, model: DetailSurface, other?: OtherWalk) {
     }
   }
   if (pixels > budget) largeTextures()
+  return groups
+}
+
+export function groupPatches(
+  { positions, indices }: { positions: Float32Array; indices: Uint32Array },
+  labels: Uint16Array,
+  photos: number,
+  textureOf: (vertices: Uint32Array, index: number) => NonNullable<Patch['texture']>,
+  nearby?: Uint8Array,
+) {
+  const groups: Patch[] = []
+  const offsets = new Uint32Array(photos + 2)
+  const included = new Uint32Array(photos + 1)
+  for (let j = 0; j < labels.length; j++) {
+    offsets[labels[j]]++
+    if (!nearby || nearby[j]) included[labels[j]]++
+  }
+  for (let i = 1; i < offsets.length; i++) offsets[i] += offsets[i - 1]
+  const order = new Uint32Array(labels.length)
+  for (let j = labels.length - 1; j >= 0; j--) order[--offsets[labels[j]]] = j
+  const lookup = new Uint32Array(positions.length / 3)
+  let pixels = 0
+  for (let i = 0; i <= photos; i++) {
+    const count = offsets[i + 1] - offsets[i]
+    if (!count) continue
+    const local: number[] = []
+    const triangles = new Uint32Array(count * 3)
+    const nearbyIndices = 3 * included[i]
+    let inside = 0,
+      outside = nearbyIndices
+    for (let at = offsets[i]; at < offsets[i + 1]; at++) {
+      const j = order[at]
+      const near = !nearby || nearby[j]
+      for (let k = 0; k < 3; k++) {
+        const v = indices[3 * j + k]
+        if (!lookup[v]) lookup[v] = local.push(v)
+        triangles[near ? inside++ : outside++] = lookup[v] - 1
+      }
+    }
+    const vertices = Uint32Array.from(local)
+    for (const v of vertices) lookup[v] = 0
+    const texture = i ? textureOf(vertices, i - 1) : null
+    if (texture) {
+      const { width, height, imageWidth, imageHeight } = texture.source
+      if (imageWidth * imageHeight > 20_000_000 || width <= 0 || height <= 0) largeTextures()
+      pixels += width * height
+    }
+    groups.push({ vertices, indices: triangles, nearbyIndices, texture })
+  }
   if (!groups.some((g) => g.texture))
     throw new Refusal(
       'missing_texture',
       'No photo matched these surfaces. Choose a clearer view.',
       'unavailable',
     )
-  return groups
+  return { groups, pixels }
 }

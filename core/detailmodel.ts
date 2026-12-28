@@ -1,14 +1,13 @@
 import type { Scan, XYZ } from './capture.ts'
-import { roomContext } from './detailroom.ts'
 import type { DetailSurface, DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
+import { roomContext } from './detailroom.ts'
 import { photoKey } from './detailview.ts'
-import { bounds } from './geometry.ts'
-import { binaryScene } from './gltf.ts'
+import { photoAsset } from './photoasset.ts'
+import { Refusal, sha256 } from './recording.ts'
 import { visibleTriangles } from './render.ts'
 import { uprightTurn } from './upright.ts'
 import { surfaceTolerance } from './volume.ts'
-import { Refusal, sha256 } from './recording.ts'
 import { cameraPose } from './walkframes.ts'
 
 export type DetailInfo = Awaited<ReturnType<typeof detailInfo>>
@@ -229,115 +228,24 @@ export function detailGLB(
   groups: Patch[],
   photos: Map<string, Uint8Array>,
 ) {
-  const chunks: Uint8Array[] = [],
-    bufferViews: object[] = [],
-    accessors: object[] = [],
-    materials: object[] = [],
-    primitives: object[] = [],
-    surroundings: object[] = []
-  const textures: object[] = [],
-    images: object[] = []
-  let length = 0
-  function data(array: Float32Array | Uint32Array | Uint16Array | Uint8Array, target?: number) {
-    const id = bufferViews.push({ buffer: 0, byteOffset: length, byteLength: array.byteLength, target }) - 1
-    chunks.push(new Uint8Array(array.buffer, array.byteOffset, array.byteLength))
-    length += array.byteLength
-    const pad = (4 - (length % 4)) % 4
-    if (pad) {
-      chunks.push(new Uint8Array(pad))
-      length += pad
-    }
-    return id
-  }
-  function add(array: Float32Array | Uint32Array | Uint16Array, lanes: 1 | 2 | 3 | 4) {
-    const box = lanes === 3 ? bounds(array) : null
-    return (
-      accessors.push({
-        bufferView: data(array, lanes === 1 ? 34963 : 34962),
-        componentType: lanes === 1 ? 5125 : array instanceof Uint16Array ? 5123 : 5126,
-        count: array.length / lanes,
-        type: lanes === 1 ? 'SCALAR' : `VEC${lanes}`,
-        ...(box ? { min: box.slice(0, 3), max: box.slice(3) } : {}),
-      }) - 1
-    )
-  }
-  const { positions, support, conflicts, adjusted, companion, examples } = geometry
-  for (const { vertices, indices, texture, nearbyIndices } of groups) {
-    const p = new Float32Array(vertices.length * 3),
-      counts = new Float32Array(vertices.length * 2)
-    for (let i = 0; i < vertices.length; i++) {
-      const v = vertices[i]
-      for (let k = 0; k < 3; k++) p[3 * i + k] = positions[3 * v + k]
-      counts[2 * i] = support[v]
-      counts[2 * i + 1] = conflicts[v]
-    }
-    const attributes: Record<string, number> = { POSITION: add(p, 3), _KUMO_VIEWS: add(counts, 2) }
-    function evidence(data: Uint8Array | Uint16Array, lanes: 2 | 4) {
-      const part = new Uint16Array(vertices.length * lanes)
-      for (let i = 0; i < vertices.length; i++) {
-        const j = vertices[i] * lanes
-        for (let k = 0; k < lanes; k++) part[i * lanes + k] = data[j + k]
-      }
-      return add(part, lanes)
-    }
-    if (adjusted) attributes._KUMO_ADJUSTED = evidence(adjusted, 2)
-    if (companion) attributes._KUMO_OTHER = evidence(companion, 2)
-    if (examples) attributes._KUMO_EXAMPLES = evidence(examples, 4)
-    const pbr: Record<string, unknown> = { metallicFactor: 0, roughnessFactor: 1 }
-    const name = texture ? `frame-${photoKey(info.recordingId, texture.source)}` : 'unpainted'
-    if (texture) {
-      const { xy, source } = texture
-      const uv = new Float32Array(xy.length)
-      const { width, height } = source.reduced ?? source
-      const step = source.reduced?.step ?? 1
-      for (let i = 0; i < xy.length; i += 2) {
-        uv[i] = (xy[i] - source.left + 0.5) / (width * step)
-        uv[i + 1] = (xy[i + 1] - source.top + 0.5) / (height * step)
-      }
-      attributes.TEXCOORD_0 = add(uv, 2)
-      const jpeg = photos.get(photoKey(info.recordingId, source))
-      if (!jpeg) throw new Error(`Missing photo for ${name}`)
-      const image = images.push({ name, bufferView: data(jpeg), mimeType: 'image/jpeg' }) - 1
-      pbr.baseColorTexture = { index: textures.push({ source: image, sampler: 0 }) - 1 }
-    } else pbr.baseColorFactor = [0.21, 0.23, 0.23, 1]
-    const material =
-      materials.push({
-        name,
-        pbrMetallicRoughness: pbr,
-        extensions: { KHR_materials_unlit: {} },
-        extras: texture?.source,
-      }) - 1
-    if (nearbyIndices)
-      primitives.push({ attributes, indices: add(indices.subarray(0, nearbyIndices), 1), material })
-    if (nearbyIndices < indices.length)
-      surroundings.push({ attributes, indices: add(indices.subarray(nearbyIndices), 1), material })
-  }
-  const nodes = surroundings.length
+  const layers = groups.some((p) => p.nearbyIndices < p.indices.length)
     ? [
-        { name: 'Nearby', mesh: 0, extras: { surfaces: 'nearby' } },
-        { name: 'Surroundings', mesh: 1, extras: { surfaces: 'surroundings' } },
+        { name: 'Nearby', extras: { surfaces: 'nearby' } },
+        { name: 'Surroundings', extras: { surfaces: 'surroundings' } },
       ]
-    : [{ name: info.id, mesh: 0 }]
-  const meshes = [{ primitives }]
-  if (surroundings.length) meshes.push({ primitives: surroundings })
-  return binaryScene(
-    {
-      asset: { version: '2.0', generator: 'kumo' },
-      extensionsUsed: ['KHR_materials_unlit'],
-      scene: 0,
-      scenes: [{ nodes: nodes.map((node) => node.mesh) }],
-      nodes,
-      meshes,
-      materials,
-      textures,
-      images,
-      samplers: [{ wrapS: 33071, wrapT: 33071 }],
-      buffers: [{ byteLength: length }],
-      bufferViews,
-      accessors,
-      extras: { kumo: info },
-    },
-    chunks,
-    length,
+    : [{ name: info.id }]
+  return photoAsset(
+    info,
+    geometry,
+    groups,
+    layers,
+    ({ indices, nearbyIndices }) => [indices.subarray(0, nearbyIndices), indices.subarray(nearbyIndices)],
+    [
+      { name: '_KUMO_ADJUSTED', data: geometry.adjusted, lanes: 2 },
+      { name: '_KUMO_OTHER', data: geometry.companion, lanes: 2 },
+      { name: '_KUMO_EXAMPLES', data: geometry.examples, lanes: 4 },
+    ],
+    (source) => photoKey(info.recordingId, source),
+    photos,
   )
 }

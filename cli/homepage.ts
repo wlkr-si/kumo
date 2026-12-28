@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
-import { refine, sampleTrack, type TrackInput } from '../core/refinement.ts'
 import type { Home } from '../core/home.ts'
 import { type PointFrame, previewLocation, previewSize, sampleHome } from '../core/homepoints.ts'
-import { homeIndex, type HomePage } from '../core/homeview.ts'
+import { type HomePage, homeIndex } from '../core/homeview.ts'
 import { Refusal } from '../core/recording.ts'
+import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from '../core/refinement.ts'
 import { uprightTurn } from '../core/upright.ts'
 import { depthFrame } from '../core/walkframes.ts'
 import { encodeTexture } from './draw.ts'
@@ -14,7 +14,12 @@ import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
 
 type Input = { path: string; recordingId: string; stamp: string }
-async function framePreviews(source: number, frames: PointFrame[], images: Map<number, Uint8Array>) {
+type PreviewFrame = Pick<PointFrame, 'index' | 'width' | 'height' | 'step'>
+export async function framePreviews(
+  source: number,
+  frames: PreviewFrame[],
+  read: (f: PreviewFrame) => Uint8Array | undefined | Promise<Uint8Array>,
+) {
   const rgba = new Uint8Array(previewSize * previewSize * 4)
   const parts: string[] = []
   let id = '',
@@ -25,7 +30,7 @@ async function framePreviews(source: number, frames: PointFrame[], images: Map<n
   }
   for (const [index, frame] of frames.entries()) {
     const box = previewLocation(source, index, frame)
-    const pixels = images.get(frame.index)
+    const pixels = await read(frame)
     if (!pixels || pixels.length !== 4 * box.width * box.height)
       throw new Refusal(
         'missing_preview',
@@ -99,7 +104,7 @@ export async function buildHomePage(
         )
       page.sources.push({ ...source, ...sample, synthetic: scan.info.source === 'synthetic' })
       parts.push(data(`points-${i}`, gzipSync(bytes, { level: 1 })))
-      if (previews) parts.push(...(await framePreviews(i, sample.frames, images)))
+      if (previews) parts.push(...(await framePreviews(i, sample.frames, (f) => images.get(f.index))))
       for (const [j, view] of views.entries()) {
         if (view.to.recordingId !== source.recordingId) continue
         const f = scan.frames[view.picture]
@@ -117,19 +122,10 @@ export async function buildHomePage(
       const walks = sources
         .filter((s) => s.group === group)
         .map((s) => inputs.get(s.recordingId) as TrackInput)
-      const ids = new Set(walks.map((w) => w.recordingId))
-      const pairs = home.joins.flatMap(({ how, found }) =>
-        how === 'computed' && found?.walk && ids.has(found.from) && ids.has(found.to)
-          ? [{ from: found.from, to: found.to }]
-          : [],
-      )
-      return refine(group, walks, pairs)
+      return refineGroup(home, group, walks)
     })
   }
-  const summaries = page.refinements?.map(({ tracks, ...r }) => ({
-    ...r,
-    tracks: tracks.map(({ recordingId, breaks, knots }) => ({ recordingId, breaks, frames: knots.length })),
-  }))
+  const summaries = page.refinements?.map(describeRefinement)
   const header = `<script id="home-data" type="application/json">${inert(page)}</script>`
   const html = template.replace(slot, () => [header, ...parts].join('\n'))
   const key = `home-${createHash('sha256').update(html).digest('hex').slice(0, 24)}`

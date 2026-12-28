@@ -6,6 +6,8 @@
 
 Kumo builds the room in full colour from above, with the ceiling out of the way, and opens it in your browser. `ROOM` is a name or ID from `./kumo rooms`, or a path to a scan. Drag to turn, scroll or pinch to zoom, and use the slider to lower the height that is shown. Walls that face away from you are left out, so you can see in from any side.
 
+To [explore a whole home](model.md), build a textured GLB and an offline page with `./kumo model PLACE home.glb --page home.html --previews`. Switch floors and select a surface to inspect the cameras behind it.
+
 For a close look at part of the recording, [build a textured model](detail.md). Select a point on the model to see the original photo and check which details have depth.
 
 ## Put an answer in the room

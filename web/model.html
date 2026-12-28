@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#101211">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src blob:">
+    <link rel="icon" href="MARK_DATA">
+    <title>Home model · kumo</title>
+    <style id="style"></style>
+  </head>
+  <body data-kind="model" data-panel>
+    <header>
+      <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
+      <div class="divider"></div>
+      <div class="title">
+        <h1 id="name">Home model</h1>
+        <p id="place"></p>
+      </div>
+      <div class="spacer"></div>
+      <span id="source" hidden>Synthetic</span>
+      <button type="button" id="download" disabled>Save GLB</button>
+    </header>
+    <main>
+      <div id="stage" aria-busy="true">
+        <canvas id="model" tabindex="0" aria-label="Home model. Drag to orbit, scroll to zoom and choose a surface. Use arrow keys to orbit, plus and minus to zoom and Enter to select the centre."></canvas>
+        <div id="pin" hidden></div>
+        <div class="tools">
+          <fieldset class="modes" aria-label="View">
+            <button type="button" data-look="colour" aria-pressed="true">Model</button>
+            <button type="button" data-look="shape" aria-pressed="false">Shape</button>
+            <button type="button" data-look="support" aria-pressed="false">Support</button>
+          </fieldset>
+          <div class="spacer"></div>
+          <button type="button" id="fit">Fit view</button>
+        </div>
+        <div class="controls">
+          <div id="support" hidden><span>Repeated</span><span>One view</span><span>Conflict</span></div>
+          <div class="row">
+            <select aria-label="Floor" id="floor"></select>
+            <button type="button" id="cutaway" aria-pressed="true">Cutaway</button>
+            <button type="button" id="plan" aria-pressed="false">Top view</button>
+          </div>
+        </div>
+        <div role="status" id="loading">Opening model…</div>
+      </div>
+      <aside aria-label="Surface and camera evidence">
+        <div class="block" id="inside">
+          <div class="row"><h2 id="inside-title">Step inside</h2><span id="level"></span></div>
+          <div id="stops"></div>
+          <p id="model-guide">Choose a surface to check its depth and photo.</p>
+        </div>
+        <div class="block" id="probe" hidden>
+          <div class="row"><h2>Surface evidence</h2><button type="button" id="clear">Close</button></div>
+          <p id="coordinates"></p>
+          <dl>
+            <dt>Supporting views</dt><dd id="seen"></dd>
+            <dt>Conflicts</dt><dd id="conflicts"></dd>
+          </dl>
+          <p id="caution" hidden>Some views saw farther through this surface.</p>
+          <fieldset class="modes" aria-label="Camera evidence" id="proof">
+            <button type="button" data-show="supporting">Depth</button>
+            <button type="button" data-show="texture">Colour</button>
+            <button type="button" data-show="conflicting">Conflict</button>
+          </fieldset>
+          <canvas id="photo" aria-label="Camera reference" hidden></canvas>
+          <p id="picture-kind"></p>
+          <dl>
+            <dt>Recording</dt><dd id="walk-name"></dd>
+            <dt>Frame</dt><dd id="frame"></dd>
+            <dt id="grid">Depth pixel</dt><dd id="pixel"></dd>
+            <dt class="reading">Depth</dt><dd class="reading" id="metres"></dd>
+          </dl>
+          <div class="actions">
+            <button type="button" id="visit">View from here</button>
+            <button type="button" id="copy">Copy point</button>
+          </div>
+          <textarea id="copy-text" readonly hidden aria-label="Point details"></textarea>
+        </div>
+        <div class="block">
+          <h2>Reconstruction</h2>
+          <dl>
+            <dt>Depth frames</dt><dd id="count"></dd>
+            <dt>Photos</dt><dd id="photos"></dd>
+            <dt>Grid spacing</dt><dd id="spacing"></dd>
+          </dl>
+          <p id="correction"></p>
+          <p>Grey patches lack a matching photo. A gap leaves the space unmeasured. Check clearances in the original recordings.</p>
+        </div>
+      </aside>
+    </main>
+    <script id="model-data" type="application/octet-stream"></script>
+    <script id="application"></script>
+  </body>
+</html>
