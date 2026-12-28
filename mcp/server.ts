@@ -892,7 +892,7 @@ function createServer() {
     'build_home_model',
     {
       description:
-        'Build one textured 3D model from connected depth recordings. Give place or rooms as in draw_home. Returns a rendered view and a private GLB in metres. Keep the id for inspect_home_model. Check model.reused and page.reused for verified repeats. Use colour for appearance and depth for shape. A gap means unknown. Use source measurements for fit.',
+        'Build one textured 3D model from connected depth recordings. Give place or rooms as in draw_home. Returns a rendered view and a private GLB in metres. Keep the id for inspect_home_model. Check model.reused and page.reused for verified repeats. Extra photos recover colour only. See surface.recoveredTriangles. Use depth for shape. A gap means unknown. Use source measurements for fit.',
       annotations: writes,
       inputSchema: z.strictObject({
         place: z.string().optional(),
@@ -926,7 +926,7 @@ function createServer() {
     'inspect_home_model',
     {
       description:
-        'Open a saved build_home_model result by id without reprocessing the scans. Choose a floor and look or a camera. Probe pixels in this 1280 by 800 view for an example of supporting depth, conflicting depth and the separate photo texture. Send lookCloser to look_closer. A depth example is at a nearby vertex. Missing surfaces cannot establish clearance.',
+        'Open a saved build_home_model result by id without reprocessing the scans. Choose a floor and look or a camera. Probe pixels in this 1280 by 800 view for an example of supporting depth, conflicting depth and the separate photo texture. A supplemental texture came from an extra camera. Send lookCloser to look_closer. A depth example is at a nearby vertex. Missing surfaces cannot establish clearance.',
       annotations: writes,
       inputSchema: z.strictObject({
         modelId: z.string(),

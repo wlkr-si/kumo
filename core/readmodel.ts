@@ -3,6 +3,7 @@ import type { TextureSource } from './detailmap.ts'
 import type { ModelInfo } from './modelasset.ts'
 import { validateStops } from './modelstops.ts'
 import { Refusal } from './select.ts'
+import { extraPhotos, primaryPhotos } from './witness.ts'
 
 type Primitive = { attributes: Record<string, number>; indices: number; material: number }
 type File = {
@@ -116,7 +117,9 @@ function unpack(data: Uint8Array): Model {
   const byMaterial = new Map<number, { patch: ModelPatch; attributes: Record<string, number> }>()
   let triangles = 0,
     vertices = 0,
-    photos = 0
+    photos = 0,
+    supplemental = 0,
+    recovered = 0
   function patchFor(g: Primitive): ModelPatch {
     const a = g.attributes
     const found = byMaterial.get(g.material)
@@ -160,6 +163,8 @@ function unpack(data: Uint8Array): Model {
     if (m.extras) {
       photos++
       const source = m.extras
+      check(source.supplemental === undefined || source.supplemental === true)
+      if (source.supplemental) supplemental++
       const c = info.cameras.find((f) => f.recordingId === source.recordingId && f.frame === source.frame)
       check(c && c.time === source.time && numbers(source.pose, 16) && numbers(source.intrinsics, 4))
       check(c.pose.every((v, i) => source.pose[i] === v))
@@ -187,7 +192,7 @@ function unpack(data: Uint8Array): Model {
     byMaterial.set(g.material, { patch, attributes: a })
     return patch
   }
-  check(doc.materials.length <= 301 && doc.nodes.length <= 2 * info.floors.length)
+  check(doc.materials.length <= primaryPhotos + extraPhotos + 1 && doc.nodes.length <= 2 * info.floors.length)
   for (const id of doc.scenes[doc.scene].nodes) {
     const {
       mesh,
@@ -198,6 +203,7 @@ function unpack(data: Uint8Array): Model {
       const part = patchFor(g)
       const indices = access(g.indices, 1, Uint32Array)
       triangles += indices.length / 3
+      if (part.texture?.source.supplemental) recovered += indices.length / 3
       check(
         triangles <= 5_600_000 &&
           indices.length % 3 === 0 &&
@@ -207,6 +213,12 @@ function unpack(data: Uint8Array): Model {
     }
   }
   check(triangles > 0 && triangles === info.surface.triangles && photos > 0 && photos === info.surface.photos)
+  check(
+    photos - supplemental <= primaryPhotos &&
+      supplemental <= extraPhotos &&
+      supplemental === (info.surface.supplementalPhotos ?? 0) &&
+      recovered === (info.surface.recoveredTriangles ?? 0),
+  )
   return { info, patches }
 }
 

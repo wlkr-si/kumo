@@ -21,6 +21,7 @@ export type TextureSource = {
   imageWidth: number
   imageHeight: number
   reduced?: { width: number; height: number; step: number }
+  supplemental?: true
 }
 
 export type Patch = {

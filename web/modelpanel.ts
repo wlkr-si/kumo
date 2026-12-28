@@ -128,7 +128,9 @@ export function panel(info: ModelInfo, previews: boolean, tour: ReturnType<typeo
     if (kind !== 'texture') text('metres', `${chosen?.[kind]?.depthMetres.toFixed(3)} m`)
     const caption =
       kind === 'texture'
-        ? 'Photo used for colour'
+        ? chosen?.texture?.supplemental
+          ? 'Extra photo for colour'
+          : 'Photo used for colour'
         : kind === 'conflicting'
           ? 'View that saw farther'
           : 'Depth at a nearby vertex'
