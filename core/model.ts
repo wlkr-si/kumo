@@ -3,21 +3,21 @@ import { coordinates, groupPatches, type TextureSource } from './detailmap.ts'
 import { fuse, type Integrators } from './fusion.ts'
 import type { Home } from './home.ts'
 import { homeIndex } from './homeview.ts'
-import { budgetTextures, labelPhotos } from './modelphotos.ts'
+import { budgetTextures, labelPhotos, type PhotoFrame } from './modelphotos.ts'
+import { type ModelStop, validateStops } from './modelstops.ts'
 import { multiply } from './places.ts'
 import { Refusal } from './recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from './refinement.ts'
 import { reframe } from './reframe.ts'
 import { surfaceFit } from './surfacepose.ts'
 import { uprightTurn } from './upright.ts'
-import { type ColourFrame, cameraPose, depthFrame, isPose, walkSelection } from './walkframes.ts'
+import { cameraPose, depthFrame, isPose, walkSelection } from './walkframes.ts'
 import { type Readers, readings, witness } from './witness.ts'
 
-type View = ColourFrame & {
+type View = PhotoFrame & {
   recordingId: string
   time: number
   stride: number
-  priority: number
 }
 
 export function spreadFrames(available: number[], limit: number) {
@@ -148,9 +148,25 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
 
 export type SurfaceWorkers = Readers & Integrators
 
-export async function modelSurface(home: Home, scans: Map<string, Scan>, workers?: SurfaceWorkers) {
+export async function modelSurface(
+  home: Home,
+  scans: Map<string, Scan>,
+  workers?: SurfaceWorkers,
+  stops: ModelStop[] = [],
+) {
   const shared = !!workers && [...scans.values()].reduce((n, s) => n + s.frames.length, 0) >= 800
   const { frames, ...placement } = await prepare(home, scans, shared)
+  if (stops.length) {
+    const named = validateStops(
+      stops,
+      frames.map(({ recordingId, index: frame }) => ({ recordingId, frame })),
+    )
+    for (const view of frames)
+      if (named.has(`${view.recordingId}/${view.index}`)) {
+        view.named = true
+        view.priority *= 2.5
+      }
+  }
   const team = shared && frames.length >= 600 ? workers : undefined
   const mesh = await fuse(frames, team)
   const geometry = witness(mesh, frames, await readings(mesh, frames, team))
@@ -165,7 +181,7 @@ export async function modelSurface(home: Home, scans: Map<string, Scan>, workers
     f.weak = data.weak
     f.rgba = data.rgba
   })
-  const photos = new Map<TextureSource, ColourFrame>()
+  const photos = new Map<TextureSource, PhotoFrame>()
   const colours = new Map<TextureSource, Uint8Array>()
   const { groups, pixels } = groupPatches(geometry, labels, geometry.images.length, (ids, i) => {
     const f = frames[geometry.images[i]]
@@ -204,7 +220,7 @@ export async function modelSurface(home: Home, scans: Map<string, Scan>, workers
       depthHeight: f.height,
     }
   })
-  return { ...placement, cameras, geometry, groups, texels, colours }
+  return { ...placement, cameras, geometry, groups, texels, colours, stops }
 }
 
 export type ModelSurface = Awaited<ReturnType<typeof modelSurface>>

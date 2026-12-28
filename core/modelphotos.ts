@@ -6,7 +6,7 @@ import type { ColourFrame } from './walkframes.ts'
 import { extraPhotos, photoRater, type witness } from './witness.ts'
 
 type Mesh = ReturnType<typeof witness>
-type View = ColourFrame & { priority: number }
+export type PhotoFrame = ColourFrame & { priority: number; named?: boolean }
 
 function gaps(mesh: Mesh, choices: Choice[]) {
   const count = mesh.indices.length / 3
@@ -38,7 +38,7 @@ function subset(mesh: Mesh, missing: Uint32Array, stride: number) {
   return photoRater({ positions: positions.subarray(0, 3 * count), indices, step: mesh.step })
 }
 
-function shortlist(mesh: Mesh, missing: Uint32Array, frames: View[]) {
+function shortlist(mesh: Mesh, missing: Uint32Array, frames: PhotoFrame[]) {
   const used = new Set(mesh.images)
   const others = frames.map((_, i) => i).filter((i) => !used.has(i))
   if (!others.length || !missing.length) return []
@@ -49,7 +49,7 @@ function shortlist(mesh: Mesh, missing: Uint32Array, frames: View[]) {
   return choose(scores, extraPhotos, 225, n, 1 / n).map((k) => others[k])
 }
 
-export async function labelPhotos(mesh: Mesh, frames: View[], load: (i: number) => Promise<void>) {
+export async function labelPhotos(mesh: Mesh, frames: PhotoFrame[], load: (i: number) => Promise<void>) {
   const { candidate, label } = photoRater(mesh)
   const choices: Choice[] = []
   for (const i of mesh.images) {
@@ -109,7 +109,7 @@ function detail({ texture, indices }: Patch, frame: ColourFrame) {
   return weight
 }
 
-export function budgetTextures(groups: Patch[], pixels: number, photos: Map<TextureSource, ColourFrame>) {
+export function budgetTextures(groups: Patch[], pixels: number, photos: Map<TextureSource, PhotoFrame>) {
   const budget = 96_000_000
   if (pixels <= budget) return pixels
   const costs = groups.flatMap((g) => {
@@ -117,7 +117,7 @@ export function budgetTextures(groups: Patch[], pixels: number, photos: Map<Text
     const source = g.texture.source
     const frame = photos.get(source)
     if (!frame) throw new Error('Missing texture frame')
-    return [{ source, weight: detail(g, frame) }]
+    return [{ source, weight: detail(g, frame) * (frame.named ? 2 : 1) }]
   })
   while (pixels > budget) {
     let cost = Infinity

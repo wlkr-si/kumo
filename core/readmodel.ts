@@ -67,6 +67,7 @@ function unpack(data: Uint8Array): Model {
   check(info.cameras.length >= 2 && info.cameras.length <= 4096 && sources.size > 0 && sources.size <= 12)
   const numbers = (a: number[], count: number) =>
     Array.isArray(a) && a.length === count && a.every(Number.isFinite)
+  check(numbers(info.box, 6))
   for (const c of info.cameras) {
     check(
       sources.has(c.recordingId) && Number.isSafeInteger(c.frame) && c.frame >= 0 && Number.isFinite(c.time),
@@ -136,7 +137,10 @@ function unpack(data: Uint8Array): Model {
     check(
       vertices <= 8_000_000 && views.length === n * 2 && sample.length === n * 4 && through.length === n * 4,
     )
-    for (let i = 0; i < positions.length; i++) check(Number.isFinite(positions[i]))
+    for (let i = 0; i < positions.length; i++) {
+      const axis = i % 3
+      check(positions[i] >= info.box[axis] && positions[i] <= info.box[axis + 3])
+    }
     for (const arr of [sample, through]) {
       const lane = Number(arr === through)
       for (let j = 0; j < n; j++) {

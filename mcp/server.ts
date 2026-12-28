@@ -902,7 +902,7 @@ function createServer() {
           .max(48)
           .optional()
           .describe(
-            'Name exact camera frames in the GLB and viewer. One label per frame. These names come from you, not from object recognition.',
+            'Name exact camera frames and prefer those photos for colour. Check viewpoints[].photoTriangles. One caller-supplied label per frame.',
           ),
         previews: z
           .boolean()

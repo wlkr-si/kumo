@@ -110,8 +110,8 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
         hashes.set(input.recordingId, input.sha256)
         return read(i + 1)
       })
-    const surface = await modelSurface(home, scans, workers())
-    const info = await modelInfo(surface, hashes, stops)
+    const surface = await modelSurface(home, scans, workers(), stops)
+    const info = await modelInfo(surface, hashes)
     const photos = await modelTextures(surface, scans)
     return { glb: modelGLB(info, surface, photos), tracks: surface.tracks }
   }

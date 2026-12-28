@@ -40,9 +40,11 @@ id=$(node -p 'require("./office.json").viewpoints[0].recordingId')
 
 Use the recording ID and exact frame from `viewpoints` or a point's evidence. An unavailable frame returns `unknown_camera` with nearby choices for that recording. The picture uses the reconstructed camera position and direction with an upright view. Its framing can differ from the source photo.
 
-Repeat `--stop` to name up to 48 distinct cameras. Names come from the caller. Give each a unique label of up to 64 characters without commas or control characters. A floor with no names gets up to four suggested views. A label only identifies a viewpoint.
+Repeat `--stop` to name up to 48 distinct cameras. Names come from the caller. Give each a unique label of up to 64 characters without commas or control characters. A floor with no names gets up to four suggested views. A label identifies a viewpoint, without identifying any objects in the room.
 
-- `--floor 1` is the default. Use `--floor all` for the whole building. The default overview hides triangles centred more than 2.1 m above their floor. Use `--height full` to show them.
+Kumo gives the named cameras preference when choosing photos for colour and dividing the available pixels between them. This can keep a monitor or cable in one photo. It can also leave less detail elsewhere. Choose stops where the detail matters. A named camera still has to pass the colour checks. Each named entry in `viewpoints` reports `photoTriangles`, the number of triangles in the entire saved model that use that photo. Zero means the stop locates the camera but its photo supplied no colour. This count tells you neither how much is visible from the stop nor how many depth readings support it.
+
+- `--floor 1` is the default. Use `--floor all` for the whole building. The default overview hides triangles centred more than 2.1 m above their floor. Use `--height full` to show them. The overview fits the low and high points across the selected floor area. Changing the photo choices alone keeps the same framing.
 - `--at` chooses the floor and shows full height by default. Use `--height cut` to look inside.
 - For a custom view, supply `--eye X,Y,Z --target X,Y,Z` in model metres, Y up. Choose either a floor and camera or `--at`. Set the field of view with `--fov DEG`. Keep the returned camera when comparing pictures.
 - Use up to 100 `--probe X,Y` pairs in a 1280 × 800 picture, counting from the top left. The offline page uses its own canvas size.
@@ -65,7 +67,7 @@ The saved model is static. If a door opens during the walk, it may show the door
 
 ### Where the colour came from
 
-The builder selects up to 300 camera frames from the reconstruction. It favours steadier views and uses relative JPEG size as a rough indicator of detail. Where different photos can cover the same surface, it looks for a join with a small change in brightness. It samples triangles without colour, looks for those parts in other frames and checks each proposed triangle again at all three corners. It can use up to 48 extra photos on these triangles. The search leaves the reserved frames alone. It never extends the surface or adds depth support.
+The builder selects up to 300 camera frames from the reconstruction. It favours steadier views and uses relative JPEG size as a rough indicator of detail. Where different photos can cover the same surface, it looks for a join with a small change in brightness. It samples triangles without colour, looks for those parts in other frames and checks each proposed triangle again at all three corners. It can use up to 48 extra photos on these triangles. Naming a stop does not add a camera to the reconstruction or change its depth readings. The search leaves the reserved frames alone. It never extends the surface or adds depth support.
 
 To see which camera supplied a recovered patch, click the surface and choose **Colour**. The caption says **Extra photo for colour**. With a probe, read `texture.supplemental`, then follow `texture.lookCloser` back to the original frame. Look at the depth evidence separately. An apparent wire might lie on a much coarser surface, especially at an edge or where an object moved between visits.
 

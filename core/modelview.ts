@@ -57,12 +57,17 @@ export function fromFrame(info: ModelInfo, at: ModelFrame | string, look: ModelS
   }
 }
 
-type Viewpoint = ModelFrame & { label?: string; time: number; floor: number }
+type Viewpoint = ModelFrame & { label?: string; time: number; floor: number; photoTriangles?: number }
 
 export function viewpoints({ info, patches }: Model): Viewpoint[] {
   const named = info.stops.map((s) => {
     const c = recordingCamera(info.cameras, s)
-    return { ...s, time: c.time, floor: floorIndex(info.floors, c.pose[13] - 0.55) + 1 }
+    let photoTriangles = 0
+    for (const { texture, sections } of patches) {
+      if (texture?.source.frame !== s.frame || texture.source.recordingId !== s.recordingId) continue
+      for (const section of sections) photoTriangles += section.indices.length / 3
+    }
+    return { ...s, time: c.time, floor: floorIndex(info.floors, c.pose[13] - 0.55) + 1, photoTriangles }
   })
   const views = patches.flatMap(({ texture, sections }) => {
     if (!texture) return []
@@ -99,6 +104,35 @@ export function viewpoints({ info, patches }: Model): Viewpoint[] {
   })
 }
 
+function shapeOutline(model: Model, choice: ModelSelection) {
+  const [left, , back, right, , front] = model.info.box
+  const width = 64
+  const scale = (width - 1) / Math.max(right - left, front - back, 0.01)
+  const low = new Array<XYZ>(width * width)
+  const high = new Array<XYZ>(width * width)
+  for (const { positions: p, sections } of model.patches) {
+    const used = new Uint8Array(p.length / 3)
+    for (const layer of sections) {
+      if (!includesLayer(choice, layer)) continue
+      const indices = layer.indices
+      for (let j = 0; j < indices.length; j++) {
+        const v = indices[j]
+        if (used[v]) continue
+        used[v] = 1
+        const x = p[3 * v],
+          y = p[3 * v + 1],
+          z = p[3 * v + 2]
+        const cell = Math.round((x - left) * scale) + width * Math.round((z - back) * scale)
+        const a = low[cell],
+          b = high[cell]
+        if (!a || (y - a[1] || x - a[0] || z - a[2]) < 0) low[cell] = [x, y, z]
+        if (!b || (y - b[1] || x - b[0] || z - b[2]) > 0) high[cell] = [x, y, z]
+      }
+    }
+  }
+  return low.concat(high).filter(Boolean)
+}
+
 export function modelView(
   model: Model,
   options: Partial<ModelSelection & ModelCamera> & { at?: ModelFrame | string } = {},
@@ -121,17 +155,7 @@ export function modelView(
     modelProjection({ eye, target, fov })
     return { ...choice, eye, target, fov }
   }
-  const outline: XYZ[] = []
-  const step = Math.max(1, Math.floor(model.info.surface.triangles / 18000)) * 3
-  for (const { positions: p, sections } of model.patches)
-    for (const layer of sections) {
-      if (!includesLayer(choice, layer)) continue
-      const t = layer.indices
-      for (let j = 0; j < t.length; j += step) {
-        const v = 3 * t[j]
-        outline.push([p[v], p[v + 1], p[v + 2]])
-      }
-    }
+  const outline = shapeOutline(model, choice)
   if (!outline.length)
     throw new Refusal(
       'empty_view',

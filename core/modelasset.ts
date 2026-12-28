@@ -2,7 +2,6 @@ import type { Patch, TextureSource } from './detailmap.ts'
 import type { Box } from './geometry.ts'
 import { floorIndex } from './homeview.ts'
 import type { ModelSurface } from './model.ts'
-import { type ModelStop, validateStops } from './modelstops.ts'
 import { photoAsset } from './photoasset.ts'
 import { sha256 } from './recording.ts'
 
@@ -35,11 +34,10 @@ export function sections(floors: { y: number }[], p: Float32Array, { indices: t,
 
 export type ModelInfo = Awaited<ReturnType<typeof modelInfo>>
 
-export async function modelInfo(model: ModelSurface, hashes: Map<string, string>, stops: ModelStop[] = []) {
-  const { recordings, floors, geometry, groups, cameras, refinement, texels } = model
+export async function modelInfo(model: ModelSurface, hashes: Map<string, string>) {
+  const { recordings, floors, geometry, groups, cameras, refinement, texels, stops } = model
   const { positions, support, conflicts } = geometry
   const sources = recordings.map((r) => ({ ...r, sha256: hashes.get(r.recordingId) }))
-  validateStops(stops, cameras)
   const key = { kind: 'kumo-model' as const, version: 1 as const, sources, floors, stops }
   const visited = new Uint8Array(support.length)
   let vertices = 0,
@@ -93,7 +91,7 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     )
   if (stops.length)
     notes.push(
-      'Named viewpoints are supplied labels for camera frames. They do not identify or locate objects on their own.',
+      'Named cameras get preference for colour. Check each viewpoint’s photoTriangles for its contribution. Labels come from the caller. They do not identify objects.',
     )
   const record = {
     ...key,
