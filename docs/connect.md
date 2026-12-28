@@ -28,7 +28,9 @@ Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where
 
 The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and never change a scan. [Proposals](proposals.md) are kept apart from it. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
 
-The running server can keep the last three scan indexes and one [combined home](home.md) in memory for ten minutes after use. Kumo checks the files again on each request. It can drop these entries sooner when its heap and array buffers together exceed 2 GB. A changed or replaced file needs a fresh read. A missing recording cannot supply a cached answer.
+The running server reopens each file and checks its identity, size, modification time and change time. It still lists the watched folders and reads your room names on every lookup. A missing file cannot supply a cached answer.
+
+Kumo can reuse up to 12 complete KUMO/1 indexes, three recent scans and one [combined home](home.md) for up to ten minutes after use. The shared index list skips videos, partial scans and indexes that take more than 4 MiB of reads to build. It keeps frame and mesh metadata in memory and closes the files. Entries can expire earlier if the heap and array buffers together exceed 2 GB.
 
 ## Where the pictures go
 

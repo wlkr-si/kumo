@@ -32,6 +32,7 @@ import {
   writtenAsPath,
 } from '../core/rooms.ts'
 import { fileSource } from './files.ts'
+import { surveyScan } from './kept.ts'
 
 export type { Room }
 
@@ -238,7 +239,7 @@ async function read(path: string, video: boolean): Promise<Seen | Skipped> {
     if (!video && !'KUMO/1\n'.startsWith(head))
       return skip('not_a_scan', 'The name ends in .kumo but this is not a KUMO/1 scan.')
     if (info.size < 7) return skip('missing_samples', `No complete frames yet. ${copying}`)
-    const opened = video ? await openRecording(source, { video }) : await openRecording(source)
+    const opened = video ? await openRecording(source, { video }) : await surveyScan(path, file, source)
     if (video && !('video' in opened))
       return skip('not_a_video', 'The name ends like a video but this is not one.')
     return await sighting(opened, path, info.mtimeMs)
