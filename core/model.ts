@@ -9,7 +9,7 @@ import { Refusal } from './recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from './refinement.ts'
 import { reframe } from './reframe.ts'
 import { uprightTurn } from './upright.ts'
-import { cameraPose, type ColourFrame, depthFrame, isPose, walkSelection } from './walkframes.ts'
+import { type ColourFrame, cameraPose, depthFrame, isPose, walkSelection } from './walkframes.ts'
 import { type Readers, readings, witness } from './witness.ts'
 
 type View = ColourFrame & {
@@ -43,9 +43,12 @@ export function modelFrames(scan: Scan) {
 function preference(scan: Scan, i: number) {
   const a = scan.frames[Math.max(0, i - 1)],
     b = scan.frames[Math.min(scan.frames.length - 1, i + 1)]
-  const speed = Math.hypot(...b.pose.slice(8, 11).map((q, k) => q - a.pose[8 + k])) / (b.time - a.time || 1)
+  const elapsed = Math.max(1 / 60, b.time - a.time)
+  const turn = Math.hypot(...b.pose.slice(8, 11).map((q, k) => q - a.pose[8 + k])) / elapsed
+  const speed = Math.hypot(...b.pose.slice(12, 15).map((q, k) => q - a.pose[12 + k])) / elapsed
   const relative = Math.min(1.1, Math.max(0.6, relativePhotoSize(scan, i)))
-  return relative / (1 + Math.min(1, 0.32 * speed ** 2))
+  const clarity = relative / (1 + Math.min(1, 0.32 * turn ** 2))
+  return clarity * Math.max(0.25, Math.sqrt(clarity) / (1 + 0.3 * speed ** 2))
 }
 
 async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {

@@ -196,7 +196,7 @@ export function observe({ positions: p, step, frames, normals, stride, offset, s
       (i, range, u, v, reading) => {
         const gap = reading - range,
           tol = surfaceTolerance(step, range)
-        const weight = 1 / (0.4 + range * range)
+        const weight = 1 / (range * range)
         if (Math.abs(gap) < tol) {
           support[i]++
           margin[i] += weight
@@ -218,7 +218,17 @@ export function observe({ positions: p, step, frames, normals, stride, offset, s
           values[count++] = Math.min(255, Math.round((quality * Math.sqrt(cos) * 165) / Math.sqrt(0.6 + r2)))
         } else if (gap > 1.35 * tol) {
           conflicts[i]++
-          against[i] += weight
+          const x = Math.floor(u + 0.5),
+            y = Math.floor(v + 0.5)
+          const { width, height, depth } = f
+          const k = y * width + x
+          const adjacent = Math.min(
+            x ? depth[k - 1] : reading,
+            x + 1 < width ? depth[k + 1] : reading,
+            y ? depth[k - width] : reading,
+            y + 1 < height ? depth[k + width] : reading,
+          )
+          against[i] += adjacent < range + tol ? 0.5 * weight : weight
           const rate = weight * Math.min(1, gap / 0.25)
           if (rate > risk[i]) {
             risk[i] = rate

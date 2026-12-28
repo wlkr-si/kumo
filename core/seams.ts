@@ -175,7 +175,7 @@ export function joinColours(mesh: Surface, labels: Uint16Array, choices: Choice[
       let used = 0
       for (let i = 0; i < faces.length; i++) {
         const j = faces[i]
-        if (!band[j] || labels[j] === photo || values[i] < Math.min(merit[j], 0.45 * best[j])) continue
+        if (!band[j] || labels[j] === photo || values[i] < Math.min(merit[j], 0.23 * best[j])) continue
         gain[used] = 2 * (values[i] - merit[j])
         local[j] = used
         picked[used++] = i
@@ -235,5 +235,5 @@ export function joinColours(mesh: Surface, labels: Uint16Array, choices: Choice[
 }
 
 function penalty(a: number, b: number, scale: number) {
-  return Math.round(scale * (6 + 1.4 * Math.abs(a - b)))
+  return Math.round(scale * (20 + 5 * Math.abs(a - b)))
 }
