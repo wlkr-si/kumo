@@ -3,8 +3,45 @@ import { Refusal } from './recording.ts'
 import type { ColourFrame } from './walkframes.ts'
 
 const tile = 8
+const distantVisit = 1 << 6
+const positiveAxes = 1 | 4 | 16
 
-function touched(f: ColourFrame, corner: XYZ, step: number, blocks: number) {
+function facing(f: ColourFrame, u: number, v: number) {
+  const {
+    pose: m,
+    lens: [fx, fy, cx, cy],
+    width: w,
+    depth: d,
+  } = f
+  const p = u + v * w
+  const left = d[p - 2],
+    right = d[p + 2],
+    up = d[p - 2 * w],
+    down = d[p + 2 * w]
+  if (!left || !right || !up || !down) return 0
+  const depth = d[p]
+  if (Math.max(left, right, up, down, depth) - Math.min(left, right, up, down, depth) > 0.08) return 0
+  const x = (fx * (right - left)) / (4 * depth)
+  const y = (fy * (up - down)) / (4 * depth)
+  const z = 1 + ((u - cx) / fx) * x + ((cy - v) / fy) * y
+  const a = m[0] * x + m[4] * y + m[8] * z
+  const b = m[1] * x + m[5] * y + m[9] * z
+  const c = m[2] * x + m[6] * y + m[10] * z
+  const limit = 0.75 * (a * a + b * b + c * c)
+  if (a * a > limit) return a > 0 ? 1 : 2
+  if (b * b > limit) return b > 0 ? 4 : 8
+  if (c * c > limit) return c > 0 ? 16 : 32
+  return 0
+}
+
+function touched(
+  f: ColourFrame,
+  corner: XYZ,
+  step: number,
+  blocks: number,
+  sides?: Uint8Array,
+  distant = false,
+) {
   const {
     pose: m,
     lens: [fx, fy, cx, cy],
@@ -30,6 +67,10 @@ function touched(f: ColourFrame, corner: XYZ, step: number, blocks: number) {
       const k = Math.floor((z0 + m[2] * a + m[6] * b - m[10] * depth) / size)
       if (i < 0 || i >= blocks || j < 0 || j >= blocks || k < 0 || k >= blocks) continue
       const here = i + blocks * (j + blocks * k)
+      if (sides) {
+        if (distant) sides[here] |= distantVisit
+        else if (u % 4 === 2 && v % 4 === 2 && u < w - 2 && v < h - 2) sides[here] |= facing(f, u, v)
+      }
       if (seen[here]) continue
       seen[here] = 1
       for (let z = Math.max(k - 1, 0); z <= Math.min(k + 1, blocks - 1); z++)
@@ -53,7 +94,8 @@ function integrate(
   hits: Uint8ClampedArray,
   contribution: number,
   blocks: number,
-  room: boolean,
+  tiles: number[],
+  sides?: Uint8Array,
 ) {
   const {
     pose: m,
@@ -64,19 +106,22 @@ function integrate(
   } = f
   const n = tile * blocks
   const plane = n * n
-  const tiles = touched(f, corner, step, blocks)
   const bx = corner[0] - m[12],
     by = corner[1] - m[13],
     bz = corner[2] - m[14]
-  const band = Math.max(0.022, room ? Math.min(0.12, step * 5) : step * 2.5)
+  const room = !sides
+  const band = room ? Math.max(0.022, Math.min(0.12, step * 5)) : Math.max(0.022, step * 2.5)
+  const spread = Math.max(0.022, 3 * step) + 0.01
   const da = step * m[0],
     db = step * m[4],
     dd = step * m[8]
-  const band2 = band * band
   for (let t = 0; t < tiles.length; t += 3) {
     const left = tiles[t],
       top = tiles[t + 1],
       front = tiles[t + 2]
+    const signs = sides?.[(left + blocks * (top + blocks * front)) / tile] ?? 0
+    const opposing = (signs & (signs >> 1) & positiveAxes) !== 0
+    const narrow = opposing || (signs & distantVisit) !== 0
     const x = bx + left * step
     for (let k = front; k < front + tile; k++) {
       const z = bz + k * step
@@ -94,8 +139,9 @@ function integrate(
           const reading = d[u + w * v]
           const diff = reading - depth
           const gap = Math.abs(diff)
-          if (gap > band || !reading || (room && gap === band)) continue
-          const taper = room ? 1 - (diff * diff) / band2 : 1
+          const reach = room || narrow ? band : Math.min(0.12, spread + 0.02 * depth)
+          if (gap >= reach || !reading) continue
+          const taper = narrow ? 1 : 1 - (diff * diff) / (reach * reach)
           const weight = (contribution * taper * taper * taper) / (0.25 + depth * depth)
           sums[id] += diff * weight
           weights[id] += weight
@@ -287,8 +333,18 @@ function observed(
   }
   const omit = new Uint8Array(seen.length)
   for (let i = 0; i < seen.length; i++) {
-    const enough = local ? seen[i] >= 2 && seen[i] > free[i] : seen[i] >= 1 && seen[i] >= free[i]
+    const enough = seen[i] >= 2 && (local ? seen[i] > free[i] : seen[i] >= free[i])
     if (!enough) omit[i] = 1
+  }
+  const minAreaSquared = step ** 4 * 1e-10
+  function collapsed(a: number, b: number, c: number) {
+    const x = p[3 * b] - p[3 * a],
+      y = p[3 * b + 1] - p[3 * a + 1],
+      z = p[3 * b + 2] - p[3 * a + 2]
+    const u = p[3 * c] - p[3 * a],
+      v = p[3 * c + 1] - p[3 * a + 1],
+      w = p[3 * c + 2] - p[3 * a + 2]
+    return (y * w - z * v) ** 2 + (z * u - x * w) ** 2 + (x * v - y * u) ** 2 < minAreaSquared
   }
   const same = (a: number, b: number) =>
     p[3 * a] === p[3 * b] && p[3 * a + 1] === p[3 * b + 1] && p[3 * a + 2] === p[3 * b + 2]
@@ -298,7 +354,8 @@ function observed(
       b = t[i + 1],
       c = t[i + 2]
     if (omit[a] + omit[b] + omit[c] >= 2) continue
-    if (local && (!seen[a] || !seen[b] || !seen[c] || same(a, b) || same(b, c) || same(a, c))) continue
+    if (!seen[a] || !seen[b] || !seen[c]) continue
+    if (local ? same(a, b) || same(b, c) || same(a, c) : collapsed(a, b, c)) continue
     t[count++] = a
     t[count++] = b
     t[count++] = c
@@ -333,7 +390,11 @@ export function reconstruct(
     weights = new Float32Array(total),
     hits = new Uint8ClampedArray(total)
   const shifted = correction ? new Set(correction.frames) : undefined
-  for (const frame of frames) {
+  const sides = room ? undefined : new Uint8Array(blocks ** 3)
+  const active = sides
+    ? frames.map((f) => touched(f, corner, step, blocks, sides, (otherVisits.get(f.index) ?? 1) < 0.25))
+    : null
+  for (const [i, frame] of frames.entries()) {
     const weight = correction && shifted?.has(frame.index) ? correction.weight : 1
     integrate(
       frame,
@@ -344,7 +405,8 @@ export function reconstruct(
       hits,
       weight * (otherVisits.get(frame.index) ?? 1),
       blocks,
-      room,
+      active?.[i] ?? touched(frame, corner, step, blocks),
+      sides,
     )
   }
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]

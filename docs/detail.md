@@ -117,6 +117,10 @@ An applied correction adds depth at one fifth the usual weight. See `surface.byP
 
 Both scopes start with one continuous part of a recording. A room can add views within 50 seconds of a checked jump. Kumo stops at an unconfirmed break or when nearby views strongly contradict the starting view. See `stoppedAt` and `notes`. A door opening during a scan can change what the camera sees. Inspect the original photos before deciding why surfaces disagree.
 
+For a close-up, Kumo averages nearby depth readings and gives less weight to readings farther from the grid point. It uses a narrower range where the camera saw opposite sides of a surface, such as the top and bottom of a desk, or where a return visit has less than a quarter of its starting weight. The check for opposite sides uses local depth slopes. It can miss a slanted sheet or a thin edge.
+
+Every corner of a close-up triangle must have depth support. At least two corners must each have two or more supporting views and at least as many supporting views as conflicting ones. Kumo drops collapsed triangles. In **Support**, check grey and orange patches against the original pictures. An object that appears in a texture can still be missing from the shape.
+
 In a room, Kumo gives less weight to depth readings farther from each grid point. Their influence falls to zero at five grid steps, with a minimum distance of 2.2 cm and a maximum of 12 cm. Kumo then checks the surface against the recorded views. Each corner of a triangle must have a depth observation. At least two corners must each have two or more supporting views and more supporting views than conflicting ones. Kumo drops triangles with coincident corners. This can leave a gap where only one frame saw a thin edge. Check the photo for details such as cables.
 
 After a gap in usable frames longer than both two seconds and three nominal frame intervals, observations farther along the camera path carry less weight in the reconstruction. `otherVisits` lists those frames and their weights. The weight halves at two metres of travel. Support and conflict counts still count individual frames.
