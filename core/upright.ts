@@ -32,7 +32,7 @@ export function toUpright(f: Pick<Frame, 'imageWidth' | 'imageHeight'>, turn: Tu
   return [x, y]
 }
 
-export function toStored(f: Frame, turn: Turn, [u, v]: Pixel): Pixel {
+export function toStored(f: Pick<Frame, 'imageWidth' | 'imageHeight'>, turn: Turn, [u, v]: Pixel): Pixel {
   const right = f.imageWidth - 1,
     bottom = f.imageHeight - 1
   if (turn === 90) return [v, bottom - u]

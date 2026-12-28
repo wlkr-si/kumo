@@ -88,7 +88,10 @@ function row(out: Buffer, line: Uint8Array, above: Uint8Array, at: number) {
   }
 }
 
-export function png({ width, height, rgba }: Pick<Render, 'width' | 'height' | 'rgba'>) {
+export function png(
+  { width, height, rgba }: Pick<Render, 'width' | 'height' | 'rgba'>,
+  use: 'file' | 'backdrop' = 'file',
+) {
   const wide = width * 3
   const raw = Buffer.alloc((wide + 1) * height)
   let above = new Uint8Array(wide)
@@ -96,7 +99,8 @@ export function png({ width, height, rgba }: Pick<Render, 'width' | 'height' | '
     const line = new Uint8Array(wide)
     for (let x = 0; x < width; x++)
       for (let k = 0; k < 3; k++) line[3 * x + k] = rgba[4 * (y * width + x) + k]
-    row(raw, line, above, y * (wide + 1))
+    if (use === 'backdrop') raw.set(line, y * (wide + 1) + 1)
+    else row(raw, line, above, y * (wide + 1))
     above = line
   }
   const chunk = (type: string, data: Uint8Array) => {
@@ -115,7 +119,7 @@ export function png({ width, height, rgba }: Pick<Render, 'width' | 'height' | '
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     chunk('IHDR', header),
     chunk('sRGB', Buffer.from([0])),
-    chunk('IDAT', deflateSync(raw, { level: 6 })),
+    chunk('IDAT', deflateSync(raw, { level: use === 'backdrop' ? 0 : 6 })),
     chunk('IEND', Buffer.alloc(0)),
   ])
 }

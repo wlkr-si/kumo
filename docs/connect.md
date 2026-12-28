@@ -28,6 +28,8 @@ Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where
 
 For a [textured model](detail.md), ask “Build a close 3D view of the back of the desk, show me another angle and check the cables in the source photos.” The tool is `build_detail`. Request `page: true` for an offline page containing the full original pictures.
 
+If a part is hard to see, ask “Look for a clearer camera angle in my other recording.” `find_angles` returns [marked photo crops](detail.md#find-another-camera-angle) with their original coordinates. Check the subject in the pictures before using a suggested point.
+
 The app starts Kumo on demand over standard input and output. It opens no network port. Its tools work with room names and IDs and never change a scan. [Proposals](proposals.md) are kept apart from it. A measurement includes a command you can run to see it in the room in 3D. See [how to check the evidence](ask.md).
 
 The running server reopens each file and checks its identity, size, modification time and change time. It still lists the watched folders and reads your room names on every lookup. A missing file cannot supply a cached answer.

@@ -4,6 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { renderChanges } from '../cli/changes.ts'
 import { renderOverlap } from '../cli/overlap.ts'
+import { renderAngles } from '../cli/angles.ts'
 import { renderRevisit } from '../cli/revisit.ts'
 import { renderHome } from '../cli/home.ts'
 import { keepPicture } from '../cli/keep.ts'
@@ -46,6 +47,7 @@ import type { XYZ } from '../core/capture.ts'
 const instructions = [
   'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
   '- Inspect a small area in 3D with build_detail. Start from a pixel in an upright photo. A private page includes the original photos.',
+  '- If the subject is hard to see, use find_angles. Compare the returned crops before building another detail.',
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
   '- Where everything is, and what is connected to what: list_things, name each thing you recognise with correct_things, then trace_cable from the thing asked about.',
@@ -977,6 +979,28 @@ function createServer() {
         const shown = await show('changes', 'drawn', jpeg, data)
         if (pairs) shown.content.push({ type: 'image', mimeType: Buffer.from(pairs, 'base64')[0] === 0x89 ? 'image/png' : 'image/jpeg', data: pairs })
         return shown
+      }),
+  )
+  server.registerTool(
+    'find_angles',
+    {
+      description:
+        'Find other camera views of a detail. Give an upright original photo pixel. Search this recording or set inRoom to a different recording with overlap. Compare the marked photos. Use lookCloser with look_closer to inspect a crop. Use buildDetail with build_detail only after checking the subject. Matches and alternate depths are search suggestions only. A missing view does not mean a missing object.',
+      annotations,
+      inputSchema: z.strictObject({
+        room,
+        pixel: z.strictObject({ frame: z.int(), x: z.int(), y: z.int() }),
+        inRoom: room.optional(),
+      }),
+    },
+    ({ room, pixel, inRoom }) =>
+      attempt(async () => {
+        const { jpeg, result } = await renderAngles(
+          await scanOf(room),
+          pixel,
+          inRoom === undefined ? undefined : await scanOf(inRoom),
+        )
+        return show('angles', 'drawn', jpeg, result)
       }),
   )
   server.registerTool(

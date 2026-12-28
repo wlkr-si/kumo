@@ -22,6 +22,10 @@ Expect each size with its likely range and the frames it was read from. "At leas
 
 For a walk, ask “Did the height change when I came back to the same spot?” or “Did the scan shift when I turned?” The app can [compare return visits and check for tracking shifts](align.md#check-a-return-visit) with `show_revisit` and point to the original frames. It can check a single walk even if the other scans could not be joined.
 
+### Find another view of a detail
+
+Ask “Can you see the back of the router in a different photo?” An agent can start from a pixel in a photograph, [compare the views](detail.md#find-another-camera-angle) and show the best available evidence. There may be no clear view. A visible plug alone cannot tell you where the cable goes.
+
 ### What it can work from
 
 | Recording | Plan to scale | Perspectives | Photographs |

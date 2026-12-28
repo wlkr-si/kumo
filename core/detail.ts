@@ -7,15 +7,20 @@ import { reconstruct } from './volume.ts'
 
 export type DetailRequest = { pixel: PickAt; radiusMetres: number }
 
-function neighbours(scan: Scan, at: number) {
+export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
   const eyes = cameraPath(scan)
   const breaks = new Set(motionBreaks(scan.frames))
   const start = scan.frames[at].time
   const connects = (i: number) => continuous(eyes, i) && !breaks.has(i)
   let first = at,
     last = at
-  while (first > 0 && start - scan.frames[first - 1].time <= 20 && connects(first)) first--
-  while (last + 1 < eyes.length && scan.frames[last + 1].time - start <= 20 && connects(last + 1)) last++
+  while (first > 0 && start - scan.frames[first - 1].time <= seconds && connects(first)) first--
+  while (last + 1 < eyes.length && scan.frames[last + 1].time - start <= seconds && connects(last + 1)) last++
+  return { first, last }
+}
+
+export function detailWindow(scan: Scan, at: number) {
+  const { first, last } = connectedFrames(scan, at, 20)
   const count = Math.min(224, last - first + 1)
   const indices = new Set([at])
   for (let i = 0; i < count; i++)
@@ -106,9 +111,7 @@ function otherVisits(scan: Scan, frames: ColourFrame[], at: number) {
   return weights
 }
 
-async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailRequest) {
-  if (!(radius >= 0.2 && radius <= 3))
-    throw new Refusal('bad_radius', 'Choose a radius from 0.2 to 3 metres.', 'request')
+export async function detailAnchor(scan: Scan, pixel: PickAt) {
   const at = pixel.frame
   if (![at, pixel.x, pixel.y].every(Number.isSafeInteger))
     throw new Refusal('bad_pixel', 'Give a frame and whole upright picture coordinates.', 'request')
@@ -116,14 +119,23 @@ async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailR
   const f = scan.frames[at]
   if (!isPose(f))
     throw new Refusal('missing_pose', 'Choose a frame with a measured camera position.', 'unavailable')
-  if (!anchor.level || anchor.depth > 5)
+  if (!anchor.level || anchor.depth < 0.15 || anchor.depth > 5)
     throw new Refusal('weak_depth', 'Pick a nearby surface with a stronger depth reading.', 'unavailable')
+  return anchor
+}
+
+async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailRequest) {
+  if (!(radius >= 0.2 && radius <= 3))
+    throw new Refusal('bad_radius', 'Choose a radius from 0.2 to 3 metres.', 'request')
+  const anchor = await detailAnchor(scan, pixel)
+  const at = pixel.frame
+  const f = scan.frames[at]
   const centre = anchor.world
   const projected =
     (radius / anchor.depth) ** 2 * (f.intrinsics[0] / f.imageWidth) * (f.intrinsics[1] / f.imageHeight)
   const minimum = Math.max(0.001, Math.min(0.04, 0.5 * projected))
   const offered: ColourFrame[] = []
-  for (const index of neighbours(scan, at)) {
+  for (const index of detailWindow(scan, at)) {
     const frame = await depthFrame(scan, index, { held: false, colour: false, retainWeak: true })
     frame.pose = cameraPose(frame.pose)
     if (index === at || coverage(frame, centre, radius) > minimum) offered.push(frame)
