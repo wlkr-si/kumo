@@ -91,7 +91,9 @@ export class Scene {
   private material?: T.ShaderMaterial
   private clip = new T.Plane(new T.Vector3(0, -1, 0), 1e6)
   private count = 0
-  private openingTarget?: { point: XYZ; margin: number }
+  private readonly surfacePick: boolean
+  private readonly lowest: number
+  private openingTarget?: { point: XYZ; margin: number; radius: number }
   private opening = new T.Vector4(0, 0, 0, 0)
   private frame = 0
   private flight = 0
@@ -111,8 +113,10 @@ export class Scene {
 
   constructor(
     private container: HTMLElement,
-    private readonly surfacePick = false,
+    options: { surfacePick?: boolean; lookUp?: boolean } = {},
   ) {
+    this.surfacePick = !!options.surfacePick
+    this.lowest = options.lookUp ? -89.9 : 0
     const canvas = this.renderer.domElement
     canvas.tabIndex = 0
     canvas.setAttribute('role', 'img')
@@ -124,7 +128,7 @@ export class Scene {
     this.orbit.enableDamping = !reduced.matches
     this.orbit.dampingFactor = 0.14
     this.orbit.zoomToCursor = true
-    this.orbit.maxPolarAngle = Math.PI / 2
+    this.orbit.maxPolarAngle = Math.PI / 2 - this.lowest * radians
     reduced.addEventListener('change', () => {
       this.orbit.enableDamping = !reduced.matches
     })
@@ -386,7 +390,7 @@ export class Scene {
     const distance = offset.length()
     return {
       azimuth: Math.atan2(offset.x, offset.z) / radians,
-      elevation: Math.asin(Math.min(1, offset.y / Math.max(1e-9, distance))) / radians,
+      elevation: Math.asin(Math.max(-1, Math.min(1, offset.y / Math.max(1e-9, distance)))) / radians,
       distance,
       target: this.orbit.target.toArray(),
     }
@@ -399,7 +403,7 @@ export class Scene {
     this.orbit.target.set(...target)
     this.camera.position
       .copy(this.orbit.target)
-      .addScaledVector(this.toward(azimuth, Math.min(89.9, Math.max(0, elevation))), held)
+      .addScaledVector(this.toward(azimuth, Math.min(89.9, Math.max(this.lowest, elevation))), held)
     this.camera.far = held + room * 8
     this.camera.near = Math.max(0.01, held / 200)
     this.camera.updateProjectionMatrix()
@@ -488,12 +492,12 @@ export class Scene {
     this.onMeasure(this.picked, !hit)
     this.invalidate()
   }
-  openAt(point: XYZ | null, margin: number) {
-    this.openingTarget = point ? { point, margin } : undefined
+  openAt(point: XYZ | null, margin: number, radius: number) {
+    this.openingTarget = point ? { point, margin, radius } : undefined
     this.opening.setScalar(0)
     this.invalidate()
   }
-  private positionOpening({ point, margin }: { point: XYZ; margin: number }) {
+  private positionOpening({ point, margin, radius: limit }: { point: XYZ; margin: number; radius: number }) {
     this.camera.updateMatrixWorld()
     const screen = this.segment(point, point)?.[0]
     const { clientWidth: w, clientHeight: h } = this.container
@@ -503,7 +507,7 @@ export class Scene {
     }
     const { width, height } = this.renderer.domElement
     const depth = -new T.Vector3(...point).applyMatrix4(this.camera.matrixWorldInverse).z
-    const radius = Math.min(110, Math.min(w, h) * 0.17)
+    const radius = Math.min(limit, Math.min(w, h) * 0.17)
     this.opening.set(
       (screen.x / w) * width,
       (1 - screen.y / h) * height,
@@ -534,22 +538,51 @@ export class Scene {
     const offset = new T.Vector3(...point).applyMatrix4(this.camera.matrixWorldInverse)
     return { index: hit.index, gap: -offset.z - hit.depth }
   }
-  centreGap({ target, azimuth, elevation, distance }: CameraState) {
+  centreProbe(target: XYZ, range: number) {
     const probe = this.camera.clone()
     const { clientWidth: w, clientHeight: h } = this.container
-    if (!w || !h) return null
-    probe.aspect = w / h
+    const longest = Math.min(range, this.orbit.maxDistance)
+    const pixels = Math.max(1, Math.floor(h * this.renderer.getPixelRatio()))
+    if (h) probe.aspect = w / h
+    probe.far = Math.max(probe.far, longest + 1)
     const centre = new T.Vector3(...target)
-    const held = Math.min(distance, this.orbit.maxDistance)
-    probe.position.copy(centre).addScaledVector(this.toward(azimuth, elevation), held)
-    probe.lookAt(centre)
-    probe.near = Math.max(0.01, held / 200)
-    probe.far = Math.max(probe.far, held + 1)
-    probe.updateProjectionMatrix()
-    const hit = this.surfaceAt(w / 2, h / 2, probe)
-    return hit ? held - hit.depth : null
+    const columns = new Map<number, number[]>()
+    return ({ azimuth, elevation, distance }: Omit<CameraState, 'target'>, margin?: number) => {
+      if (!this.cloud || !w || !h) return null
+      const held = Math.min(distance, longest)
+      let column = columns.get(azimuth)
+      if (!column) {
+        const { positions, radii, bounds: b } = this.cloud
+        const far = longest + Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2])
+        const onePixel = (2 * Math.tan((field / 2) * radians)) / pixels
+        const padding = minRadius * far * onePixel
+        const x = Math.cos(azimuth * radians),
+          z = -Math.sin(azimuth * radians)
+        const offset = x * target[0] + z * target[2]
+        column = []
+        for (let i = 0; i < this.count; i++) {
+          const side = x * positions[3 * i] + z * positions[3 * i + 2] - offset
+          if (Math.abs(side) <= Math.max(padding, radii[i]) + 1e-6) column.push(i * 3)
+        }
+        columns.set(azimuth, column)
+      }
+      probe.near = Math.max(0.01, held / 200)
+      probe.updateProjectionMatrix()
+      probe.position.copy(centre).addScaledVector(this.toward(azimuth, elevation), held)
+      probe.lookAt(centre)
+      const minimum = margin === undefined ? 0 : held - margin
+      const hit = this.surfaceAt(w / 2, h / 2, probe, minimum, column, pixels)
+      return hit && { index: hit.index, gap: held - hit.depth }
+    }
   }
-  private surfaceAt(x: number, y: number, camera = this.camera, minimum = 0) {
+  private surfaceAt(
+    x: number,
+    y: number,
+    camera = this.camera,
+    minimum = 0,
+    column?: number[],
+    pixels = this.renderer.domElement.height,
+  ) {
     if (!this.cloud || !Number.isFinite(x) || !Number.isFinite(y)) return null
     const { positions: p, normals: n, radii } = this.cloud
     const exact = this.surfacePick
@@ -560,10 +593,12 @@ export class Scene {
     const w = this.container.clientWidth,
       h = this.container.clientHeight
     const scale = h / (2 * Math.tan((field / 2) * radians))
-    const smallest = (minRadius * h) / this.renderer.domElement.height
+    const smallest = (minRadius * h) / pixels
     let best = -1,
       nearest = Infinity
-    for (let i = 0; i < 3 * this.count; i += 3) {
+    const length = column?.length ?? this.count
+    for (let j = 0; j < length; j++) {
+      const i = column ? column[j] : 3 * j
       const a = p[i],
         b = p[i + 1],
         c = p[i + 2]
