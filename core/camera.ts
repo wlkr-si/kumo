@@ -141,8 +141,8 @@ export function checkProbe(
     )
 }
 
-export function checkSize(width: number, height: number) {
-  const [least, most] = cameraLimits.side
+export function checkSize(width: number, height: number, least: number = cameraLimits.side[0]) {
+  const most = cameraLimits.side[1]
   if (![width, height].every((v) => Number.isInteger(v) && v >= least))
     throw new Refusal(
       'invalid_size',
@@ -229,7 +229,7 @@ export function describeCamera({ pose, height, width, intrinsics }: PerspectiveC
   }
 }
 
-export function readPerspective(value: unknown): PerspectiveCamera {
+export function readPerspective(value: unknown, grid: 'picture' | 'depth' = 'picture'): PerspectiveCamera {
   const refuse = (what: string): never => {
     throw new Refusal(
       'invalid_camera',
@@ -239,7 +239,7 @@ export function readPerspective(value: unknown): PerspectiveCamera {
   }
   const c = (typeof value === 'object' && value !== null ? value : {}) as PerspectiveCamera
   if (c.kind !== 'perspective') refuse('This is not a perspective camera.')
-  checkSize(c.width, c.height)
+  checkSize(c.width, c.height, grid === 'depth' ? 1 : cameraLimits.side[0])
   if (!finite(c.pose, 16) || !finite([c.near, c.far], 2, cameraLimits.far))
     refuse('The camera has missing or non-finite numbers.')
   if (!finite(c.intrinsics, 4, cameraLimits.focal) || c.intrinsics[0] < 1 || c.intrinsics[1] < 1)

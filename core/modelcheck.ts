@@ -16,6 +16,7 @@ import {
   sensorConfidence,
 } from './depthcheck.ts'
 import { depthObservation } from './homeframe.ts'
+import { checkedFragment } from './modellink.ts'
 import type { Model } from './readmodel.ts'
 import { Refusal } from './recording.ts'
 import type { CameraTrack } from './reframe.ts'
@@ -350,6 +351,7 @@ export async function checkSurface(
   const scan = scans.get(best.row.recordingId) as Scan
   const refined = info.refinement.applied
   const { turn, sample } = observation(scan, best, refined, request.pixel)
+  const fragment = sample.model ? checkedFragment(info.id, best.camera, sample.column, sample.row) : undefined
   const result = {
     kind: 'home-model-check' as const,
     version: 1,
@@ -361,7 +363,14 @@ export async function checkSurface(
     refined,
     surfaceAdjusted: info.refinement.surface?.applied === true,
     limits,
-    shown: { ...best.row, near: selected.near, camera: best.camera, turn, step: best.step, sample },
+    shown: {
+      ...best.row,
+      near: selected.near,
+      camera: best.camera,
+      turn,
+      step: best.step,
+      sample: { ...sample, fragment },
+    },
     notes: [
       'Use measured.buildDetail with build_detail for a separate reconstruction from nearby frames. Compare the same patch, including gaps, with anchor.patch.',
       'byConfidence splits reliable readings by camera level. Medium is 1 and high is 2. Confidence is a sensor flag. It cannot certify an individual distance.',

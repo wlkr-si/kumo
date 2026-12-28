@@ -121,6 +121,10 @@ Ask “Where does the model disagree with the camera near the desk?” Keep the 
 
 Use a viewpoint actually saved in your GLB and an upright photo pixel in bounds. Supply every original recording once, in any order, or let Kumo find them by ID in [your library](rooms.md). Use a new PNG or SVG path. Without a picture path the command returns the numbers alone.
 
+To open the ring in the offline home, append `shown.sample.fragment` to the page URL or call `await window.kumo.open(fragment)`. The fragment carries the reserved camera projection and depth pixel. The viewer casts the same ray against the saved model, with all floors visible, and looks towards that point from the camera position. A nearby saved viewpoint can see a different surface.
+
+The pin is the reconstruction at the ring. Its panel shows evidence from the frames that built the model. Read `shown.sample.measured` in the check for the independent reading from the reserved camera. A missing triangle has no link. The link itself contains no photo or depth reading.
+
 - The default samples up to 12 reserved frames per recording. `--all` checks every reserved frame. The picture shows one example, favouring views with more large differences and gaps. The header totals cover the entire selection. The legend covers the frame shown.
 - `--at LABEL` selects a nearby reserved camera from the same recording within 2 seconds, 50 cm and 25 degrees. Read `shown.near.offset` for the actual difference. To repeat a check exactly, use `--at RECORDING_ID,FRAME` from `shown` or a source's `checkedFrames`. A contributing frame cannot check itself.
 - `--pixel X,Y` with `--at` moves the ring to the nearest sampled depth pixel in **that reserved photo**. Coordinates start at the top left of the full upright photo. See `shown.sample.photoSize` and `photoPixel`. Without a pixel, the ring highlights one location in a cluster of differences when available.

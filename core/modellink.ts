@@ -1,4 +1,4 @@
-import { placeAt } from './camera.ts'
+import { type PerspectiveCamera, placeAt, readPerspective } from './camera.ts'
 import type { XYZ } from './capture.ts'
 import type { ModelInfo } from './modelasset.ts'
 import {
@@ -33,6 +33,15 @@ export function modelFragment(info: ModelInfo, view: ModelView, probe?: { x: num
   return `#${params}`
 }
 
+export function checkedFragment(id: string, camera: PerspectiveCamera, column: number, row: number) {
+  const params = new URLSearchParams({
+    model: id,
+    check: JSON.stringify(camera),
+    probe: [column, row].join(','),
+  })
+  return `#${params}`
+}
+
 export function linkedViewpoints(model: Model) {
   return viewpoints(model).map((v) => ({
     ...v,
@@ -55,11 +64,32 @@ export function openModelLink(model: Model, fragment: string) {
   }
   if (take('model') !== model.info.id)
     throw new Refusal('wrong_model', 'Open this link with its matching home model.', 'request')
+  const probe = take('probe')
+  if (probe && !/^-?\d+,-?\d+$/.test(probe)) invalid()
+  const [x, y] = probe?.split(',').map(Number) ?? []
+  const check = take('check')
+  if (check) {
+    if (!probe || params.size) invalid()
+    let data: unknown
+    try {
+      data = JSON.parse(check)
+    } catch {
+      invalid()
+    }
+    const camera = readPerspective(data, 'depth')
+    const view = modelView(model, {
+      floor: null,
+      cut: false,
+      eye: camera.pose.slice(12, 15) as XYZ,
+      target: placeAt(camera, x, y, 1.6),
+      fov: 68,
+    })
+    return hitAt(model, view, camera, x, y)
+  }
   const at = take('at')
   const fov = take('fov')
   const height = take('height')
   const look = take('look') as ModelSelection['look'] | undefined
-  const probe = take('probe')
   if (height && height !== 'cut' && height !== 'full') invalid()
   const options = { look, fov: fov ? Number(fov) : undefined, cut: height ? height === 'cut' : undefined }
   const vector = (key: string) => {
@@ -87,10 +117,10 @@ export function openModelLink(model: Model, fragment: string) {
     })
   }
   if (params.size) invalid()
-  if (!probe) return { view, point: null }
-  if (!/^-?\d+,-?\d+$/.test(probe)) invalid()
-  const [x, y] = probe.split(',').map(Number)
-  const camera = modelProjection(view)
+  return probe ? hitAt(model, view, modelProjection(view), x, y) : { view, point: null }
+}
+
+function hitAt(model: Model, view: ModelView, camera: PerspectiveCamera, x: number, y: number) {
   const layers = model.patches.flatMap((patch) =>
     patch.sections
       .filter((s) => includesLayer(view, s))

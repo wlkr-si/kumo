@@ -118,6 +118,7 @@ const usage = [
   '          Read byConfidence for high and medium sensor readings. closeUp.otherViews traces nearby observations.',
   '          closeUp.crossCheck compares all three depths with additional reserved cameras. Follow samples[].lookCloser to a photo.',
   '          Inspect shown.sample.neighbours and possibleOutline for a jump in the model or recorded depth.',
+  '          Append shown.sample.fragment to the matching page URL to open a checked surface in 3D.',
   '          reuse reports the number of cached recording hashes and whether saved camera corrections were used.',
   '          A label looks nearby. An exact frame must be reserved. Default sampling takes up to 12 per recording.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--page NEW.html [--previews] [--refine]] [--json]',
