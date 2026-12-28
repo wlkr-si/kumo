@@ -104,9 +104,9 @@ function targetFor(camera: PerspectiveCamera, cut: number): Target {
   }
 }
 
-export function visibleTriangles(camera: PerspectiveCamera, mesh: Triangles) {
+export function visibleTriangles(camera: PerspectiveCamera, mesh: Triangles, normals = faceNormals(mesh)) {
   const result = targetFor(camera, Infinity)
-  drawMesh(result, mesh, faceNormals(mesh), 'front')
+  drawMesh(result, mesh, normals, 'front')
   return { depth: result.depth, source: result.source }
 }
 

@@ -82,6 +82,16 @@ body[data-panel] main {
   font-size: 13px;
   text-align: center;
 }
+#layers {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 auto 11px;
+}
+#fit {
+  min-height: 38px;
+}
 #legend {
   display: inline-flex;
   gap: 7px;
@@ -193,6 +203,9 @@ dd {
   .modes button {
     min-height: 36px;
     padding: 0 10px;
+  }
+  #layers {
+    margin-bottom: 6px;
   }
   #detail-guide {
     padding: 7px 8px 10px;

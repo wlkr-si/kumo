@@ -23,6 +23,7 @@ export type TextureSource = {
 export type Patch = {
   vertices: Uint32Array
   indices: Uint32Array
+  nearbyIndices: number
   texture: { source: TextureSource; xy: Float32Array } | null
 }
 
@@ -101,20 +102,28 @@ export function patches(scan: Scan, model: DetailSurface) {
   const { positions, indices } = model.geometry
   const groups: Patch[] = []
   const counts = new Uint32Array(images.length + 1)
-  for (const label of labels) counts[label]++
+  const included = new Uint32Array(counts.length)
+  const { nearby } = model
+  for (let j = 0; j < labels.length; j++) {
+    counts[labels[j]]++
+    if (!nearby || nearby.faces[j]) included[labels[j]]++
+  }
   let pixels = 0
   for (let i = 0; i < counts.length; i++) {
     if (!counts[i]) continue
     const lookup = new Uint32Array(positions.length / 3)
     const local: number[] = []
     const triangles = new Uint32Array(counts[i] * 3)
-    let at = 0
+    const nearbyIndices = 3 * included[i]
+    let inside = 0,
+      outside = nearbyIndices
     for (let j = 0; j < labels.length; j++) {
       if (labels[j] !== i) continue
+      const near = !nearby || nearby.faces[j]
       for (let k = 0; k < 3; k++) {
         const v = indices[3 * j + k]
         if (!lookup[v]) lookup[v] = local.push(v)
-        triangles[at++] = lookup[v] - 1
+        triangles[near ? inside++ : outside++] = lookup[v] - 1
       }
     }
     const vertices = Uint32Array.from(local)
@@ -124,7 +133,7 @@ export function patches(scan: Scan, model: DetailSurface) {
       pixels += width * height
       if (imageWidth * imageHeight > 20_000_000) largeTextures()
     }
-    groups.push({ vertices, indices: triangles, texture })
+    groups.push({ vertices, indices: triangles, nearbyIndices, texture })
   }
   const budget = 72_000_000
   if (room && pixels > budget) {
