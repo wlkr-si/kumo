@@ -82,7 +82,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: room ? 4 : 2,
+    version: room ? 5 : 2,
     recordingId,
     pixel,
     radiusMetres: radius,

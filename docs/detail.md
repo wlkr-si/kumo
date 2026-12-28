@@ -20,6 +20,8 @@ Open `desk.html` or `room.html` offline in a browser with WebGL 2. Drag to orbit
 
 If part of the recording reaches into another space, a room model can open with **Nearby** selected. Switch to **All surfaces** to see what was hidden from the same angle. Choose **Fit view** to frame the active surfaces. **Reset** goes back to the opening view. The saved GLB always includes the whole reconstruction.
 
+The opening view favours surfaces close to the selection that the starting camera saw. It checks a small patch around the point as well as the point itself. An obstruction or a gap can still hide the selection. Use **Face the starting point** and compare with **Photo**.
+
 | View | What to look for |
 | --- | --- |
 | Model | The reconstructed shape with camera colour. Grey means no matching photo. Empty space may be unobserved. |
@@ -96,6 +98,8 @@ Kumo looks for camera positions within 2.4 m and within the chosen radius. It ch
 | `room` | Up to 224 | 120 seconds or until the camera moves more than 4.5 m from the starting camera | Up to 42 |
 
 Both scopes use one continuous part of one recording. Kumo stops when tracking breaks or nearby views strongly contradict the starting view. See `stoppedAt` and `notes`. A door opening during a scan can change what the camera sees. Inspect the original photos before deciding why surfaces disagree.
+
+In a room, Kumo gives less weight to depth readings farther from each grid point. Their influence falls to zero at five grid steps, with a minimum distance of 2.2 cm and a maximum of 12 cm. Kumo then checks the surface against the recorded views. Each corner of a triangle must have a depth observation. At least two corners must each have two or more supporting views and more supporting views than conflicting ones. Kumo drops triangles with coincident corners. This can leave a gap where only one frame saw a thin edge. Check the photo for details such as cables.
 
 After a gap in usable frames longer than both two seconds and three nominal frame intervals, observations farther along the camera path carry less weight in the reconstruction. `otherVisits` lists those frames and their weights. The weight halves at two metres of travel. Support and conflict counts still count individual frames.
 
