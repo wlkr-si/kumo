@@ -8,6 +8,7 @@ import {
   detailLens,
   detailPick,
   detailProjection,
+  photoKey,
   surfacesFor,
   type DetailSurfaces,
   type DetailPick,
@@ -39,13 +40,17 @@ async function start() {
   const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '')
   const info = gltf.parser.json.extras.kumo as DetailInfo
   const originalFrame = info.anchor.photo
+  type Photo = typeof originalFrame & { recordingId?: string }
+  const key = (f: { frame: number; recordingId?: string }) => photoKey(info.recordingId, f)
+  const recording = (f: Photo) => f.recordingId ?? info.recordingId
+  const second = (f: Photo) => recording(f) !== info.recordingId
   const context = 'context' in info ? info.context : null
   const initial = JSON.parse(get('initial').textContent ?? '') as DetailView
   const surroundings = gltf.scene.children.find((node) => node.userData.surfaces === 'surroundings')
   const controls = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-surfaces]'))
   let surfaces = surfacesFor(info, initial.surfaces)
-  const choices = [originalFrame, ...info.sources.filter((s) => s.frame !== originalFrame.frame)].sort(
-    (a, b) => a.frame - b.frame,
+  const choices = [originalFrame, ...info.sources.filter((s) => key(s) !== key(originalFrame))].sort(
+    (a, b) => Number(second(a)) - Number(second(b)) || a.frame - b.frame,
   )
   let frame = originalFrame,
     point: DetailPick | null = null,
@@ -64,18 +69,31 @@ async function start() {
   const repeated = new T.Color(0x99fbd4),
     few = new T.Color(0xa6b0ad),
     inferred = new T.Color(0x969bff),
+    otherOnly = new T.Color(0x75c6ff),
     conflict = new T.Color(0xffb976)
   gltf.scene.traverse((mesh) => {
     if (!(mesh instanceof T.Mesh)) return
     const material = mesh.material as T.Material
-    const source = info.sources.find((s) => s.frame === material.userData.frame) ?? null
+    const source =
+      info.sources.find(
+        (s) => s.frame === material.userData.frame && s.recordingId === material.userData.recordingId,
+      ) ?? null
     const g = mesh.geometry
     const views = g.getAttribute('_kumo_views')
     const shifted = g.getAttribute('_kumo_adjusted')
+    const other = g.getAttribute('_kumo_other')
     const colours = new Float32Array(3 * views.count)
     for (let i = 0; i < views.count; i++) {
       const n = views.getX(i)
-      const colour = views.getY(i) ? conflict : shifted?.getX(i) === n ? inferred : n >= 2 ? repeated : few
+      const colour = views.getY(i)
+        ? conflict
+        : other?.getX(i) === n
+          ? otherOnly
+          : shifted?.getX(i) === n
+            ? inferred
+            : n >= 2
+              ? repeated
+              : few
       colour.toArray(colours, 3 * i)
     }
     g.setAttribute('color', new T.BufferAttribute(colours, 3))
@@ -118,6 +136,7 @@ async function start() {
     ...(surfaces ? { surfaces, hiddenTriangles: hiddenCount() } : {}),
     look,
     frame: frame.frame,
+    ...(info.companion ? { recordingId: recording(frame) } : {}),
     point: structuredClone(point),
     camera: cameraState(),
     width: canvas.clientWidth,
@@ -162,8 +181,8 @@ async function start() {
     draw()
   }
   function photoPixel() {
-    if (point?.photo?.frame === frame.frame) return point.photo.pixel
-    if (!point && frame.frame === info.pixel.frame) return [info.pixel.x, info.pixel.y]
+    if (point?.photo && key(point.photo) === key(frame)) return point.photo.pixel
+    if (!point && key(frame) === key(info.pixel)) return [info.pixel.x, info.pixel.y]
   }
   function fullSize(on: boolean) {
     get('large').toggleAttribute('data-enlarged', on)
@@ -175,8 +194,8 @@ async function start() {
   }
   async function photo() {
     const ticket = ++active
-    const { frame: id, turn, imageWidth: w, imageHeight: h } = frame
-    const url = URL.createObjectURL(new Blob([decode(`photo-${id}`)], { type: 'image/jpeg' }))
+    const { turn, imageWidth: w, imageHeight: h } = frame
+    const url = URL.createObjectURL(new Blob([decode(`photo-${key(frame)}`)], { type: 'image/jpeg' }))
     try {
       const img = new Image()
       img.src = url
@@ -255,8 +274,8 @@ async function start() {
     get('zoom').setAttribute('aria-label', viewing ? 'Return to the model' : 'Show source photograph')
     text('expand', viewing ? 'Back to model' : 'Expand')
     frameList.hidden = !hasPhoto
-    frameList.value = String(frame.frame)
-    const initialFrame = !point && frame.frame === info.pixel.frame
+    frameList.value = key(frame)
+    const initialFrame = !point && key(frame) === key(info.pixel)
     text(
       'evidence',
       !hasPhoto
@@ -269,11 +288,15 @@ async function start() {
     )
     get('centre-note').hidden = !initialFrame || !get('centre-note').textContent
     if (point) {
-      const { recorded, adjusted, conflicts } = point.observations
+      const { recorded, adjusted, conflicts, primary, companion } = point.observations
       const range = ({ least, most }: { least: number; most: number }) =>
         least === most ? String(least) : `${least}–${most}`
       text('pixel', point.photo?.pixel.join(', ') ?? 'None')
       text('seen', range(point.observations))
+      if (primary && companion) {
+        text('first-count', range(primary))
+        text('second-count', range(companion))
+      }
       if (recorded && adjusted) {
         text('recorded-count', range(recorded))
         text('adjusted-count', range(adjusted))
@@ -286,6 +309,7 @@ async function start() {
   async function select(next: {
     look?: Look
     frame?: number
+    recordingId?: string
     enlarged?: boolean
     surfaces?: DetailSurfaces
   }) {
@@ -293,10 +317,15 @@ async function start() {
       !next ||
       typeof next !== 'object' ||
       Array.isArray(next) ||
-      Object.keys(next).some((k) => !['look', 'frame', 'enlarged', 'surfaces'].includes(k))
+      (next.recordingId !== undefined && next.frame === undefined) ||
+      Object.keys(next).some((k) => !['look', 'frame', 'recordingId', 'enlarged', 'surfaces'].includes(k))
     )
       return invalid()
-    const choice = next.frame === undefined ? frame : choices.find((f) => f.frame === next.frame)
+    const options = choices.filter(
+      (f) => f.frame === next.frame && (next.recordingId === undefined || recording(f) === next.recordingId),
+    )
+    if (options.length > 1) return fail('ambiguous_frame', 'Give recordingId with this frame number.')
+    const choice = next.frame === undefined ? frame : options[0]
     const mode = next.look === undefined ? look : next.look
     if (
       !choice ||
@@ -378,6 +407,8 @@ async function start() {
     const ids = [hit.face.a, hit.face.b, hit.face.c]
     const counts = piece.mesh.geometry.getAttribute('_kumo_views')
     const adjusted = piece.mesh.geometry.getAttribute('_kumo_adjusted')
+    const companion = piece.mesh.geometry.getAttribute('_kumo_other')
+    const examples = piece.mesh.geometry.getAttribute('_kumo_examples')
     const selected = detailPick(
       info,
       hit.point.toArray(),
@@ -388,6 +419,18 @@ async function start() {
         ? {
             seen: ids.map((i) => adjusted.getX(i)),
             conflicts: ids.map((i) => adjusted.getY(i)),
+          }
+        : undefined,
+      companion && examples
+        ? {
+            seen: ids.map((i) => companion.getX(i)),
+            conflicts: ids.map((i) => companion.getY(i)),
+            examples: ids.map((i) => [
+              examples.getX(i),
+              examples.getY(i),
+              examples.getZ(i),
+              examples.getW(i),
+            ]),
           }
         : undefined,
     )
@@ -417,10 +460,14 @@ async function start() {
   get('download').onclick = save
   get<HTMLButtonElement>('download').disabled = false
   for (const choice of choices) {
-    const suffix = 'recordedPose' in choice ? ' · Adjusted pose' : ''
-    frameList.add(new Option(`Frame ${choice.frame} · ${stamp(choice.time)}${suffix}`, String(choice.frame)))
+    const label = info.companion ? (second(choice) ? 'Second · ' : 'First · ') : ''
+    const suffix = 'recordedPose' in choice && !second(choice) ? ' · Adjusted pose' : ''
+    frameList.add(new Option(`${label}Frame ${choice.frame} · ${stamp(choice.time)}${suffix}`, key(choice)))
   }
-  frameList.onchange = () => select({ frame: Number(frameList.value) })
+  frameList.onchange = () => {
+    const chosen = choices[frameList.selectedIndex]
+    if (chosen) void select({ frame: chosen.frame, recordingId: recording(chosen) })
+  }
   let click: { id: number; x: number; y: number } | undefined
   canvas.addEventListener('pointerdown', (e) => {
     click = e.button === 0 && e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY } : undefined
@@ -485,9 +532,13 @@ async function start() {
   text('place', `Frame ${info.pixel.frame} · ${stamp(info.time)}`)
   if (context) {
     document.title = 'Room view · kumo'
-    text('name', 'Room view')
+    text('name', info.companion ? 'Room · Two walks' : 'Room view')
     text('radius-name', 'Camera radius')
     const correction = context.correction
+    if (info.companion) {
+      for (const id of ['other-key', 'first-label', 'first-count', 'second-label', 'second-count'])
+        get(id).hidden = false
+    }
     if (correction?.status === 'applied') {
       get('adjusted-key').hidden = false
       for (const id of ['recorded-label', 'recorded-count', 'adjusted-label', 'adjusted-count'])
@@ -501,14 +552,14 @@ async function start() {
           : ''
     text(
       'span',
-      `Partial view from ${stamp(context.firstTime)} to ${stamp(context.lastTime)}.${tracking} Gaps do not establish clearance.`,
+      `${info.companion ? 'First walk' : 'Partial view'} from ${stamp(context.firstTime)} to ${stamp(context.lastTime)}.${tracking}${info.companion ? ` ${info.companion.frames.length} frames from a second walk aligned locally.` : ''} Gaps do not establish clearance.`,
     )
     get('span').hidden = false
     get('focus').hidden = false
   }
   get('source').hidden = !info.synthetic
   text('radius', `${info.radiusMetres} m`)
-  text('frames', String(info.frames.length))
+  text('frames', String(info.frames.length + (info.companion?.frames.length ?? 0)))
   text('photos', String(choices.length))
   text('triangles', info.surface.triangles.toLocaleString('en-US'))
   get('cutoff').hidden = !info.stoppedAt.length

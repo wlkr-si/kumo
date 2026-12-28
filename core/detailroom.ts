@@ -126,8 +126,20 @@ export function roomContext(scan: Scan, model: DetailSurface, kept: Uint8Array) 
     }
   }
   const { camera, bounds } = frameArea(model, indices, included, true)
+  const primary = nearby.frames.filter((i) => i < scan.frames.length)
+  const companionFrames = model.companion
+    ? nearby.frames.filter((i) => i >= scan.frames.length).map((i) => i - scan.frames.length)
+    : undefined
   return {
     camera,
-    context: { ...context, nearby: { frames: nearby.frames, triangles: nearby.count, bounds } },
+    context: {
+      ...context,
+      nearby: {
+        frames: primary,
+        ...(companionFrames ? { companionFrames } : {}),
+        triangles: nearby.count,
+        bounds,
+      },
+    },
   }
 }

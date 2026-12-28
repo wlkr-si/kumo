@@ -2,12 +2,13 @@ import type { Scan, XYZ } from './capture.ts'
 import { roomContext } from './detailroom.ts'
 import type { DetailSurface, DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
+import { photoKey } from './detailview.ts'
 import { bounds } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
 import { visibleTriangles } from './render.ts'
 import { uprightTurn } from './upright.ts'
 import { surfaceTolerance } from './volume.ts'
-import { sha256 } from './recording.ts'
+import { Refusal, sha256 } from './recording.ts'
 import { cameraPose } from './walkframes.ts'
 
 export type DetailInfo = Awaited<ReturnType<typeof detailInfo>>
@@ -76,14 +77,15 @@ function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
 }
 
 export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
-  const { anchor, centre, radius, geometry, frames, conflicts } = model
+  const { anchor, centre, radius, geometry, frames, conflicts, companion } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
   const pixel = { frame, x, y }
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: room ? 6 : 7,
+    version: companion ? 8 : room ? 6 : 7,
     recordingId,
+    ...(companion ? { companionId: companion.info.recordingId } : {}),
     pixel,
     radiusMetres: radius,
     ...(room ? { scope: 'room' as const, tracking: model.tracking } : {}),
@@ -92,6 +94,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   const sources: (TextureSource & { triangles: number })[] = []
   const repeat = new Uint8Array(geometry.support.length)
   const support = geometry.adjusted ? { recordedOnly: 0, both: 0, adjustedOnly: 0 } : null
+  const byRecording = companion ? { primaryOnly: 0, both: 0, companionOnly: 0, conflicting: 0 } : null
   let count = 0,
     repeated = 0,
     disputed = 0,
@@ -103,16 +106,32 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       if (repeat[v]) continue
       repeat[v] = 1
       count++
-      if (support && geometry.adjusted) {
+      const other = geometry.companion?.[2 * v] ?? 0
+      const primary = geometry.support[v] - other
+      if (byRecording && geometry.companion) {
+        if (!other) byRecording.primaryOnly++
+        else if (!primary) byRecording.companionOnly++
+        else byRecording.both++
+        const through = geometry.companion[2 * v + 1]
+        if ((other && geometry.conflicts[v] > through) || (primary && through)) byRecording.conflicting++
+      }
+      if (support && geometry.adjusted && primary) {
         const moved = geometry.adjusted[2 * v]
         if (!moved) support.recordedOnly++
-        else if (moved === geometry.support[v]) support.adjustedOnly++
+        else if (moved === primary) support.adjustedOnly++
         else support.both++
       }
       if (geometry.support[v] >= 2) repeated++
       if (geometry.conflicts[v]) disputed++
     }
   }
+  if (byRecording && byRecording.both < 30)
+    throw new Refusal(
+      'unconfirmed_room',
+      'Too little of the reconstructed surface is visible in both walks. Try a point closer to the overlap or omit the second recording.',
+      'unavailable',
+      { recordingId: companion?.info.recordingId, byRecording },
+    )
   const { photo, check } = atSelection(scan, model)
   const notes = [
     'Surfaces are reconstructed. A line in a photo may have no separate depth. Use the recording to measure.',
@@ -122,6 +141,13 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     notes.push(
       'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
     )
+  if (companion) {
+    notes.push(
+      'Positions use the first recording. The second walk is placed locally for this model only. Its photos and depths can show a different time. Check the source before measuring.',
+    )
+    if (companion.info.partial)
+      notes.push('The second recording ended early. Only complete frames were used.')
+  }
   const change = model.correction
   if (change?.status === 'applied')
     notes.push(
@@ -175,6 +201,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     coordinates: 'recording',
     up: 'Y',
     frames: frames.map((f) => f.index),
+    ...(companion ? { companion: companion.info } : {}),
     stoppedAt: conflicts,
     otherVisits: [...model.otherVisits].map(([frame, weight]) => ({ frame, weight })),
     surface: {
@@ -185,6 +212,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       repeatedVertices: repeated,
       verticesWithConflict: disputed,
       ...(support ? { byPose: support } : {}),
+      ...(byRecording ? { byRecording } : {}),
       discardedTriangles: geometry.removed,
     },
     sources,
@@ -199,7 +227,7 @@ export function detailGLB(
   info: DetailInfo,
   geometry: DetailVertices,
   groups: Patch[],
-  photos: Map<number, Uint8Array>,
+  photos: Map<string, Uint8Array>,
 ) {
   const chunks: Uint8Array[] = [],
     bufferViews: object[] = [],
@@ -221,37 +249,42 @@ export function detailGLB(
     }
     return id
   }
-  function add(array: Float32Array | Uint32Array | Uint16Array, lanes: 1 | 2 | 3) {
+  function add(array: Float32Array | Uint32Array | Uint16Array, lanes: 1 | 2 | 3 | 4) {
     const box = lanes === 3 ? bounds(array) : null
     return (
       accessors.push({
         bufferView: data(array, lanes === 1 ? 34963 : 34962),
         componentType: lanes === 1 ? 5125 : array instanceof Uint16Array ? 5123 : 5126,
         count: array.length / lanes,
-        type: lanes === 1 ? 'SCALAR' : lanes === 2 ? 'VEC2' : 'VEC3',
+        type: lanes === 1 ? 'SCALAR' : `VEC${lanes}`,
         ...(box ? { min: box.slice(0, 3), max: box.slice(3) } : {}),
       }) - 1
     )
   }
-  const { positions, support, conflicts, adjusted } = geometry
+  const { positions, support, conflicts, adjusted, companion, examples } = geometry
   for (const { vertices, indices, texture, nearbyIndices } of groups) {
     const p = new Float32Array(vertices.length * 3),
       counts = new Float32Array(vertices.length * 2)
-    const shifted = adjusted ? new Uint16Array(counts.length) : null
     for (let i = 0; i < vertices.length; i++) {
       const v = vertices[i]
       for (let k = 0; k < 3; k++) p[3 * i + k] = positions[3 * v + k]
       counts[2 * i] = support[v]
       counts[2 * i + 1] = conflicts[v]
-      if (shifted && adjusted) {
-        shifted[2 * i] = adjusted[2 * v]
-        shifted[2 * i + 1] = adjusted[2 * v + 1]
-      }
     }
     const attributes: Record<string, number> = { POSITION: add(p, 3), _KUMO_VIEWS: add(counts, 2) }
-    if (shifted) attributes._KUMO_ADJUSTED = add(shifted, 2)
+    function evidence(data: Uint8Array | Uint16Array, lanes: 2 | 4) {
+      const part = new Uint16Array(vertices.length * lanes)
+      for (let i = 0; i < vertices.length; i++) {
+        const j = vertices[i] * lanes
+        for (let k = 0; k < lanes; k++) part[i * lanes + k] = data[j + k]
+      }
+      return add(part, lanes)
+    }
+    if (adjusted) attributes._KUMO_ADJUSTED = evidence(adjusted, 2)
+    if (companion) attributes._KUMO_OTHER = evidence(companion, 2)
+    if (examples) attributes._KUMO_EXAMPLES = evidence(examples, 4)
     const pbr: Record<string, unknown> = { metallicFactor: 0, roughnessFactor: 1 }
-    const name = texture ? `frame-${texture.source.frame}` : 'unpainted'
+    const name = texture ? `frame-${photoKey(info.recordingId, texture.source)}` : 'unpainted'
     if (texture) {
       const { xy, source } = texture
       const uv = new Float32Array(xy.length)
@@ -262,7 +295,7 @@ export function detailGLB(
         uv[i + 1] = (xy[i + 1] - source.top + 0.5) / (height * step)
       }
       attributes.TEXCOORD_0 = add(uv, 2)
-      const jpeg = photos.get(source.frame)
+      const jpeg = photos.get(photoKey(info.recordingId, source))
       if (!jpeg) throw new Error(`Missing photo for ${name}`)
       const image = images.push({ name, bufferView: data(jpeg), mimeType: 'image/jpeg' }) - 1
       pbr.baseColorTexture = { index: textures.push({ source: image, sampler: 0 }) - 1 }

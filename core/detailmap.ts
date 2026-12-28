@@ -1,5 +1,6 @@
 import type { Scan } from './capture.ts'
 import type { DetailSurface } from './detail.ts'
+import type { OtherWalk } from './roompair.ts'
 import { Refusal } from './recording.ts'
 import { paint } from './texture.ts'
 import { uprightTurn, type Turn } from './upright.ts'
@@ -7,6 +8,7 @@ import { cameraPose } from './walkframes.ts'
 
 export type TextureSource = {
   frame: number
+  recordingId?: string
   pose: number[]
   recordedPose?: number[]
   intrinsics: number[]
@@ -28,8 +30,29 @@ export type Patch = {
   texture: { source: TextureSource; xy: Float32Array } | null
 }
 
-function coordinates(scan: Scan, model: DetailSurface, vertices: Uint32Array, frame: number) {
+export function photoScan(
+  scan: Scan,
+  source: Pick<TextureSource, 'frame' | 'recordingId'>,
+  other?: OtherWalk,
+) {
+  return other && source.recordingId === other.recordingId ? other.scan : scan
+}
+
+function original(scan: Scan, index: number, other?: OtherWalk) {
+  if (index < scan.frames.length) return { scan, frame: index, recordingId: other?.found.to }
+  if (!other) throw new Error('Missing second recording')
+  return { scan: other.scan, frame: index - scan.frames.length, recordingId: other.recordingId }
+}
+
+function coordinates(
+  primary: Scan,
+  model: DetailSurface,
+  vertices: Uint32Array,
+  input: DetailSurface['frames'][number],
+  other?: OtherWalk,
+) {
   const p = model.geometry.positions
+  const { scan, frame, recordingId } = original(primary, input.index, other)
   const photo = scan.frames[frame]
   const {
     imageWidth,
@@ -38,8 +61,6 @@ function coordinates(scan: Scan, model: DetailSurface, vertices: Uint32Array, fr
     intrinsics: [fx, fy, cx, cy],
   } = photo
   const recorded = cameraPose(photo.pose)
-  const input = model.frames.find((f) => f.index === frame)
-  if (!input) throw new Error(`Missing depth view for frame ${frame}`)
   const m = input.pose
   const xy = new Float32Array(vertices.length * 2)
   let x0 = imageWidth,
@@ -68,6 +89,7 @@ function coordinates(scan: Scan, model: DetailSurface, vertices: Uint32Array, fr
   return {
     source: {
       frame,
+      ...(recordingId ? { recordingId } : {}),
       time,
       pose: m,
       ...(m.some((v, i) => v !== recorded[i]) ? { recordedPose: recorded } : {}),
@@ -92,13 +114,14 @@ function largeTextures(): never {
   )
 }
 
-export function patches(scan: Scan, model: DetailSurface) {
+export function patches(scan: Scan, model: DetailSurface, other?: OtherWalk) {
   const room = model.scope === 'room'
   let limit = 16
   if (room) {
     const largest = Math.max(
-      ...model.frames.map(({ index }) => {
-        const frame = scan.frames[index]
+      ...model.frames.concat(model.companion?.frames ?? []).map(({ index }) => {
+        const ref = original(scan, index, other)
+        const frame = ref.scan.frames[ref.frame]
         return frame.imageWidth * frame.imageHeight
       }),
     )
@@ -133,7 +156,7 @@ export function patches(scan: Scan, model: DetailSurface) {
       }
     }
     const vertices = Uint32Array.from(local)
-    const texture = i === 0 ? null : coordinates(scan, model, vertices, images[i - 1])
+    const texture = i === 0 ? null : coordinates(scan, model, vertices, images[i - 1], other)
     if (texture) {
       const { width, height, imageWidth, imageHeight } = texture.source
       pixels += width * height
@@ -145,7 +168,11 @@ export function patches(scan: Scan, model: DetailSurface) {
   if (room && pixels > budget) {
     const ranked = groups.slice().sort((a, b) => a.indices.length - b.indices.length)
     for (const { texture } of ranked) {
-      if (!texture || texture.source.frame === model.anchor.frame) continue
+      if (
+        !texture ||
+        (texture.source.frame === model.anchor.frame && photoScan(scan, texture.source, other) === scan)
+      )
+        continue
       const source = texture.source
       const width = Math.ceil(source.width / 2)
       const height = Math.ceil(source.height / 2)

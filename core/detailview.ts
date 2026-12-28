@@ -30,12 +30,21 @@ export function detailProjection(view: DetailView) {
 }
 
 type Counts = { least: number; most: number; conflicts: number }
+type Recorded = Counts & { recordingId: string; supportingFrames: number[]; conflictingFrames: number[] }
+type Observations = { seen: number[]; conflicts: number[] }
+type Source = { recordingId?: string; frame: number }
+
+export function photoKey(recordingId: string, source: Source) {
+  return source.recordingId && source.recordingId !== recordingId
+    ? `other-${source.frame}`
+    : String(source.frame)
+}
 
 export type DetailPick = {
   recordingId: string
   position: XYZ
-  observations: Counts & { recorded?: Counts; adjusted?: Counts }
-  photo: { frame: number; time: number; pixel: Pixel; size: Pixel; adjustedPose?: true } | null
+  observations: Counts & { recorded?: Counts; adjusted?: Counts; primary?: Recorded; companion?: Recorded }
+  photo: (Source & { time: number; pixel: Pixel; size: Pixel; adjustedPose?: true }) | null
 }
 
 export function photoPosition(source: TextureSource, [x, y, z]: XYZ): Pixel {
@@ -54,12 +63,13 @@ export function photoPosition(source: TextureSource, [x, y, z]: XYZ): Pixel {
 }
 
 export function detailPick(
-  info: Pick<DetailInfo, 'recordingId'>,
+  info: Pick<DetailInfo, 'recordingId' | 'frames' | 'companion'>,
   position: XYZ,
   source: TextureSource | null,
   seen: number[],
   conflicts: number[],
-  adjusted?: { seen: number[]; conflicts: number[] },
+  adjusted?: Observations,
+  other?: Observations & { examples: number[][] },
 ): DetailPick {
   const counts = (a: number[], b: number[]) => ({
     least: Math.min(...a),
@@ -71,6 +81,27 @@ export function detailPick(
     position,
     observations: counts(seen, conflicts),
     photo: null,
+  }
+  if (other && info.companion) {
+    seen = seen.map((n, i) => n - other.seen[i])
+    conflicts = conflicts.map((n, i) => n - other.conflicts[i])
+    const examples = (records: { recordingId: string; frames: number[] }, start: number) => {
+      const frames = (lane: number) => [
+        ...new Set(
+          other.examples
+            .map((row) => row[lane])
+            .filter(Boolean)
+            .map((id) => records.frames[id - 1]),
+        ),
+      ]
+      return {
+        recordingId: records.recordingId,
+        supportingFrames: frames(start),
+        conflictingFrames: frames(start + 1),
+      }
+    }
+    result.observations.primary = { ...counts(seen, conflicts), ...examples(info, 0) }
+    result.observations.companion = { ...counts(other.seen, other.conflicts), ...examples(info.companion, 2) }
   }
   if (adjusted) {
     result.observations.adjusted = counts(adjusted.seen, adjusted.conflicts)
@@ -87,6 +118,7 @@ export function detailPick(
       result.photo = {
         frame,
         time,
+        ...(source.recordingId ? { recordingId: source.recordingId } : {}),
         ...(source.recordedPose ? { adjustedPose: true } : {}),
         pixel: [Math.min(size[0] - 1, Math.round(x)), Math.min(size[1] - 1, Math.round(y))],
         size,
