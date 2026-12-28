@@ -46,23 +46,46 @@ function difference(observed: number, rendered: number) {
   return Math.abs(d) <= limits.closeMetres ? 4 : 3
 }
 
+function jump(a: number, b: number) {
+  return a > 0 && b > 0 && Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > limits.edgeMetres
+}
+
+const sides = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+] as const
+
+function match(i: number, width: number, a: Float32Array, b: Float32Array) {
+  const x = i % width
+  const gap = Math.abs(a[i] - b[i])
+  let best = Infinity,
+    found = -1
+  for (let k = 0; k < sides.length; k++) {
+    const [dx, dy] = sides[k]
+    if (x + dx < 0 || x + dx >= width) continue
+    const j = i + dx + dy * width
+    if (j < 0 || j >= a.length || !a[j] || !Number.isFinite(b[j])) continue
+    const d = Math.abs(a[j] - b[j])
+    if (d > limits.largeMetres || gap - d < limits.largeMetres || d >= best) continue
+    const u = Math.abs(a[i] - a[j]),
+      v = Math.abs(b[i] - b[j])
+    if (Math.max(u, v) <= limits.edgeMetres || Math.min(u, v) > limits.closeMetres) continue
+    best = d
+    found = j
+  }
+  return found
+}
+
 function assess(observed: Float32Array, rendered: Float32Array, width: number) {
   const labels = new Uint8Array(observed.length)
-  const edge = new Uint8Array(labels.length)
   const bins = new Uint32Array(groups.length)
-  const border = new Uint32Array(groups.length)
   for (let i = 0; i < observed.length; i++) {
-    const d = observed[i]
-    const k = difference(d, rendered[i])
+    const k = difference(observed[i], rendered[i])
     labels[i] = k
     bins[k]++
-    if (!d) continue
-    if (i % width && observed[i - 1] && Math.abs(observed[i - 1] - d) > limits.edgeMetres)
-      edge[i] = edge[i - 1] = 1
-    if (i >= width && observed[i - width] && Math.abs(observed[i - width] - d) > limits.edgeMetres)
-      edge[i] = edge[i - width] = 1
   }
-  for (let i = 0; i < labels.length; i++) if (edge[i]) border[labels[i]]++
   const count = (bins: Uint32Array) => {
     const out = empty()
     for (const [i, k] of groups.entries()) {
@@ -71,7 +94,29 @@ function assess(observed: Float32Array, rendered: Float32Array, width: number) {
     }
     return out
   }
-  return { labels, edge, counts: count(bins), edges: count(border) }
+  function borders(values: Float32Array) {
+    const edge = new Uint8Array(labels.length)
+    const border = new Uint32Array(groups.length)
+    for (let i = 0; i < values.length; i++) {
+      const d = values[i]
+      if (i % width && jump(d, values[i - 1])) edge[i] = edge[i - 1] = 1
+      if (i >= width && jump(d, values[i - width])) edge[i] = edge[i - width] = 1
+    }
+    for (let i = 0; i < labels.length; i++) if (labels[i] && edge[i]) border[labels[i]]++
+    return { edge, counts: count(border) }
+  }
+  const recorded = borders(observed)
+  const model = borders(rendered)
+  const paired = new Int32Array(labels.length).fill(-1)
+  const outlines = { possible: 0, withoutDepthEdge: 0 }
+  for (let i = 0; i < labels.length; i++) {
+    if ((labels[i] !== 2 && labels[i] !== 5) || !(recorded.edge[i] || model.edge[i])) continue
+    paired[i] = match(i, width, observed, rendered)
+    if (paired[i] < 0) continue
+    outlines.possible++
+    if (!recorded.edge[i]) outlines.withoutDepthEdge++
+  }
+  return { labels, paired, counts: count(bins), edges: recorded.counts, modelEdges: model.counts, outlines }
 }
 
 async function checkFrame(view: ReservedView, scan: Scan, render: ReturnType<typeof depthRenderer>) {
@@ -89,16 +134,16 @@ async function checkFrame(view: ReservedView, scan: Scan, render: ReturnType<typ
     far: 100,
   }
   const { depth: rendered, point } = render(camera)
-  const { labels, edge, counts, edges } = assess(depth, rendered, width)
+  const { labels, paired, ...summary } = assess(depth, rendered, width)
   return {
     camera,
     depth,
     rendered,
     point,
     labels,
-    edge,
+    paired,
     step,
-    row: { recordingId, frame, time, counts, edges },
+    row: { recordingId, frame, time, ...summary },
   }
 }
 
@@ -155,7 +200,6 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
     step,
     depth,
     rendered,
-    edge,
     labels,
   } = frameResult
   const raw = scan.frames[frame]
@@ -177,10 +221,37 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
   const x = at % camera.width,
     y = Math.floor(at / camera.width)
   const value = depth[at]
-  const photoPixel = toUpright(raw, turn, [
-    Math.min(raw.imageWidth - 1, Math.round((x * step * raw.imageWidth) / raw.width)),
-    Math.min(raw.imageHeight - 1, Math.round((y * step * raw.imageHeight) / raw.height)),
-  ])
+  const photoAt = (column: number, row: number) =>
+    toUpright(raw, turn, [
+      Math.min(raw.imageWidth - 1, Math.round((column * step * raw.imageWidth) / raw.width)),
+      Math.min(raw.imageHeight - 1, Math.round((row * step * raw.imageHeight) / raw.height)),
+    ])
+  const neighbours = []
+  let possibleOutline = null
+  for (const [dx, dy] of sides) {
+    const column = x + dx,
+      row = y + dy
+    if (column < 0 || row < 0 || column >= camera.width || row >= camera.height) continue
+    const id = row * camera.width + column
+    const neighbour = {
+      column,
+      row,
+      photoPixel: photoAt(column, row),
+      measuredDepthMetres: depth[id] || null,
+      modelDepthMetres: Number.isFinite(rendered[id]) ? rendered[id] : null,
+      depthJump: jump(value, depth[id]),
+      modelJump: jump(rendered[at], rendered[id]),
+    }
+    neighbours.push(neighbour)
+    if (id === frameResult.paired[at])
+      possibleOutline = {
+        jump: neighbour.modelJump ? ('model' as const) : ('recording' as const),
+        neighbour: { ...neighbour, measuredDepthMetres: depth[id], modelDepthMetres: rendered[id] },
+        differenceMetres: Math.abs(depth[id] - rendered[id]),
+        explanation:
+          'The two rays may hit different surfaces at an outline. The difference cannot establish an offset or clearance.',
+      }
+  }
   const measured = !value
     ? null
     : depthObservation(
@@ -206,8 +277,11 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
       column: x,
       row: y,
       category: groups[labels[at]],
-      atDepthEdge: !!edge[at],
-      photoPixel,
+      atDepthEdge: neighbours.some((n) => n.depthJump),
+      atModelEdge: neighbours.some((n) => n.modelJump),
+      neighbours,
+      possibleOutline,
+      photoPixel: photoAt(x, y),
       photoSize: size,
       requestedPixel: pixel,
       measured,
@@ -221,12 +295,17 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
 
 function totals(rows: Row[]) {
   const counts = empty(),
-    edges = empty()
+    edges = empty(),
+    modelEdges = empty()
+  const outlines = { possible: 0, withoutDepthEdge: 0 }
   for (const row of rows) {
     add(counts, row.counts)
     add(edges, row.edges)
+    add(modelEdges, row.modelEdges)
+    outlines.possible += row.outlines.possible
+    outlines.withoutDepthEdge += row.outlines.withoutDepthEdge
   }
-  return { frames: rows.length, counts, edges }
+  return { frames: rows.length, counts, edges, modelEdges, outlines }
 }
 
 export async function checkSurface(model: Model, scans: Map<string, Scan>, request: CheckRequest) {
@@ -278,7 +357,8 @@ export async function checkSurface(model: Model, scans: Map<string, Scan>, reque
     notes: [
       'This compares the exported surface with reserved depth using poses from the same recordings. Use independent measurements for fit.',
       'All reliable depth samples count, including gaps. A missing surface cannot establish clearance. Pixels without reliable depth are excluded.',
-      'Edge counts are a subset of checked samples with a neighbouring depth jump over 9 cm. Direction is relative to the camera.',
+      'edges and modelEdges count checked samples next to a depth jump over 9 cm in the recording and the model respectively. They can overlap. Direction is relative to the camera.',
+      'outlines.possible counts large differences with a matching neighbour. withoutDepthEdge counts those missed by recorded depth jumps alone. A missing warning cannot rule out an outline.',
       'The picture highlights one checked frame. Examples favour large differences and gaps in views with enough valid depth.',
     ],
   }

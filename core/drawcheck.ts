@@ -48,8 +48,10 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
   const gap = 16,
     left = 32,
     top = 146
+  const warning = sample.possibleOutline
+  const extra = warning ? 34 : 0
   const width = Math.max(1120, panel * 3 + gap * 2 + left * 2),
-    height = top + tall + 192
+    height = top + tall + 192 + extra
   const start = Math.floor((width - panel * 3 - gap * 2) / 2)
   const rgba = new Uint8Array(width * height * 4)
   new Uint32Array(rgba.buffer).fill(0xff111210)
@@ -141,12 +143,12 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
       marks.push({ kind: 'line', points, stroke, width: size, round: true })
     }
   }
-  const base = top + tall
+  const bottom = top + tall
   const sampleText =
     sample.modelDepthMetres === null ? 'No model surface' : `Model ${sample.modelDepthMetres.toFixed(2)} m`
   label(
     left,
-    base + 37,
+    bottom + 37,
     `At the ring     ${sample.measured ? `Camera ${sample.measured.depthMetres.toFixed(2)} m` : 'No camera depth'}     ${sampleText}`,
     20,
     ink,
@@ -154,13 +156,27 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
   )
   label(
     width - left,
-    base + 37,
+    bottom + 37,
     `${percent(over8cm(counts), counts)} over 8 cm in this frame`,
     18,
     faint,
     false,
     'end',
   )
+  if (warning) {
+    const { measuredDepthMetres, modelDepthMetres } = warning.neighbour
+    const surface = warning.jump === 'model' ? 'Model' : 'Camera'
+    const next = warning.jump === 'model' ? modelDepthMetres : measuredDepthMetres
+    label(
+      left,
+      bottom + 70,
+      `Possible outline mismatch     ${surface} depth changes to ${next.toFixed(2)} m one sample away. Check clearance independently.`,
+      18,
+      colours[5],
+      true,
+    )
+  }
+  const base = bottom + extra
   const legend = [
     [4, 'Within 3 cm', percent(counts.within3cm, counts)],
     [3, '3 to 8 cm', percent(counts.between3and8cm, counts)],
