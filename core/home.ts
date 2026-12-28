@@ -908,9 +908,19 @@ function trimmed(reading: WallReading, cut: Span): WallReading {
 
 function sight(part: Part, [x, z]: Flat, heights: number[], facing?: Flat) {
   const ground = floorOf(part)
-  const seen = heights.map((y) => throughAt(part, [x, ground + y, z], settings.depthMargin, facing))
-  const count = (what: (typeof seen)[number]) => seen.filter((s) => s === what).length
-  return { met: count('met'), through: count('through') }
+  return countSight(
+    heights.map((y) => depthVotes(part, [x, ground + y, z], settings.depthMargin, 'camera', facing)),
+  )
+}
+
+function countSight(readings: { met: number; past: number }[]) {
+  let met = 0,
+    through = 0
+  for (const reading of readings) {
+    if (reading.met > reading.past) met++
+    else if (reading.past) through++
+  }
+  return { met, through }
 }
 
 function isClear(part: Part, [x, z]: Flat, normal: Flat, how: 'square' | 'any' | 'here' | 'back' = 'square') {
@@ -4154,7 +4164,14 @@ export function distanceBetween(home: Home, a: Spot, b: Spot) {
   }
 }
 
-type Walk = { space: Storey; open: Uint8Array; far: Float32Array; wide: Uint8Array; room: Float32Array }
+type Walk = {
+  space: Storey
+  open: Uint8Array
+  far: Float32Array
+  wide: Uint8Array
+  room: Float32Array
+  widePaths: Map<string, Flat[]>
+}
 
 const walks = new WeakMap<Storey, Walk>()
 
@@ -4177,7 +4194,12 @@ function walkable(space: Storey): Walk {
     if (looked[k]) return looked[k] > 0
     const spot = centreOf(grid, k)
     const inOpening = space.openings.some((o) => isOpen(o) && gap(spot, nearestOn(o.ends, spot)) < 0.3)
-    const passed = () => paths.some((path) => path.some((at) => gap(at, spot) < 0.3))
+    const passed = () =>
+      paths.some((path) =>
+        path.some(
+          (at) => Math.abs(at[0] - spot[0]) < 0.3 && Math.abs(at[1] - spot[1]) < 0.3 && gap(at, spot) < 0.3,
+        ),
+      )
     const seen = () =>
       space.parts.some((part) => {
         const { met, through } = sight(part, spot, [0.4, 0.8, 1.2])
@@ -4208,22 +4230,37 @@ function walkable(space: Storey): Walk {
   const half = settings.person / 2
   const wide = Uint8Array.from(room, (cells, k) => Number(open[k] > 0 && cells >= half / planCell - 0.5))
   for (const k of bodyCells(grid, space.parts)) if (open[k]) wide[k] = 1
-  const walk = { space, open, far: clearanceOf(space, (k) => open[k] > 0), wide, room }
+  const walk = {
+    space,
+    open,
+    far: clearanceOf(space, (k) => open[k] > 0),
+    wide,
+    room,
+    widePaths: new Map<string, Flat[]>(),
+  }
   walks.set(space, walk)
   return walk
 }
 
+function footprint() {
+  const half = settings.person / 2
+  const offsets: Flat[] = []
+  for (let x = -half; x <= half; x += planCell)
+    for (let z = -half; z <= half; z += planCell) if (Math.hypot(x, z) < half) offsets.push([x, z])
+  return offsets
+}
+
+const footprintOffsets = footprint()
+
 function bodyCells(grid: Grid, parts: Part[]) {
   const cells = new Set<number>()
-  const half = settings.person / 2
   for (const path of parts.map(pathOf))
     for (const [n, at] of path.entries()) {
       const last = path[n - 1] ?? at
       const count = gap(last, at) > settings.stride ? 1 : Math.ceil(gap(last, at) / planCell) + 1
       for (let i = 0; i < count; i++) {
         const [a, b] = between(at, last, i / count)
-        for (let x = -half; x <= half; x += planCell)
-          for (let z = -half; z <= half; z += planCell) if (Math.hypot(x, z) < half) cells.add(cellAt(grid, [a + x, b + z]))
+        for (const [x, z] of footprintOffsets) cells.add(cellAt(grid, [a + x, b + z]))
       }
     }
   return cells
@@ -4299,24 +4336,31 @@ function findPath({ space, open, far }: Walk, starts: number[], goals: number[],
       goal = k
       break
     }
-    const near = steps(space, k).filter(({ to, mark }) => mark !== wallMark && open[to] && fits(to))
-    const moves = near.map(({ to }) => ({ to, length: 1 }))
-    for (const { to } of near) {
-      if (Math.abs(to - k) !== 1) continue
-      for (const next of steps(space, to))
-        if (Math.abs(next.to - to) === columns && next.mark !== wallMark && open[next.to] && fits(next.to)) {
-          const side = k + (next.to - to)
-          const around = near.some((n) => n.to === side) && steps(space, side).some((n) => n.to === next.to && n.mark !== wallMark)
-          if (around) moves.push({ to: next.to, length: Math.SQRT2 })
-        }
+    const here = weight(k)
+    const visit = (to: number, length = 1) => {
+      if (!open[to] || !fits(to)) return false
+      const next = total + (length * (here + weight(to))) / 2
+      if (next < cost[to] - 1e-9) {
+        cost[to] = next
+        from[to] = k
+        push([next, to])
+      }
+      return true
     }
-    for (const { to, length } of moves) {
-      const total = cost[k] + (length * (weight(k) + weight(to))) / 2
-      if (total >= cost[to] - 1e-9) continue
-      cost[to] = total
-      from[to] = k
-      push([total, to])
-    }
+    const { right, down } = space
+    const x = k % columns
+    const east = x + 1 < columns && right[k] !== wallMark && visit(k + 1)
+    const west = x > 0 && right[k - 1] !== wallMark && visit(k - 1)
+    const south = k + columns < open.length && down[k] !== wallMark && visit(k + columns)
+    const north = k >= columns && down[k - columns] !== wallMark && visit(k - columns)
+    if (east && south && down[k + 1] !== wallMark && right[k + columns] !== wallMark)
+      visit(k + 1 + columns, Math.SQRT2)
+    if (east && north && down[k + 1 - columns] !== wallMark && right[k - columns] !== wallMark)
+      visit(k + 1 - columns, Math.SQRT2)
+    if (west && south && down[k - 1] !== wallMark && right[k + columns - 1] !== wallMark)
+      visit(k - 1 + columns, Math.SQRT2)
+    if (west && north && down[k - 1 - columns] !== wallMark && right[k - columns - 1] !== wallMark)
+      visit(k - 1 - columns, Math.SQRT2)
   }
   if (goal < 0) return { path: null, cost }
   const path: number[] = []
@@ -4332,24 +4376,32 @@ function sideOfPath(from: Flat, to: Flat, length: number): Flat {
   return [((from[1] - to[1]) / length) * flank, ((to[0] - from[0]) / length) * flank]
 }
 
-function isSolidAt({ parts, leaves }: Storey, spot: Flat, heights: number[], least: number, strict = false) {
-  if (leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)) return false
-  const seen = parts.map((part) => sight(part, spot, heights))
+function blocksPath(seen: ReturnType<typeof sight>[], least: number, centre = false) {
   return (
     seen.some(({ met }) => met >= least) &&
-    (strict || !seen.some(({ met, through }) => !met && through >= least))
+    (centre || !seen.some(({ met, through }) => !met && through >= least))
   )
 }
 
-function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, dense = false) {
+function besideLeaf(leaves: Leaf[], spot: Flat) {
+  return leaves.some(({ ends }) => gap(spot, nearestOn(ends, spot)) < 0.12)
+}
+
+function isSolidAt({ parts, leaves }: Storey, spot: Flat, heights: number[], least: number) {
+  return (
+    !besideLeaf(leaves, spot) &&
+    blocksPath(
+      parts.map((part) => sight(part, spot, heights)),
+      least,
+    )
+  )
+}
+
+function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, quick = false) {
   const [first, last] = [line[0], line[line.length - 1]]
   const long = gap(from, to) || 1
   const side = sideOfPath(from, to, long)
-  const points = sightAlong(from, to)
-  if (dense) {
-    const count = Math.ceil(long / (planCell / 2))
-    for (let n = 0; n <= count; n++) points.push(between(from, to, n / count))
-  }
+  const points = quick ? [from, to, between(from, to)] : sightAlong(from, to)
   const hits: Flat[] = []
   for (const [x, z] of points)
     for (const offset of [0, 1, -1]) {
@@ -4357,7 +4409,7 @@ function surfaceHits(space: Storey, line: Flat[], from: Flat, to: Flat, dense = 
       if (gap(spot, first) < 0.15 || gap(spot, last) < 0.15) continue
       if (isSolidAt(space, spot, routeHeights, 2)) {
         hits.push(spot)
-        if (dense) return hits
+        if (quick) return hits
       }
     }
   return hits
@@ -4390,25 +4442,26 @@ function depthHit(space: Storey, line: Flat[], from: Flat, to: Flat, doors?: [Fl
     path.within(0.15, last)
     for (const { ends } of space.leaves) path.within(0.12, ...ends)
     if (doors) for (const ends of doors) path.within(turnReach, ...ends)
-    for (const part of space.parts) {
+    const votes = space.parts.map((part) => {
       const floor = floorOf(part)
-      for (const height of routeHeights) {
+      return routeHeights.map((height) => {
         const local = ([x, z]: Flat) => apply(part.into, x, floor + height, z)
-        path.depth(
+        return path.depth(
           part.source.views,
           local(path.from),
           local(path.to),
           settings.nearestView,
           settings.depthMargin,
         )
-      }
-    }
+      })
+    })
     const hit = path.firstHit(
       (p) =>
         gap(p, first) >= 0.15 &&
         gap(p, last) >= 0.15 &&
         (!doors || nearEntrance(doors, p)) &&
-        isSolidAt(space, p, routeHeights, 2, offset === 0),
+        !besideLeaf(space.leaves, p) &&
+        blocksPath(votes.map(countSight), 2, offset === 0),
     )
     if (hit) return hit
   }
@@ -4576,6 +4629,24 @@ function scannedBend({ space, open, wide }: Walk, line: Flat[], surfaces: Flat[]
 }
 
 function findLine(walk: Walk, starts: number[], goals: number[]) {
+  const { widePaths } = walk
+  if (starts.length + goals.length > 256) return traceLine(walk, starts, goals)
+  const key = `${starts.join(',')}/${goals.join(',')}`
+  const copy = (line: Flat[]) => line.map(([x, z]): Flat => [x, z])
+  const known = widePaths.get(key)
+  if (known) return { line: copy(known), squeezed: false, cost: new Float64Array(0), stopped: undefined }
+  const found = traceLine(walk, starts, goals)
+  if (found.line && !found.squeezed && found.line.length <= 192) {
+    if (widePaths.size >= 64) {
+      const first = widePaths.keys().next()
+      if (!first.done) widePaths.delete(first.value)
+    }
+    widePaths.set(key, copy(found.line))
+  }
+  return found
+}
+
+function traceLine(walk: Walk, starts: number[], goals: number[]) {
   const { space, open, wide } = walk
   let stopped: BlockedTurn | undefined
   for (let n = 0; n < 40; n++) {
@@ -4667,12 +4738,20 @@ function onFloor({ space, open, far }: Walk, spot: Spot) {
   const edge = thing ? spreadOver(thing.corners, 9).concat(thing.corners) : [spot.at]
   const most = thing ? 1 : opening ? 0.6 : 0.3
   const near: { k: number; away: number }[] = []
-  for (let k = 0; k < open.length; k++) {
-    if (open[k] !== 2) continue
-    const at = centreOf(grid, k)
-    const away = edge.reduce((least, p) => Math.min(least, gap(at, p)), Infinity)
-    if (away < most) near.push({ k, away })
-  }
+  const xs = edge.map((p) => p[0]),
+    zs = edge.map((p) => p[1])
+  const x0 = Math.max(0, Math.floor((Math.min(...xs) - most - grid.x) / planCell))
+  const x1 = Math.min(grid.columns - 1, Math.floor((Math.max(...xs) + most - grid.x) / planCell))
+  const z0 = Math.max(0, Math.floor((Math.min(...zs) - most - grid.z) / planCell))
+  const z1 = Math.min(grid.rows - 1, Math.floor((Math.max(...zs) + most - grid.z) / planCell))
+  for (let j = z0; j <= z1; j++)
+    for (let i = x0; i <= x1; i++) {
+      const k = j * grid.columns + i
+      if (open[k] !== 2) continue
+      const at = centreOf(grid, k)
+      const away = edge.reduce((least, p) => Math.min(least, gap(at, p)), Infinity)
+      if (away < most) near.push({ k, away })
+    }
   near.sort((p, q) => p.away - q.away || p.k - q.k)
   const unproven = space.walls.flatMap((wall) => wall.openings).filter(
     (o) => o !== opening && o !== opening?.other && isOpen(o) && !o.walked.length && !o.clear.length,
@@ -4796,9 +4875,53 @@ function routeOver(home: Home, a: Spot, b: Spot) {
       `${a.text} and ${b.text} are on different storeys, and Kumo does not follow stairs. Ask for a route on one storey.`,
       { nextView: null },
     )
+  const walk = walkable(a.storey)
+  const start = onFloor(walk, a)
+  const end = onFloor(walk, b)
+  const tryFrom = (back: boolean) => {
+    try {
+      return back ? oneWay(home, b, a, end, start, true) : oneWay(home, a, b, start, end, false)
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error
+      return error
+    }
+  }
+  const outward = tryFrom(false)
+  const returning = tryFrom(true)
+  if (outward instanceof Refusal) {
+    if (returning instanceof Refusal) throw outward
+    return returning
+  }
+  if (returning instanceof Refusal) return outward
+  const compare =
+    compareRoutes(outward, returning) ||
+    a.room - b.room ||
+    a.at[0] - b.at[0] ||
+    a.at[1] - b.at[1] ||
+    (a.text <= b.text ? -1 : 1)
+  return compare <= 0 ? outward : returning
+}
+
+type Direction = ReturnType<typeof oneWay>
+
+function compareRoutes(a: Direction, b: Direction) {
+  const unwalked = (r: Direction) => r.through.filter((d) => !d.walked).length
+  const unseen = (r: Direction) => r.unknown.reduce((sum, u) => sum + Math.round(u.metres * 1000), 0)
+  return (
+    Number(!!a.narrowest) - Number(!!b.narrowest) ||
+    (b.narrowest?.metres ?? 0) - (a.narrowest?.metres ?? 0) ||
+    unwalked(a) - unwalked(b) ||
+    Number(a.high === null) - Number(b.high === null) ||
+    unseen(a) - unseen(b) ||
+    (a.high ?? a.metres) - (b.high ?? b.metres) ||
+    a.metres - b.metres ||
+    a.bends - b.bends
+  )
+}
+
+function oneWay(home: Home, a: Spot, b: Spot, starts: number[], goals: number[], back: boolean) {
   const space = a.storey
   const walk = forRoute(space)
-  const [starts, goals] = [onFloor(walk, a), onFloor(walk, b)]
   const { line: shortest, squeezed, cost, stopped } = findLine(walk, starts, goals)
   if (!shortest && stopped) throw passageRefusal(space, stopped)
   if (squeezed) {
@@ -4817,7 +4940,12 @@ function routeOver(home: Home, a: Spot, b: Spot) {
     })
   })
   const metres = legs.reduce((sum, { from, to }) => sum + gap(from, to), 0)
-  const narrow = squeezed ? narrowestOn(walk, samples.map(({ at }) => at)) : null
+  const narrow = squeezed
+    ? narrowestOn(
+        walk,
+        samples.map(({ at }) => at),
+      )
+    : null
   const unknown: { from: Flat; to: Flat; metres: number }[] = []
   let open = false
   for (const { at, by, step } of samples) {
@@ -4830,11 +4958,15 @@ function routeOver(home: Home, a: Spot, b: Spot) {
   }
   const switches = switchesOf(space.parts, samples)
   const joins = joinErrors(
-    switches.slice(1).map(({ part, at }, n) => errorBetween(home, switches[n].part, part, [at[0], floorOf(part), at[1]])),
+    switches.slice(1).map(({ part, at }, n) =>
+      errorBetween(home, switches[n].part, part, [at[0], floorOf(part), at[1]]),
+    ),
   )
   const missing = joins.metres === null
   const used = [...new Set(switches.map((s) => s.part))]
-  const caution = [cautionFor(space, used), goingRound(space, line[0], line[line.length - 1])].filter(Boolean).join('. ')
+  const caution = [cautionFor(space, used), goingRound(space, line[0], line[line.length - 1])]
+    .filter(Boolean)
+    .join('. ')
   const joinError = joins.metres ?? 0
   const spare = 0.02 * metres + planCell + joinError
   const low = Math.max(0, metres - spare)
@@ -4845,17 +4977,20 @@ function routeOver(home: Home, a: Spot, b: Spot) {
     )
   const passes = through
     .map(({ door }) => {
-      const at = samples.findIndex(({ at }) => door.openings.some((o) => gap(at, nearestOn(o.ends, at)) < 0.03))
+      const at = samples.findIndex(({ at }) =>
+        door.openings.some((o) => gap(at, nearestOn(o.ends, at)) < 0.03),
+      )
       return { door, at }
     })
     .sort((p, q) => p.at - q.at)
+  if (back) passes.reverse()
   const glass = passes.filter(({ door }) => isUnwalked(door)).map(({ door }) => door.id)
   const carried = passes.filter(({ door }) => passageOf(space, door)).map(({ door }) => door.id)
   const passage = carried.length
     ? `. At ${listed(carried)} the camera passed both ways. The clear width is unknown`
     : ''
   const warned = glass.length ? `. It goes through ${listed(glass)}. ${mayBeGlass}`.replace(/\.$/, '') : ''
-  return {
+  const answer = {
     metres: round(metres),
     low: missing ? null : round(low),
     high: missing ? null : round(metres + spare),
@@ -4863,7 +4998,7 @@ function routeOver(home: Home, a: Spot, b: Spot) {
     from: a.text,
     to: b.text,
     line,
-    bends: line.length - 2,
+    bends: Math.max(0, line.length - 2),
     legs: legs.map(({ from, to }, n) => {
       const own = samples.filter((s) => s.leg === n)
       const seen = own.filter((s) => s.by)
@@ -4898,9 +5033,27 @@ function routeOver(home: Home, a: Spot, b: Spot) {
     ...joins.evidence,
     basis: `Along floor a camera saw, kept about 0.2 m or more from walls and furniture where there is room. A person is taken to need ${settings.person.toFixed(1)} m of width, except where a camera was carried through. It is not a promise that the way is clear at every height.`,
   }
+  if (back) {
+    answer.from = b.text
+    answer.to = a.text
+    answer.line.reverse()
+    answer.legs.reverse()
+    answer.unknown.reverse()
+    for (const step of answer.relativeJoins?.reverse() ?? []) {
+      const from = step.from
+      step.from = step.to
+      step.to = from
+    }
+    for (const leg of [...answer.legs, ...answer.unknown]) {
+      const start = leg.from
+      leg.from = leg.to
+      leg.to = start
+    }
+  }
+  return answer
 }
 
-export type HomeRoute = ReturnType<typeof routeOver> & { usedOnly?: string[] }
+export type HomeRoute = Direction & { usedOnly?: string[] }
 
 function nearestOn([a, b]: [Flat, Flat], p: Flat): Flat {
   const long = gap(a, b) || 1

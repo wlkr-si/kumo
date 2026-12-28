@@ -2,8 +2,12 @@ import type { XYZ } from './capture.ts'
 import type { View } from './home.ts'
 import { type Flat, type Grid, planCell } from './plan.ts'
 
+type Votes = { met: number; past: number }
+type Cut = { at: number } | { at: number; votes: Votes; met: number; past: number }
+
 export class Segment {
-  private readonly cuts = [0, 1]
+  private readonly heights: Votes[] = []
+  private readonly cuts: Cut[] = [{ at: 0 }, { at: 1 }]
   readonly from: Flat
   readonly to: Flat
 
@@ -13,7 +17,7 @@ export class Segment {
   }
 
   private cut(t: number) {
-    if (t > 0 && t < 1) this.cuts.push(t)
+    if (t > 0 && t < 1) this.cuts.push({ at: t })
   }
 
   grid(grid: Grid) {
@@ -57,17 +61,29 @@ export class Segment {
   }
 
   depth(views: View[], from: XYZ, to: XYZ, nearest: number, margin: number) {
-    for (const view of views) voteBreaks(view, from, to, nearest, margin, this.cuts)
+    const votes = { met: 0, past: 0 }
+    this.heights.push(votes)
+    for (const view of views) voteBreaks(view, from, to, nearest, margin, this.cuts, votes)
+    return votes
   }
 
   firstHit(blocked: (point: Flat) => boolean) {
     const [x, z] = this.from
     const dx = this.to[0] - x,
       dz = this.to[1] - z
-    this.cuts.sort((a, b) => a - b)
+    for (const height of this.heights) {
+      height.met = 0
+      height.past = 0
+    }
+    this.cuts.sort((a, b) => a.at - b.at)
     for (let i = 1; i < this.cuts.length; i++) {
-      const low = this.cuts[i - 1],
-        high = this.cuts[i]
+      const cut = this.cuts[i - 1]
+      const low = cut.at,
+        high = this.cuts[i].at
+      if ('votes' in cut) {
+        cut.votes.met += cut.met
+        cut.votes.past += cut.past
+      }
       if (high - low < 1e-9) continue
       const t = (low + high) / 2
       const spot: Flat = [x + dx * t, z + dz * t]
@@ -82,7 +98,8 @@ function voteBreaks(
   to: XYZ,
   nearest: number,
   margin: number,
-  cuts: number[],
+  cuts: Cut[],
+  votes: Votes,
 ) {
   const dx = from[0] - pose[12],
     dy = from[1] - pose[13],
@@ -124,6 +141,16 @@ function voteBreaks(
   pixels(y0, y1, height, cy, y, v)
   borders.sort((a, b) => a - b)
   let previous = 0
+  const change = (at: number, status: number) => {
+    if (previous === status) return
+    cuts.push({
+      at,
+      votes,
+      met: Number(status === 1) - Number(previous === 1),
+      past: Number(status === 2) - Number(previous === 2),
+    })
+    previous = status
+  }
   for (let n = 1; n < borders.length; n++) {
     const a = borders[n - 1],
       b = borders[n]
@@ -133,15 +160,21 @@ function voteBreaks(
     const i = Math.floor(cx + (x + u * t) / z),
       j = Math.floor(cy + (y + v * t) / z)
     const d = i < 0 || j < 0 || i >= width || j >= height ? 0 : depth[j * width + i]
-    const status = !d ? 0 : d > z + margin ? 2 : d > z - margin ? 1 : 0
+    if (!d) {
+      change(a, 0)
+      continue
+    }
     const near = (d - margin - k) / rate,
       far = (d + margin - k) / rate
-    const enters = d && near > a && near < b
-    const leaves = d && far > a && far < b
-    if (enters) cuts.push(near)
-    if (leaves) cuts.push(far)
-    if (status !== previous || enters || leaves) cuts.push(a)
-    previous = enters || leaves ? -1 : status
+    const start = rate < 0 ? far : near,
+      end = rate < 0 ? near : far
+    const begins = start > a && start < b
+    const ends = end > a && end < b
+    if (begins || ends) {
+      change(a, begins ? (rate > 0 ? 2 : 0) : 1)
+      if (begins) change(start, 1)
+      if (ends) change(end, rate > 0 ? 0 : 2)
+    } else change(a, d > z + margin ? 2 : d > z - margin ? 1 : 0)
   }
-  if (previous && high < 1) cuts.push(high)
+  if (high < 1) change(high, 0)
 }
