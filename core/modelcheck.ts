@@ -359,6 +359,7 @@ export async function checkSurface(
     ...totals(rows),
     sources,
     refined,
+    surfaceAdjusted: info.refinement.surface?.applied === true,
     limits,
     shown: { ...best.row, near: selected.near, camera: best.camera, turn, step: best.step, sample },
     notes: [

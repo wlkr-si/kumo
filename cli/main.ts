@@ -101,6 +101,7 @@ const usage = [
   '  ./kumo overlap FROM TO [NEW.png|NEW.svg] [--view ID] [--json]  Compare whole-walk and local alignment.',
   '          Give two long scans or their room IDs. Omit the output to list frame ranges. No mapping changes. See docs/align.md.',
   '  ./kumo model PLACE|ROOM... NEW.glb [--page NEW.html [--previews]] [--picture NEW.png] [--json]',
+  '          See refinement.surface for small camera corrections checked on separate views of joined walks.',
   '          Extra photos can fill missing colour. See surface.recoveredTriangles and texture.supplemental.',
   '          Repeated builds verify existing exports. The JSON reports model.reused and page.reused.',
   '  ./kumo model-view MODEL.glb [NEW.png] [--page NEW.html] [--json]',

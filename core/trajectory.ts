@@ -1,6 +1,6 @@
 import { Adjustment } from './adjustment.ts'
 import type { XYZ } from './capture.ts'
-import { patches } from './overlap.ts'
+import { normalFace, patches } from './overlap.ts'
 import type { DepthFrame } from './walkframes.ts'
 
 export type Stop = {
@@ -85,18 +85,7 @@ function correspondences(stops: Stop[], ids: number[]) {
         const u = Math.floor(x / length + ox),
           v = Math.floor(y / length + oy),
           w = Math.floor(z / length + oz)
-        const axis =
-          Math.abs(nx) >= Math.max(Math.abs(ny), Math.abs(nz))
-            ? nx > 0
-              ? 1
-              : 0
-            : Math.abs(ny) >= Math.abs(nz)
-              ? ny > 0
-                ? 3
-                : 2
-              : nz > 0
-                ? 5
-                : 4
+        const axis = normalFace(nx, ny, nz)
         const key = ((u * 65536 + v) * 65536 + w) * 8 + axis
         let h =
           (Math.imul(u, 73856093) ^

@@ -53,10 +53,11 @@ type Counts = ReturnType<typeof empty>
 function add(total: Counts, score: Counts) {
   for (const k of Object.keys(total) as (keyof Counts)[]) total[k] += score[k]
 }
-function checks(walk: TrackInput, track: CameraTrack) {
+function checks(walk: TrackInput, track: CameraTrack, prior?: CameraTrack) {
   return walk.checks.map((f) => {
     const pose = reframe(track, f.index, f.time, f.pose)
-    return { original: f, adjusted: { ...f, pose }, delta: multiply(pose, invert(f.pose)) }
+    const original = prior ? { ...f, pose: reframe(prior, f.index, f.time, f.pose) } : f
+    return { original, adjusted: { ...f, pose }, delta: multiply(pose, invert(original.pose)) }
   })
 }
 function comparePaths(left: ReturnType<typeof checks>, right: ReturnType<typeof checks>) {
@@ -97,6 +98,34 @@ function comparePaths(left: ReturnType<typeof checks>, right: ReturnType<typeof 
     worst: losses.sort((a, b) => b.before - b.after - (a.before - a.after))[0] ?? null,
   }
 }
+export function compareTracks(
+  walks: TrackInput[],
+  tracks: CameraTrack[],
+  pairs: Joined[],
+  prior?: CameraTrack[],
+) {
+  const views = new Map(walks.map((w, i) => [w.recordingId, checks(w, tracks[i], prior?.[i])]))
+  const comparisons = []
+  for (const { from, to } of [...pairs, ...walks.map((w) => ({ from: w.recordingId, to: w.recordingId }))]) {
+    const a = views.get(from),
+      b = views.get(to)
+    if (!a || !b) continue
+    comparisons.push({ from, to, ...comparePaths(a, b) })
+    if (a !== b) comparisons.push({ from: to, to: from, ...comparePaths(b, a) })
+  }
+  const total = empty()
+  for (const c of comparisons) if (c.from !== c.to) add(total, c)
+  const sparse =
+    comparisons.length !== pairs.length * 2 + walks.length ||
+    comparisons.some((c) => c.from !== c.to && (c.after < 100 || c.supportedFrames < 3))
+  const worse = comparisons.some(
+    (c) =>
+      c.after + Math.max(20, 0.03 * c.before) < c.before ||
+      c.afterFree > c.beforeFree + Math.max(20, 0.025 * c.before),
+  )
+  return { comparisons, total, sparse, worse }
+}
+
 export function refine(group: number, walks: TrackInput[], pairs: Joined[]) {
   if (
     !pairs.length ||
@@ -129,25 +158,7 @@ export function refine(group: number, walks: TrackInput[], pairs: Joined[]) {
       tracks: [],
       comparisons: [],
     }
-  const views = new Map(walks.map((w, i) => [w.recordingId, checks(w, tracks[i])]))
-  const comparisons = []
-  for (const { from, to } of [...pairs, ...walks.map((w) => ({ from: w.recordingId, to: w.recordingId }))]) {
-    const a = views.get(from),
-      b = views.get(to)
-    if (!a || !b) continue
-    comparisons.push({ from, to, ...comparePaths(a, b) })
-    if (a !== b) comparisons.push({ from: to, to: from, ...comparePaths(b, a) })
-  }
-  const total = empty()
-  for (const c of comparisons) if (c.from !== c.to) add(total, c)
-  const sparse =
-    comparisons.length !== pairs.length * 2 + walks.length ||
-    comparisons.some((c) => c.from !== c.to && (c.after < 100 || c.supportedFrames < 3))
-  const worse = comparisons.some(
-    (c) =>
-      c.after + Math.max(20, 0.03 * c.before) < c.before ||
-      c.afterFree > c.beforeFree + Math.max(20, 0.025 * c.before),
-  )
+  const { comparisons, total, sparse, worse } = compareTracks(walks, tracks, pairs)
   const enough = total.after - total.before >= Math.max(60, 0.03 * total.before)
   const code = sparse ? 'sparse_overlap' : worse ? 'conflicting_views' : !enough ? 'no_gain' : 'checked'
   const messages = {

@@ -80,14 +80,25 @@ export function patches(f: DepthFrame, count: number) {
   const step = Math.max(1, Math.round(Math.sqrt((f.width * f.height) / budget)))
   const existing = cached.get(f)
   if (existing?.step === step) return existing.result
+  const result = samplePatches(f, step)
+  cached.set(f, { step, result })
+  return result
+}
+
+export function samplePatches(f: DepthFrame, step: number) {
   const result: Patch[] = []
   for (let y = step >> 1; y < f.height; y += step)
     for (let x = step >> 1; x < f.width; x += step) {
       const n = normal(f, x, y)
       if (n) result.push({ point: worldPoint(f, x, y), n })
     }
-  cached.set(f, { step, result })
   return result
+}
+
+export function normalFace(x: number, y: number, z: number) {
+  if (Math.abs(x) >= Math.max(Math.abs(y), Math.abs(z))) return x > 0 ? 1 : 0
+  if (Math.abs(y) >= Math.abs(z)) return y > 0 ? 3 : 2
+  return z > 0 ? 5 : 4
 }
 
 export const apart = (a: WalkFrame, b: WalkFrame) =>
