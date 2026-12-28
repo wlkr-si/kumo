@@ -10,6 +10,7 @@ import { damagedNote, damagedSections } from '../core/geometry.ts'
 import { planForHome } from '../core/home.ts'
 import { boxOf, instances, labels, measured } from '../core/inventory.ts'
 import { type OpenedScan, RecordingError, Refusal } from '../core/recording.ts'
+import { offsets, type ShapeBatch } from '../core/shape.ts'
 import type { Named } from '../core/things.ts'
 import { observe, type VertexBatch } from '../core/witness.ts'
 import { withScan } from './files.ts'
@@ -25,6 +26,7 @@ type Listing = Apart<Listed> & { names: string | null }
 type Task =
   | { do: 'gaps'; part: GapBatch }
   | { do: 'integrate'; part: BlockBatch }
+  | { do: 'offsets'; part: ShapeBatch }
   | { do: 'observe'; part: VertexBatch }
   | { do: 'list'; room: Room; names: string | null }
   | { do: 'fit'; from: string; to: string }
@@ -118,6 +120,7 @@ export async function listing(room: Room, opened: OpenedScan, scan: Scan, apart 
 async function carryOut(task: Task) {
   if (task.do === 'gaps') return gaps(task.part)
   if (task.do === 'integrate') return integrate(task.part)
+  if (task.do === 'offsets') return offsets(task.part)
   if (task.do === 'observe') return observe(task.part)
   if ('path' in task)
     return withScan(task.path, async ({ opened, scan, stamp }) => {

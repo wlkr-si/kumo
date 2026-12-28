@@ -76,7 +76,11 @@ Read `view.probes[].point`. A null point means the ray missed the displayed surf
 
 Kumo samples up to 4,096 depth frames across the recordings. It combines depth on a 3.2 cm grid. A single reading can suggest a surface. Before keeping it, Kumo projects the proposed corners into the contributing cameras. Interior corners need at least two agreeing readings and more support than contradiction. Where the surface ends, Kumo checks the new cut corners again and requires at least one agreeing reading.
 
-Closer views have more weight. A depth step over 5 cm between adjacent valid readings gets extra weight during reconstruction. A view through a proposed surface counts less against it when the next pixel is missing depth or sees something closer. The reported counts still include every conflict. These weights never enter the [comparison against reserved views](#check-the-model-against-reserved-views).
+Closer views have more weight. A depth step over 5 cm between adjacent valid readings gets extra weight when building the grid. Before counting support, Kumo adjusts each proposed corner along its surface normal using nearby depth readings from at least two construction frames. It accounts for where the corner falls between pixels on a slope. High-confidence readings carry double weight. If at least eight frames show a jump over 9 cm beside that corner, those readings get extra weight to preserve the outline. Kumo limits the movement to a quarter of a grid cell (8 mm) and cancels moves that would flip a triangle.
+
+Read `surface.shapeFit` for the number of corners considered and moved before trimming (`inputVertices`, `movedVertices`) and the movement limit (`limitMetres`). That limit says how much the reconstruction could move. It does not bound the error in a measurement.
+
+Kumo checks the adjusted corners against the original depth values. A view through a proposed surface counts less against it when the next pixel is missing depth or sees something closer. The reported counts still include every conflict. These weights never enter the [comparison against reserved views](#check-the-model-against-reserved-views).
 
 The saved model is static. If a door opens during the walk, it may show the door, the space behind it or parts of both. Check the source pictures and [build a close-up](detail.md) at the moment that matters. Grid spacing alone cannot tell you the measurement accuracy. Use [independent measurements for fit](fit.md).
 

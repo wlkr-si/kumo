@@ -12,7 +12,7 @@ export const extraPhotos = 48
 type View = DepthFrame & { priority: number; weak?: Float32Array; screen?: Float32Array }
 type Cell = { x: number; y: number; z: number; ids: number[] }
 
-function regions(p: Float32Array, faces?: Uint32Array) {
+export function regions(p: Float32Array, faces?: Uint32Array) {
   const used = faces ? new Uint8Array(p.length / 3) : undefined
   if (used && faces) for (let j = 0; j < faces.length; j++) used[faces[j]] = 1
   const size = 0.3
@@ -34,7 +34,7 @@ function regions(p: Float32Array, faces?: Uint32Array) {
 }
 
 const shift = 4
-function screen({ depth, width, height }: View, weak?: Float32Array) {
+export function screen({ depth, width, height }: View, weak?: Float32Array) {
   const columns = ((width - 1) >> shift) + 1
   const farthest = new Float32Array(columns * (((height - 1) >> shift) + 1))
   for (let j = 0; j < height; j++) {
@@ -68,13 +68,14 @@ const photoTolerance = (step: number, range: number) => 0.012 + step + 0.014 * r
 
 type Visit = (i: number, range: number, u: number, v: number, depth: number, strong: boolean) => void
 
-function project(
+export function project(
   p: Float32Array,
   { cells, radius: r }: ReturnType<typeof regions>,
   f: View,
   visit: Visit,
   step: number,
   colour = false,
+  allowance = 1,
 ) {
   const {
     pose: m,
@@ -105,7 +106,7 @@ function project(
     const v0 = cy + 0.5 + top / (top < 0 ? near : far),
       v1 = cy + 0.5 + bottom / (bottom < 0 ? far : near)
     if (v1 < 0 || v0 >= h) continue
-    const tol = colour ? 1.6 * photoTolerance(step, near) : surfaceTolerance(step, near)
+    const tol = colour ? 1.6 * photoTolerance(step, near) : allowance * surfaceTolerance(step, near)
     if (hidden(u0 - pad, v0 - pad, u1 + pad, v1 + pad, near - tol - 1e-6)) continue
     const ids = cell.ids
     for (let k = 0; k < ids.length; k++) {
@@ -127,8 +128,7 @@ function project(
   }
 }
 
-function directions(mesh: Mesh, stride: number) {
-  const n = faceNormals(mesh)
+export function directions(mesh: Mesh, stride: number, n = faceNormals(mesh)) {
   const sums = new Float32Array(3 * Math.ceil(mesh.positions.length / (3 * stride)))
   for (let j = 0; j < mesh.indices.length; j++) {
     const v = mesh.indices[j]
@@ -264,7 +264,7 @@ export async function readings(mesh: Mesh, frames: View[], readers?: Readers) {
   const normals = directions(mesh, stride)
   const count = readers && n >= 240000 ? readers.count : 1
   const samples = observations(n, count > 1)
-  for (const frame of frames) frame.screen = screen(frame)
+  for (const frame of frames) frame.screen ??= screen(frame)
   const tasks = []
   for (let k = 0; k < count; k++) {
     const offset = Math.floor((k * size) / count)

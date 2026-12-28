@@ -84,6 +84,10 @@ function workers(): SurfaceWorkers | undefined {
       const { made, stop } = apart<void>({ do: 'integrate', part })
       return made.finally(stop)
     },
+    async offsets(part) {
+      const { made, stop } = apart<Float32Array>({ do: 'offsets', part })
+      return made.finally(stop)
+    },
     async observe(part) {
       const { made, stop } = apart<Choice[]>({ do: 'observe', part })
       return made.finally(stop)
