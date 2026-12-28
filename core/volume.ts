@@ -95,6 +95,7 @@ function integrate(
   contribution: number,
   blocks: number,
   tiles: number[],
+  bandScale: number,
   sides?: Uint8Array,
 ) {
   const {
@@ -139,7 +140,7 @@ function integrate(
           const reading = d[u + w * v]
           const diff = reading - depth
           const gap = Math.abs(diff)
-          const reach = room || narrow ? band : Math.min(0.12, spread + 0.02 * depth)
+          const reach = (room || narrow ? band : Math.min(0.12, spread + 0.02 * depth)) * bandScale
           if (gap >= reach || !reading) continue
           const taper = narrow ? 1 : 1 - (diff * diff) / (reach * reach)
           const weight = (contribution * taper * taper * taper) / (0.25 + depth * depth)
@@ -152,7 +153,14 @@ function integrate(
   }
 }
 
-function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8ClampedArray, n: number) {
+function surface(
+  corner: XYZ,
+  step: number,
+  sdf: Float32Array,
+  hits: Uint8ClampedArray,
+  n: number,
+  centreCollapsed: boolean,
+) {
   const plane = n * n
   const strides = [1, n, plane]
   const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
@@ -195,6 +203,11 @@ function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Clampe
           }
         }
         if (!count) continue
+        if (centreCollapsed) {
+          if (a === 0 || a === count) a = count * 0.5
+          if (b === 0 || b === count) b = count * 0.5
+          if (c === 0 || c === count) c = count * 0.5
+        }
         const id = points.length / 3
         grid[here] = id + 1
         points.push(
@@ -410,10 +423,19 @@ export function reconstruct(
   centre: XYZ,
   radius: number,
   frames: ColourFrame[],
-  otherVisits: Map<number, number>,
-  roomFrame?: number,
-  correction?: { frames: number[]; weight: number },
-  companion?: { start: number; weight: number },
+  {
+    otherVisits,
+    roomFrame,
+    correction,
+    companion,
+    timeWeights,
+  }: {
+    otherVisits: Map<number, number>
+    roomFrame?: number
+    correction?: { frames: number[]; weight: number }
+    companion?: { start: number; weight: number }
+    timeWeights?: Map<number, number>
+  },
 ) {
   const room = roomFrame !== undefined
   const blocks = room ? 32 : 22
@@ -435,7 +457,7 @@ export function reconstruct(
         ? companion.weight
         : correction && shifted?.has(frame.index)
           ? correction.weight
-          : 1
+          : (timeWeights?.get(frame.index) ?? 1)
     integrate(
       frame,
       corner,
@@ -446,10 +468,18 @@ export function reconstruct(
       weight * (otherVisits.get(frame.index) ?? 1),
       blocks,
       active?.[i] ?? touched(frame, corner, step, blocks),
+      timeWeights ? 1.6 : 1,
       sides,
     )
   }
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
   const nearby = room ? localViews(centre, frames, step, sums, hits, n) : null
-  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame, shifted, companion?.start)
+  return observed(
+    surface(corner, step, sums, hits, n, !!timeWeights),
+    frames,
+    nearby,
+    roomFrame,
+    shifted,
+    companion?.start,
+  )
 }

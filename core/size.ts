@@ -105,7 +105,7 @@ function surfaces(samples: Sample[]) {
   return groups
 }
 
-export async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
+export function picturePixel(scan: Scan, at: PickAt, name: string) {
   const f = scan.frames[at.frame]
   if (!f)
     throw new Refusal(
@@ -123,6 +123,11 @@ export async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End
       { pick: at, width, height },
     )
   const stored = toStored(f, turn, [at.x, at.y])
+  return { f, stored }
+}
+
+export async function pickEnd(scan: Scan, at: PickAt, name: string): Promise<End> {
+  const { f, stored } = picturePixel(scan, at, name)
   const samples = await neighbourhood(scan, f, stored)
   if (!samples.length)
     throw new Refusal(

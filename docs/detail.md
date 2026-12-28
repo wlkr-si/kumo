@@ -31,6 +31,28 @@ The opening view favours surfaces close to the selection that the starting camer
 
 **Keep the outputs private.** The page embeds full original camera pictures, including areas outside the selected radius. The GLB includes cropped, masked textures, frame references, camera calibration and poses. Neither is a redaction tool. The MCP preview goes to the connected app. The model and page are local files.
 
+## Check the same point in a close-up
+
+A home model can look through a desk edge or show a cabinet open at a time when it was closed. Run a [home check](model.md#check-the-model-against-reserved-views). At a point with usable depth, pass `shown.sample.measured.buildDetail` directly to `build_detail`. Add `page: true` to open the close-up offline. With the CLI, take the original recording and the returned `pixel` and add `--hold-out`.
+
+Try a point in a generated walk with fresh output paths.
+
+```sh
+.build/fixture office-walk walk.kumo
+./kumo detail walk.kumo checked.glb --pixel 9,80,90 --hold-out \
+  --picture checked.png --page checked.html --probe 560,420 --json
+```
+
+Kumo keeps the selected camera pose and calibration. It leaves that frame and all frames reserved by the home out of the shape and colour. The selected photo stays on the page for comparison. The opening model view aims at the chosen ray. Its field of view can differ from the photo.
+
+Kumo takes up to 32 connected frames within two seconds on either side, favouring those closest in time. It projects their depths into the selected camera, keeps the closest reading within 1.5 depth cells in each of up to nine views, and uses the median projected depth to locate the crop. It stops at conflicting views. See `anchor.centreFrom` for the readings that placed the crop and `timeWeights` for each contributing frame's time weight. The local radius can cut off distant surfaces.
+
+- Match `anchor.depthId` to `shown.sample.measured.id`. Compare `anchor.check.depthMetres` and `shown.sample.modelDepthMetres` with the same `anchor.depthMetres`. The depths use the camera axis. World positions use different coordinate systems in the two models.
+- Compare `anchor.patch` with `shown.sample.patch`. Both use a 33 by 33 square on the sampled depth grid, clipped at its borders. Match the bounds, stride (`step`) and number checked before comparing counts. A missing surface counts as a miss. A cell without reliable depth goes in `noDepth`. Look at both directions of differences over 8 cm, even if more readings fall within 3 cm.
+- `no_check_depth` means the marked cell lacks reliable depth. Kumo does not move the mark to a better cell. `few_views` means fewer than three consistent views support the ray. Pick another point or omit `--hold-out` for an ordinary reconstruction. This check is only available for close-ups.
+
+Both models share a recording and can share tracking errors. Agreement within 3 cm is a comparison with the sensor. Verify a tight fit with independent measurements.
+
 ## Fill in a room from a second walk
 
 When a wall or the far side of a desk is missing, try a recording that sees it from another direction. Pick the starting pixel in the **first** walk. Kumo keeps the first walk's coordinates, in metres with Y up, and checks the second one near that camera. Neither recording nor a saved home changes.
@@ -99,7 +121,7 @@ To see more of this example, send the same request with `"scope": "room"` and `"
 
 The tool returns a rendered preview, a GLB path, the requested page path and structured evidence. A second angle takes `eye` and `target` together as triples in the recording frame, Y up. The vertical `fov` is in degrees. CLI equivalents are `--eye X,Y,Z --target X,Y,Z --fov DEG`. The GLB retains its default camera in `extras.kumo.camera`. The preview and page use the requested angle. The server can reuse the most recent selection for an unchanged open scan while memory permits. See `cost.reused`. A new process can reconstruct it from the recording.
 
-- Check `anchor.check.status` first. It compares the first visible triangle through the requested photo pixel with the local depth reading. A `missing` surface has no difference. Otherwise `differenceMetres` is model depth minus recorded depth along the camera axis. Positive means `farther`, negative means `nearer`, and a difference smaller in magnitude than `toleranceMetres` means `agrees`. Even agreement covers just one ray and the starting depth can contribute to the model. Inspect `anchor.edge`, `anchor.weak` and another frame before trusting small details.
+- Check `anchor.check.status` first. It compares the first visible triangle through the requested photo pixel with the local depth reading. A `missing` surface has no difference. Otherwise `differenceMetres` is model depth minus recorded depth along the camera axis. Positive means `farther`, negative means `nearer`, and a difference smaller in magnitude than `toleranceMetres` means `agrees`. The ordinary reconstruction can include the starting depth. With `holdOut: true`, `agrees` includes differences of exactly 3 cm and `anchor.patch` covers neighbouring rays. Inspect `anchor.edge`, `anchor.weak` and another frame before trusting small details.
 - A room result has `scope: "room"`. `centre` is the camera position. `anchor.position` gives the selected point. `context.bounds` encloses the reconstructed surface in `[minX,minY,minZ,maxX,maxY,maxZ]` order. `context.firstTime` and `context.lastTime` give the first and last depth inputs from the first recording in seconds. Copy `context.focus` into the request as `eye`, `target` and `fov` to face the starting point.
 - `anchor.photo` gives the starting camera's time, pose, calibration, stored dimensions and clockwise turn to upright. Compare this image with the surface if the model seems to show a wall behind the object you picked.
 - `view.probes` samples the centres of up to 100 pixels of the **1120 × 840 preview**. A miss returns `point: null`. On a hit, `position` is a reconstructed point. The range of supporting counts and the highest conflicting count refer to the triangle's three vertices.

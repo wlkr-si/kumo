@@ -1,19 +1,19 @@
 import * as T from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { Refusal } from '../core/select.ts'
 import type { XYZ } from '../core/capture.ts'
 import type { DetailInfo } from '../core/detailmodel.ts'
 import {
+  type DetailPick,
+  type DetailSurfaces,
+  type DetailView,
   detailLens,
   detailPick,
   detailProjection,
   photoKey,
   surfacesFor,
-  type DetailSurfaces,
-  type DetailPick,
-  type DetailView,
 } from '../core/detailview.ts'
+import { Refusal } from '../core/select.ts'
 import { decode } from './page.ts'
 
 const get = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E
@@ -115,8 +115,11 @@ async function start() {
     light.position.copy(camera.position).sub(orbit.target).normalize().add(lift)
     renderer.render(scene, camera)
     marker.hidden = true
-    if (!point) return
-    const p = new T.Vector3(...point.position)
+    const checked = key(frame) === key(info.pixel) ? info.anchor.modelPosition : null
+    const position = point?.position ?? checked
+    if (!position) return
+    marker.classList.toggle('reference', !point)
+    const p = new T.Vector3(...position)
     const xy = p.clone().project(camera)
     if (Math.abs(xy.x) > 1 || Math.abs(xy.y) > 1 || Math.abs(xy.z) > 1) return
     ray.setFromCamera(new T.Vector2(xy.x, xy.y), camera)
@@ -138,6 +141,7 @@ async function start() {
     frame: frame.frame,
     ...(info.companion ? { recordingId: recording(frame) } : {}),
     point: structuredClone(point),
+    ...(info.holdOut ? { checkVisible: !get('check').hidden, marked: !marker.hidden } : {}),
     camera: cameraState(),
     width: canvas.clientWidth,
     height: canvas.clientHeight,
@@ -283,9 +287,12 @@ async function start() {
         : point
           ? 'Selected point'
           : initialFrame
-            ? 'Starting point'
+            ? info.holdOut
+              ? 'Held-out photo'
+              : 'Starting point'
             : 'Source photo',
     )
+    get('check').hidden = !initialFrame || !info.holdOut
     get('centre-note').hidden = !initialFrame || !get('centre-note').textContent
     if (point) {
       const { recorded, adjusted, conflicts, primary, companion } = point.observations
@@ -528,6 +535,14 @@ async function start() {
         : edge || weak
           ? 'The starting pixel is near a depth change.'
           : ''
+  if (info.anchor.patch) {
+    const { counts } = info.anchor.patch
+    text('measured', `${info.anchor.depthMetres.toFixed(3)} m`)
+    text('rebuilt', check.depthMetres === null ? 'No surface' : `${check.depthMetres.toFixed(3)} m`)
+    text('nearby-check', `${counts.within3cm} / ${counts.checked}`)
+    text('missed', String(counts.missing))
+    text('name', 'Checked detail')
+  }
   if (caution) text('centre-note', `${caution} Check the original photo.`)
   text('place', `Frame ${info.pixel.frame} · ${stamp(info.time)}`)
   if (context) {
@@ -560,7 +575,7 @@ async function start() {
   get('source').hidden = !info.synthetic
   text('radius', `${info.radiusMetres} m`)
   text('frames', String(info.frames.length + (info.companion?.frames.length ?? 0)))
-  text('photos', String(choices.length))
+  text('photos', String(info.holdOut ? info.sources.length : choices.length))
   text('triangles', info.surface.triangles.toLocaleString('en-US'))
   get('cutoff').hidden = !info.stoppedAt.length
   orbit.addEventListener('change', draw)

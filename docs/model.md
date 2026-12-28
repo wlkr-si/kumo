@@ -96,6 +96,8 @@ Read `counts` for the selection and `shown.counts` for the single frame. The den
 
 At the ring, `shown.sample.measured` identifies the reserved depth reading. `shown.sample.model` traces the model hit to the original supporting camera and optional photo or conflicting example. Either side can be null. The signed difference is only available when both are present.
 
+To check a questionable spot, pass `shown.sample.measured.buildDetail` to `build_detail`. This [close-up](detail.md#check-the-same-point-in-a-close-up) leaves the marked frame out. Compare its `anchor.patch.counts` with `shown.sample.patch.counts` on the same depth grid, including gaps. Keep the home result alongside it. Either model can fit the recording better at a given point.
+
 ### Does the ring sit on an outline?
 
 Check `shown.sample.atDepthEdge` and `atModelEdge` separately. The camera can stay on a tabletop while the model shows the floor beyond it. Inspect `neighbours` for the adjacent grid samples above, below, left and right. Each includes its upright `photoPixel`, both depths in metres when available, and the jumps relative to the ring. To move the ring, use that pixel and the same reserved frame.

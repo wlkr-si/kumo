@@ -39,6 +39,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | What changed, stale plans and sensor readings | `core/changes.ts`, `core/backing.ts`, `core/standing.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, `cli/side.ts`, [changes guide](docs/changes.md) |
 | Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, `cli/homecache.ts`, [home guide](docs/home.md) |
 | Checking a turn at a walked entrance | `core/home.ts`, `core/segment.ts`, [home guide](docs/home.md) |
+| Checking a close-up against a reserved camera | `core/holdout.ts`, `core/depthcheck.ts`, `core/modelcheck.ts`, [same point in a close-up](docs/detail.md#check-the-same-point-in-a-close-up) |
 | Photo detail and depth support | `core/detail.ts`, `core/rejoin.ts`, `core/volume.ts`, `core/texture.ts`, `core/detailroom.ts`, `core/detailmodel.ts`, `core/drawdetail.ts`, `cli/detail.ts`, `cli/paint.ts`, `cli/draw.ts`, `tools/Picture.swift`, `web/detail.ts`, [detail guide](docs/detail.md) |
 | Adding depth from another recording to a room model | `core/roompair.ts`, `core/roomfit.ts`, `core/volume.ts`, `core/detailmap.ts`, `core/detailview.ts`, [paired rooms](docs/detail.md#fill-in-a-room-from-a-second-walk) |
 | Finding another photo of a detail | `core/angles.ts`, `core/anglepatch.ts`, `core/drawangles.ts`, `cli/angles.ts`, [camera angles](docs/detail.md#find-another-camera-angle) |
