@@ -1,7 +1,8 @@
-import { difference, limits, patchConfidence, sensorConfidence } from './depthcheck.ts'
+import { difference, limits, patchConfidence } from './depthcheck.ts'
 import { detailRequest, detailSurface } from './detail.ts'
 import { patches } from './detailmap.ts'
 import { detailInfo, detailSelection } from './detailmodel.ts'
+import { crossCheck, markReading } from './markviews.ts'
 import type { ModelCheck } from './modelcheck.ts'
 import { Refusal } from './recording.ts'
 
@@ -85,16 +86,9 @@ export async function checkCloseUp({ scan, frame, result }: ModelCheck) {
         'unavailable',
       )
     const { sourceLevels } = model.reference
-    const samples = anchor.centreFrom.map((r) => {
-      const level = sourceLevels.get(r.frame)
-      if (level === undefined) throw new Error('Missing sensor level for a source depth.')
-      return {
-        ...r,
-        level,
-        confidence: sensorConfidence(level),
-        differenceMetres: r.projectedDepthMetres - anchor.depthMetres,
-      }
-    })
+    const samples = anchor.centreFrom.map((r) =>
+      markReading(scan, recordingId, anchor.depthMetres, r, sourceLevels.get(r.frame)),
+    )
     const within3cm = samples.filter((s) => Math.abs(s.differenceMetres) <= limits.closeMetres).length
     const otherViews = {
       within3cm,
@@ -119,6 +113,11 @@ export async function checkCloseUp({ scan, frame, result }: ModelCheck) {
       patch: anchor.patch,
       patchByConfidence: patchConfidence(frame, selection.rendered, sample.patch),
       otherViews,
+      crossCheck: await crossCheck(scan, recordingId, result.shown.frame, model.reference, {
+        home: sample.modelDepthMetres,
+        detail: anchor.check.depthMetres,
+        sensor: anchor.depthMetres,
+      }),
       joint,
       frames: info.frames,
       photos: info.sources.map((f) => f.frame),

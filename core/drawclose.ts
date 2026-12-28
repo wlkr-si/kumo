@@ -13,7 +13,7 @@ const gap = 16
 const top = 110
 const width = 2 * margin + 3 * side + 2 * gap
 const base = top + side
-const height = base + 182
+const height = base + 215
 const background = '#101211',
   ink = '#f4f3e9',
   faint = '#b5bdb8',
@@ -70,7 +70,7 @@ export function drawClose(
   ) => {
     marks.push({ kind: 'text', at: [x, y], text: s, size, color, bold, anchor })
   }
-  const { point, joint, otherViews } = close
+  const { point, joint, otherViews, crossCheck } = close
   const source = sources.findIndex((s) => s.recordingId === shown.recordingId) + 1
   const heading = shown.near?.label ?? 'Depth at the mark'
   const origin = check.scan.info.source === 'synthetic' ? 'Generated walk' : 'Walk'
@@ -107,6 +107,8 @@ export function drawClose(
   }
   const distances = [point.homeDepthMetres, point.detailDepthMetres, point.sensorDepthMetres]
   const patch = shown.sample.patch.counts
+  const { within3cm, samples } = crossCheck
+  const support = [within3cm.home, within3cm.detail, within3cm.sensor]
   for (const [i, title] of ['Saved home', 'Close-up', 'Held-out photo'].entries()) {
     const x = panel(i),
       d = distances[i]
@@ -132,7 +134,7 @@ export function drawClose(
       text(
         x,
         base + 102,
-        `${otherViews.within3cm} of ${otherViews.samples.length} nearby views within 3 cm`,
+        `${otherViews.within3cm} of ${otherViews.samples.length} source views within 3 cm`,
         19,
         otherViews.within3cm === 0 ? amber : faint,
       )
@@ -141,6 +143,19 @@ export function drawClose(
       text(x, base + 72, `${c.within3cm} of ${c.checked} within 3 cm`, 19, faint)
       text(x, base + 102, `${over8cm(c)} over 8 cm away   ·   ${c.missing} gaps`, 19, faint)
     }
+    const count = support[i]
+    const label = samples.length === 1 ? 'other held-out view' : 'other held-out views'
+    text(
+      x,
+      base + 137,
+      count === null
+        ? d === null
+          ? 'No depth to compare'
+          : 'No other held-out reading'
+        : `${count} of ${samples.length} ${label} within 3 cm`,
+      18,
+      count === 0 ? amber : ink,
+    )
   }
   const caution = shown.sample.possibleOutline ? 'Possible outline mismatch. ' : ''
   const shared = joint.sharedMiss
@@ -148,7 +163,7 @@ export function drawClose(
     : ''
   text(
     margin,
-    base + 152,
+    base + 185,
     `${caution}${shared}Use independent measurements for fit.`,
     18,
     caution || point.sharedMiss ? amber : faint,

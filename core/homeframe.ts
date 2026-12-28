@@ -327,6 +327,26 @@ export function homeAngles(
   return stacked ? { top, azimuth: top - 19, elevation: 23 } : { top, azimuth: top - 29, elevation: 55 }
 }
 
+export function depthPhoto(
+  recordingId: string,
+  frame: Pick<PointFrame, 'index' | 'turn' | 'width' | 'height' | 'imageWidth' | 'imageHeight'>,
+  pixel: Pixel,
+  pixelsPerMetre: number,
+) {
+  const { turn, index: at } = frame
+  const size = uprightSize(frame, turn)
+  const stored = depthToStored(frame, pixel)
+  const original = toUpright(frame, turn, [
+    Math.min(frame.imageWidth - 1, Math.round(stored[0])),
+    Math.min(frame.imageHeight - 1, Math.round(stored[1])),
+  ])
+  const zoom = closeCrop(size, original, pixelsPerMetre)
+  return {
+    photo: { sampleId: `${recordingId}/image/${at}`, pixel: original, size, turn },
+    lookCloser: { room: recordingId, frame: at, zoom },
+  }
+}
+
 export function depthObservation(
   recordingId: string,
   frame: Omit<PointFrame, 'count'>,
@@ -345,16 +365,11 @@ export function depthObservation(
     (depthMetres * (cy - v)) / fy,
     -depthMetres,
   )
-  const { turn, index: at } = frame
-  const size = uprightSize(frame, turn)
-  const stored = depthToStored(frame, pixel)
-  const original = toUpright(frame, turn, [
-    Math.min(frame.imageWidth - 1, Math.round(stored[0])),
-    Math.min(frame.imageHeight - 1, Math.round(stored[1])),
-  ])
+  const at = frame.index
   const focal =
     frame.step * Math.sqrt((fx * fy * frame.imageWidth * frame.imageHeight) / (frame.width * frame.height))
-  const zoom = closeCrop(size, original, focal / depthMetres)
+  const { photo, lookCloser } = depthPhoto(recordingId, frame, pixel, focal / depthMetres)
+  const original = photo.pixel
   const sampleId = `${recordingId}/depth/${at}`
   const subject = { room: recordingId, pixel: { frame: at, x: original[0], y: original[1] } }
   const distance = depthMetres * Math.hypot(1, (u - cx) / fx, (cy - v) / fy)
@@ -370,8 +385,8 @@ export function depthObservation(
     pixel,
     depthMetres,
     recordingPosition,
-    photo: { sampleId: `${recordingId}/image/${at}`, pixel: original, size, turn },
-    lookCloser: { room: recordingId, frame: at, zoom },
+    photo,
+    lookCloser,
     findAngles: other ? { ...subject, inRoom: other.recordingId } : subject,
     buildDetail: { ...subject, page: true },
     buildRoom:

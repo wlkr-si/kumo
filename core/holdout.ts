@@ -16,7 +16,7 @@ type Reading = {
   offsetCells: number
 }
 
-function closest(
+export function closest(
   frame: ColourFrame,
   camera: PerspectiveCamera,
   column: number,
@@ -110,7 +110,7 @@ export async function heldRegion(
       }
     }
   }
-  const reference = { ...check, column, row, rays, sourceLevels }
+  const reference = { ...check, column, row, rays, sourceLevels, reserved }
   const centre = centreFrom(reference)
   const edge =
     (column > 0 && jump(reading, depth[i - 1])) ||
