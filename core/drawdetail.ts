@@ -1,4 +1,4 @@
-import { type PerspectiveCamera, placeAt, resized } from './camera.ts'
+import { checkProbe, type PerspectiveCamera, placeAt, resized } from './camera.ts'
 import type { XYZ } from './capture.ts'
 import type { DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
@@ -80,13 +80,7 @@ export function renderPatches<V extends object, P>(
   shade?: (face: number) => number,
 ) {
   const { width, height } = camera
-  for (const [x, y] of probes)
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height)
-      throw new Refusal(
-        'outside_image',
-        `Probe the rendered picture from 0,0 to ${width - 1},${height - 1}.`,
-        'request',
-      )
+  for (const [x, y] of probes) checkProbe(camera, x, y)
   const large = resized(camera, width * 2, height * 2)
   const { source, depth } = project(large)
   const centre = probes.length ? project(camera) : null

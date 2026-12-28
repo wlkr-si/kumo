@@ -128,6 +128,19 @@ export function checkPoint(value: unknown, name: string): asserts value is XYZ {
     )
 }
 
+export function checkProbe(
+  { width, height }: Pick<PerspectiveCamera, 'width' | 'height'>,
+  x: number,
+  y: number,
+) {
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height)
+    throw new Refusal(
+      'outside_image',
+      `Probe the rendered picture from 0,0 to ${width - 1},${height - 1}.`,
+      'request',
+    )
+}
+
 export function checkSize(width: number, height: number) {
   const [least, most] = cameraLimits.side
   if (![width, height].every((v) => Number.isInteger(v) && v >= least))

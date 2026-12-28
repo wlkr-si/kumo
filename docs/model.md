@@ -49,6 +49,21 @@ Kumo gives the named cameras preference when choosing photos for colour and divi
 - For a custom view, supply `--eye X,Y,Z --target X,Y,Z` in model metres, Y up. Choose either a floor and camera or `--at`. Set the field of view with `--fov DEG`. Keep the returned camera when comparing pictures.
 - Use up to 100 `--probe X,Y` pairs in a 1280 × 800 picture, counting from the top left. The offline page uses its own canvas size.
 
+## Open the surface an agent picked
+
+Give the person the offline page with the probe's `fragment` appended to its URL. This opens the same triangle and source evidence even if the screen is smaller than the agent's picture. To try the generated office from the example above, run
+
+```sh
+./kumo model-view tour.glb --at Doorway --probe 595,352 --json > pick.json
+node -e 'const p = require("./pick.json").view.probes[0]; if (p.point) console.log(require("node:url").pathToFileURL("tour.html").href + p.fragment)'
+```
+
+Open the printed address locally. Use a page built with `--previews` to see reduced source photos too. Keep the page, links and model private.
+
+- `view.fragment` opens the camera with the same floor, height and look. Each entry in `viewpoints` also has a `fragment` for its default view.
+- `view.probes[].fragment` adds a marker when the ray hits a surface. The viewer checks the original 1280 × 800 pixel against the saved triangles before framing the point. It can turn the view from the same eye to keep the marker clear of the controls.
+- A miss has `point: null` and no marker link. A mismatched model, missing camera, bad pixel or gap leaves no marker and shows why. Clear the URL fragment to reopen the initial view.
+
 ## Read the evidence
 
 **Model** (`--look colour`) draws cropped, balanced camera photos. Thin cables and lettering can appear on a surface even when the depth camera missed their shape. Grey patches can have depth without a matching photo. **Shape** removes the photos. **Support** shows repeated depth in mint, single observations in grey and conflicting depth in amber. A conflict means another camera saw farther through a surface. Movement, pose errors and depth boundaries can all cause this.
@@ -191,6 +206,8 @@ const canvas = document.querySelector('canvas')
 await k.pick(Math.floor(canvas.clientWidth / 2), Math.floor(canvas.clientHeight / 2))
 k.snapshot()
 ```
+
+To open a link, call `await k.open(fragment)` with the leading `#`. Try `await k.open(viewpoints[0].fragment)`. A refusal returns `error`, also available as `k.snapshot().linkError`. Pass `''` for the initial view. Changing the URL fragment or using browser history works offline too.
 
 Use `k.evidence('supporting')`, `k.evidence('texture')` or `k.evidence('conflicting')` when available. Other actions include `setCamera({eye, target, fov})`, `fit(true)` for the plan, `clear()`, `reset()` and `save()` for the GLB.
 

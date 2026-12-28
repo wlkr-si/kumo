@@ -4,8 +4,9 @@ import { parseArgs, promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { frameColours, type XYZ } from '../core/capture.ts'
 import { modelPicture } from '../core/drawmodel.ts'
+import { linkedViewpoints, modelFragment } from '../core/modellink.ts'
 import { type ModelStop, validateStops } from '../core/modelstops.ts'
-import { type ModelFrame, type ModelView, modelView, sceneSummary, viewpoints } from '../core/modelview.ts'
+import { type ModelFrame, type ModelView, modelView, sceneSummary } from '../core/modelview.ts'
 import { type Model, modelByteLimit, readModel } from '../core/readmodel.ts'
 import { Refusal } from '../core/select.ts'
 import type { PhotoRows } from '../core/texels.ts'
@@ -208,12 +209,19 @@ export async function renderModel(source: Source, options: Options) {
   return {
     result: {
       ...sceneSummary(info),
-      viewpoints: viewpoints(model),
+      viewpoints: linkedViewpoints(model),
       recordingId: info.sources[0].recordingId,
       model: { path: modelPath, bytes: glb.byteLength, reused: built?.reused },
       page: document,
       preview,
-      view: shown?.view ?? view,
+      view: {
+        ...(shown?.view ?? view),
+        fragment: modelFragment(info, view),
+        probes: shown?.view.probes.map((p) => ({
+          ...p,
+          fragment: p.point ? modelFragment(info, view, p) : undefined,
+        })),
+      },
     },
     image,
   }

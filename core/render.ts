@@ -1,5 +1,6 @@
 import {
   checkPoint,
+  checkProbe,
   describeCamera,
   lookAt,
   overview,
@@ -157,6 +158,24 @@ export function visibleTriangles(
   return { depth: result.depth, source: result.source }
 }
 
+export function triangleAt<T extends Triangles>(
+  camera: PerspectiveCamera,
+  layers: T[],
+  x: number,
+  y: number,
+) {
+  checkProbe(camera, x, y)
+  const target = targetFor({ ...camera, width: x + 1, height: y + 1 }, Infinity)
+  const at = target.source.length - 1
+  let hit: { layer: T; face: number; depth: number } | null = null
+  for (const layer of layers) {
+    target.source[at] = -1
+    drawMesh(target, layer, faceNormals(layer), 'front', 0, layer.indices.length, undefined, x, y)
+    if (target.source[at] >= 0) hit = { layer, face: target.source[at], depth: target.depth[at] }
+  }
+  return hit
+}
+
 function clippedTriangle(camera: PerspectiveCamera, near: number, corner: number[]) {
   const [fx, fy, cx, cy] = camera.intrinsics
   const ring: number[] = []
@@ -183,6 +202,8 @@ function drawMesh(
   start = 0,
   end = mesh.indices.length,
   order?: Uint32Array,
+  left = 0,
+  top = 0,
 ) {
   const { camera, cut, depth, source, flags: leftOut } = target
   const { pose: m, width, height, far } = camera
@@ -227,13 +248,13 @@ function drawMesh(
       const ax = clipped ? clipped[0] : cx + (fx * au) / ad,
         bx = clipped ? clipped[j - 3] : cx + (fx * bu) / bd,
         qx = clipped ? clipped[j] : cx + (fx * qu) / qd
-      const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, qx))),
+      const x0 = Math.max(left, Math.ceil(Math.min(ax, bx, qx))),
         x1 = Math.min(width - 1, Math.floor(Math.max(ax, bx, qx)))
       if (x0 > x1) continue
       const ay = clipped ? clipped[1] : cy - (fy * av) / ad,
         by = clipped ? clipped[j - 2] : cy - (fy * bv) / bd,
         qy = clipped ? clipped[j + 1] : cy - (fy * qv) / qd
-      const y0 = Math.max(0, Math.ceil(Math.min(ay, by, qy))),
+      const y0 = Math.max(top, Math.ceil(Math.min(ay, by, qy))),
         y1 = Math.min(height - 1, Math.floor(Math.max(ay, by, qy)))
       if (y0 > y1) continue
       const area = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax)
