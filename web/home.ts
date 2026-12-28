@@ -8,6 +8,8 @@ import {
   peekRequest,
   roomAtPoint,
   roomCamera,
+  roomDistance,
+  sameHomeView,
 } from '../core/homeframe.ts'
 import {
   cameraChange,
@@ -83,7 +85,7 @@ async function open() {
   }
   let scene: Scene
   try {
-    scene = new Scene(get('canvas'), true)
+    scene = new Scene(get('canvas'), { surfacePick: true, lookUp: true })
   } catch {
     throw new Error('This 3D view needs WebGL 2. Open the file in a browser with hardware graphics enabled.')
   }
@@ -116,7 +118,7 @@ async function open() {
   function setOpening(on: boolean) {
     through = on
     rendered = false
-    scene.openAt(on && point ? point.position : null, cutMargin)
+    scene.openAt(on && point ? point.position : null, cutMargin, front?.kind === 'overlap' ? 42 : 110)
   }
   function peek(on: boolean) {
     const request = peekRequest(on, !!point, !!front || through)
@@ -147,7 +149,8 @@ async function open() {
     front = null
     surfaceId = null
     if (!point) return marker('none')
-    const { position } = point
+    const selected = point
+    const { position } = selected
     const screen = scene.segment(position, position)?.[0]
     if (
       !screen ||
@@ -162,11 +165,11 @@ async function open() {
     marker('moving')
     pending = window.setTimeout(() => {
       const original = scene.surfaceHit(screen, position, true)
-      front = obstruction(original, frame.observation)
+      front = obstruction(original, selected, frame.observation)
       if (requested) {
         requested = false
-        if (front) {
-          setOpening(true)
+        if (!!front !== through) {
+          setOpening(!!front)
           return
         }
       }
@@ -178,7 +181,12 @@ async function open() {
       if (front) {
         const other = front.point
         const name = other.recordingId === point?.recordingId ? '' : ` in ${source(other.recordingId).name}`
-        notes.push(`Frame ${other.frame}${name} appears ${cm(front.alongViewMetres)} nearer in this view.`)
+        const where = `Frame ${other.frame}${name}`
+        notes.push(
+          front.kind === 'overlap'
+            ? `${where} overlaps this point within 6 cm.`
+            : `${where} appears ${cm(front.alongViewMetres)} nearer in this view.`,
+        )
       }
       if (shown === 'gap') notes.push('No visible surface at this point.')
       marker(shown, notes.join(' '))
@@ -367,6 +375,11 @@ async function open() {
     const result = selectHome(page, state, changes)
     if (!result.ok) return result
     const next = result.selection
+    if (frame && sameHomeView(next, state)) {
+      status('')
+      showSample(id ? frame.locate(id) : null, false)
+      return snapshot()
+    }
     const image = homeFrame(page, data, next)
     if (!image.ok) {
       status(image.message)
@@ -394,7 +407,7 @@ async function open() {
     if (!cameraChange(settings))
       return fail(
         'invalid_camera',
-        'Give a finite azimuth, an elevation between 0 and 90, a positive distance or a target [x,y,z].',
+        'Give a finite azimuth, an elevation between -90 and 90, a positive distance or a target [x,y,z].',
       )
     rendered = false
     requested = false
@@ -407,19 +420,31 @@ async function open() {
     }
     return snapshot()
   }
-  function reveal(id: string) {
+  function reveal(id: string, lookThrough = false) {
+    if (typeof lookThrough !== 'boolean')
+      return fail('invalid_peek', 'Use true to request a cut or false to leave the room intact.')
     const room = roomAtPoint(page, data, id)
     if (!room) return fail('no_sample', 'This depth point is missing. Use an ID from this page.')
     const chosen = select(room.selection, id)
     if (!chosen.ok) return chosen
     get('sample').parentElement?.scrollTo(0, 0)
-    return camera(roomCamera(room, (view) => scene.centreGap(view)))
+    const index = frame.locate(id)
+    if (index === null || !point) return fail('no_sample', 'This depth point is outside the selected floor.')
+    const target = point.position
+    const probe = scene.centreProbe(target, roomDistance)
+    const angles = roomCamera(room, index, probe, lookThrough)
+    const result = camera({ target, ...angles })
+    if (!result.ok || !lookThrough) return result
+    requested = true
+    front = obstruction(probe(angles), point, frame.observation)
+    if (!front) return result
+    setOpening(true)
+    return snapshot()
   }
   function bookmark() {
     if (!location.hash.startsWith('#point=')) return
     const params = new URLSearchParams(location.hash.slice(1))
-    const result = reveal(params.get('point') ?? '')
-    requested = result.ok && params.get('peek') === '1'
+    const result = reveal(params.get('point') ?? '', params.get('peek') === '1')
     if (!result.ok) status(result.message)
   }
   function reset(top = false) {
@@ -485,7 +510,7 @@ async function open() {
       setCamera: (settings: Partial<CameraState>) => answer(camera(settings)),
       pick: (x: number, y: number) => answer(pick(x, y)),
       locate: (id: string) => answer(locate(id)),
-      reveal: (id: string) => answer(reveal(id)),
+      reveal: (id: string, lookThrough?: boolean) => answer(reveal(id, lookThrough)),
       peek: (on: boolean) => answer(peek(on)),
       preview: () => answer(panel.picture()),
       clear: () => {

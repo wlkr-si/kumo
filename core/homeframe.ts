@@ -1,4 +1,4 @@
-import { transform, type XYZ } from './capture.ts'
+import { transform } from './capture.ts'
 import { roomRadius } from './detail.ts'
 import { bounds } from './geometry.ts'
 import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
@@ -51,7 +51,11 @@ export function roomAtPoint(page: HomePage, data: Map<string, Uint8Array>, id: s
           placement: 'home',
         }
         const azimuth = (Math.atan2(m[12] - target[0], m[14] - target[2]) * 180) / Math.PI
-        return { selection, target, azimuth }
+        const horizontal = Math.hypot(m[12] - target[0], m[14] - target[2])
+        const rise = m[13] - target[1]
+        const elevation = (Math.atan2(rise, horizontal) * 180) / Math.PI
+        const distance = Math.min(roomDistance, Math.max(0.08, Math.hypot(horizontal, rise)))
+        return { selection, azimuth, elevation: Math.max(-89, Math.min(89, elevation)), distance }
       }
       return null
     }
@@ -70,10 +74,16 @@ export function markerState(hit: SurfaceHit) {
   return hit.gap > markerTolerance ? 'covered' : 'visible'
 }
 
-export function obstruction(hit: SurfaceHit, observation: (index: number) => HomePoint | null) {
-  if (!hit || markerState(hit) !== 'covered') return null
+export function obstruction(
+  hit: SurfaceHit,
+  selected: HomePoint,
+  observation: (index: number) => HomePoint | null,
+) {
+  if (!hit || hit.gap <= cutMargin) return null
   const point = observation(hit.index)
-  return point && { point, alongViewMetres: hit.gap }
+  if (!point || point.id === selected.id) return null
+  const kind = hit.gap > markerTolerance ? 'covered' : 'overlap'
+  return { point, kind, alongViewMetres: hit.gap }
 }
 
 export function peekRequest(active: unknown, selected: boolean, covered: boolean) {
@@ -89,32 +99,73 @@ export function peekRequest(active: unknown, selected: boolean, covered: boolean
     return {
       ok: false as const,
       code: 'no_obstruction',
-      message: 'Wait for a covered marker or choose another point.',
+      message: 'Wait for the marker to settle at a point with another sample in front.',
     }
   return { ok: true as const, active }
 }
 
+export const roomDistance = 7
+
+type RoomAngle = { azimuth: number; elevation: number; distance: number }
+
 export function roomCamera(
-  { target, azimuth }: { target: XYZ; azimuth: number },
-  gap: (view: { target: XYZ; azimuth: number; elevation: number; distance: number }) => number | null,
+  room: RoomAngle,
+  selected: number,
+  hit: (view: RoomAngle, margin?: number) => SurfaceHit,
+  peek = false,
 ) {
-  const start = { target, azimuth, elevation: 56, distance: 7 }
-  let best = start,
-    closest = Infinity
+  let best = { azimuth: room.azimuth, elevation: 56, distance: roomDistance }
+  let closest = Infinity
+  let through: RoomAngle | undefined
+  let cutGap = Infinity
+  function check(view: RoomAngle) {
+    const original = hit(view)
+    if (!original) return false
+    if (original.index === selected) return true
+    const gap = original.gap
+    function prefer(error: number, current: number) {
+      if (error >= current || current <= markerTolerance) return false
+      return current === Infinity || error <= markerTolerance || view.distance === roomDistance
+    }
+    if (prefer(Math.abs(gap), closest)) {
+      closest = Math.abs(gap)
+      best = view
+    }
+    if (gap > cutMargin && prefer(gap, cutGap) && hit(view, cutMargin)?.index === selected) {
+      through = view
+      cutGap = gap
+    }
+    return false
+  }
+  const turns = [0, -32, 32, -67, 67]
   for (const elevation of [56, 43, 67, 30, 77, 18]) {
-    for (const turn of [0, -32, 32, -67, 67]) {
-      const view = { ...start, azimuth: azimuth + turn, elevation }
-      const difference = gap(view)
-      if (difference === null) continue
-      const error = Math.abs(difference)
-      if (error < markerTolerance) return view
-      if (error < closest) {
-        closest = error
-        best = view
-      }
+    for (const turn of turns) {
+      const view = { azimuth: room.azimuth + turn, elevation, distance: roomDistance }
+      if (check(view)) return view
     }
   }
-  return best
+  for (const tilt of [0, -15, 15, -30, 30, -45, 45]) {
+    const elevation = room.elevation + tilt
+    if (Math.abs(elevation) > 89) continue
+    for (const turn of turns) {
+      const view = { azimuth: room.azimuth + turn, elevation, distance: room.distance }
+      if (check(view)) return view
+    }
+  }
+  return through && (peek || cutGap <= markerTolerance) ? through : best
+}
+
+export function sameHomeView(a: HomeSelection, b: HomeSelection) {
+  return (
+    a.group === b.group &&
+    a.floor === b.floor &&
+    a.cut === b.cut &&
+    a.look === b.look &&
+    a.view === b.view &&
+    a.placement === b.placement &&
+    a.sources.length === b.sources.length &&
+    a.sources.every((id, i) => id === b.sources[i])
+  )
 }
 
 export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice: HomeSelection) {

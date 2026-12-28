@@ -186,7 +186,7 @@ export function cameraChange(camera: unknown) {
     if (k === 'target')
       return Array.isArray(v) && v.length === 3 && v.every((t) => Number.isFinite(t) && Math.abs(t) < 1e7)
     if (!Number.isFinite(v)) return false
-    return k === 'azimuth' || (k === 'elevation' && v >= 0 && v <= 90) || (k === 'distance' && v > 0)
+    return k === 'azimuth' || (k === 'elevation' && v >= -90 && v <= 90) || (k === 'distance' && v > 0)
   })
 }
 
