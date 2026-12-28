@@ -3,31 +3,31 @@ import { readFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { inflateRawSync } from 'node:zlib'
-import { samePick } from '../core/size.ts'
-import { photo, type XYZ, type Scan } from '../core/capture.ts'
-import { checkSurfaces, photoKey, surfacesFor } from '../core/detailview.ts'
-import { detailPicture, type PreviewPatch } from '../core/drawdetail.ts'
-import { Refusal } from '../core/select.ts'
-import type { Pixel } from '../core/upright.ts'
-import { requireCurrent, scanIdleMs } from './kept.ts'
-import { cachedPage, data, inert, place } from './open.ts'
-import { png } from './view.ts'
+import { photo, type Scan, type XYZ } from '../core/capture.ts'
 import {
   checkRoomPair,
+  type DetailRequest,
+  type DetailVertices,
   detailAnchor,
   detailRequest,
   detailSurface,
-  type DetailRequest,
-  type DetailVertices,
 } from '../core/detail.ts'
 import { patches, photoScan } from '../core/detailmap.ts'
+import { type DetailInfo, detailGLB, detailInfo } from '../core/detailmodel.ts'
+import { checkSurfaces, photoKey, surfacesFor } from '../core/detailview.ts'
+import { detailPicture, type PreviewPatch } from '../core/drawdetail.ts'
 import type { OtherWalk } from '../core/roompair.ts'
-import { compareScanFiles } from './home.ts'
-import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
+import { Refusal } from '../core/select.ts'
+import { samePick } from '../core/size.ts'
 import { exposure } from '../core/texels.ts'
+import type { Pixel } from '../core/upright.ts'
 import { encodeTexture } from './draw.ts'
-import { paintGroups } from './paint.ts'
 import { exists, requireOutputFolder, type ScanFile, withScan } from './files.ts'
+import { compareScanFiles } from './home.ts'
+import { requireCurrent, scanIdleMs } from './kept.ts'
+import { cachedPage, data, inert, place } from './open.ts'
+import { paintGroups } from './paint.ts'
+import { png } from './view.ts'
 
 export type DetailOptions = {
   surfaces?: string
@@ -77,7 +77,7 @@ export async function buildDetail(
   options: DetailOptions = {},
   other?: OtherWalk,
 ) {
-  const request = detailRequest(input.pixel, input.scope, input.radiusMetres, input.tracking)
+  const request = detailRequest(input.pixel, input.scope, input.radiusMetres, input.tracking, input.holdOut)
   checkSurfaces(request.scope, options.surfaces)
   const retain = !!scanIdleMs()
   const last = retain ? recent.get(scan) : undefined
@@ -87,6 +87,7 @@ export async function buildDetail(
     last.companionScan?.deref() === other?.scan &&
     (last.info.scope ?? 'detail') === (request.scope ?? 'detail') &&
     last.info.tracking === (request.scope === 'room' ? (request.tracking ?? 'checked') : undefined) &&
+    Boolean(last.info.holdOut) === Boolean(request.holdOut) &&
     last.info.radiusMetres === request.radiusMetres &&
     samePick(last.info.pixel, request.pixel)
   ) {
@@ -147,7 +148,7 @@ export async function buildDetail(
 }
 
 const help =
-  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--with OTHER] [--tracking checked|recorded] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
+  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--hold-out] [--scope detail|room] [--with OTHER] [--tracking checked|recorded] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
@@ -274,6 +275,7 @@ function parse(argv: string[]) {
         scope: text,
         with: text,
         tracking: text,
+        'hold-out': { type: 'boolean' },
         surfaces: text,
         radius: text,
         picture: text,
@@ -300,6 +302,7 @@ export async function detail(argv: string[]) {
     v.scope,
     v.radius === undefined ? undefined : Number(v.radius),
     v.tracking,
+    v['hold-out'],
   )
   const { result } = await renderDetail(input, request, {
     model,

@@ -946,7 +946,7 @@ function createServer() {
     'check_home_model',
     {
       description:
-        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. At the ring, shown.sample.neighbours compares adjacent depths. A possibleOutline warns when the camera and model may hit different surfaces. The reuse field reports saved recording hashes and camera corrections used. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
+        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. At the ring, shown.sample.neighbours compares adjacent depths. A possibleOutline warns when the camera and model may hit different surfaces. Pass shown.sample.measured.buildDetail to build_detail to check this same patch using nearby frames. The reuse field reports saved recording hashes and camera corrections used. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
       annotations,
       inputSchema: z.strictObject({
         modelId: z.string(),
@@ -1115,12 +1115,13 @@ function createServer() {
     'build_detail',
     {
       description:
-        'Build a textured 3D model from a pixel in an upright photo. The default detail scope covers 1.5 m around the point (up to 3 m). Room scope covers 3 m around the camera (up to 4.5 m), including the point. In room scope, set withRoom to add a second overlapping recording after local depth checks. Coordinates stay in room. Use photo.recordingId and frame together for each source. Rooms can cross a tracking break after independent checks. Read context.correction for the inferred placement. Use tracking recorded to stop at breaks. Room previews may hide surfaces seen from farther away. Use surfaces all to see the full model. Gaps do not prove clearance. Returns a preview and a private GLB in recording metres. Set page to include the original photos in an offline viewer. Set eye and target together for another angle. Reuse context.focus to face the selection. Probe [x,y] on the 1120 by 840 preview to get a reconstructed location, depth support and a source photo pixel. Use the recording for measurements. A visible cable may have no separate depth.',
+        'Build a textured 3D model from a pixel in an upright photo. For a close-up, holdOut builds from other nearby views and checks the exact depth sample and surrounding patch against the selected frame. Compare anchor.depthId and anchor.patch with check_home_model. The default detail scope covers 1.5 m around the point (up to 3 m). Room scope covers 3 m around the camera (up to 4.5 m), including the point. In room scope, set withRoom to add a second overlapping recording after local depth checks. Coordinates stay in room. Use photo.recordingId and frame together for each source. Rooms can cross a tracking break after independent checks. Read context.correction for the inferred placement. Use tracking recorded to stop at breaks. Room previews may hide surfaces seen from farther away. Use surfaces all to see the full model. Gaps do not prove clearance. Returns a preview and a private GLB in recording metres. Set page to include the original photos in an offline viewer. Set eye and target together for another angle. Reuse context.focus to face the selection. Probe [x,y] on the 1120 by 840 preview to get a reconstructed location, depth support and a source photo pixel. Use the recording for measurements. A visible cable may have no separate depth.',
       annotations: writes,
       inputSchema: z.strictObject({
         room,
         pixel: z.strictObject({ frame: z.int(), x: z.int(), y: z.int() }),
         scope: z.enum(detailScopes).optional(),
+        holdOut: z.boolean().optional(),
         withRoom: room.optional(),
         tracking: z.enum(trackingModes).optional(),
         surfaces: z.enum(detailSurfaces).optional(),
@@ -1135,11 +1136,11 @@ function createServer() {
           .optional(),
       }),
     },
-    ({ room, pixel, scope, withRoom, tracking, surfaces, radiusMetres, page, eye, target, fov, probes }) =>
+    ({ room, pixel, scope, withRoom, tracking, holdOut, surfaces, radiusMetres, page, eye, target, fov, probes }) =>
       attempt(async () => {
         const { result, image } = await renderDetail(
           await scanOf(room),
-          detailRequest(pixel, scope, radiusMetres, tracking),
+          detailRequest(pixel, scope, radiusMetres, tracking, holdOut),
           {
             withRoom: withRoom === undefined ? undefined : await scanOf(withRoom),
             surfaces,

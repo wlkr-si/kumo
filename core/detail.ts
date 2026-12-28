@@ -1,24 +1,32 @@
 import type { Scan, XYZ } from './capture.ts'
 import { cameraPath, continuous } from './crossing.ts'
+import { centreFrom, heldRegion } from './holdout.ts'
+import { Refusal } from './recording.ts'
 import { roomJoin } from './rejoin.ts'
 import { matchRoom, type OtherWalk } from './roompair.ts'
-import { Refusal } from './recording.ts'
-import { pickEnd, type PickAt } from './size.ts'
-import { cameraPose, type ColourFrame, depthFrame, isPose, motionBreaks, worldPoint } from './walkframes.ts'
+import { type PickAt, pickEnd, picturePixel } from './size.ts'
 import { reconstruct } from './volume.ts'
+import { type ColourFrame, cameraPose, depthFrame, isPose, motionBreaks, worldPoint } from './walkframes.ts'
 
 export const detailScopes = ['detail', 'room'] as const
 export const trackingModes = ['checked', 'recorded'] as const
 export const roomRadius = { usual: 3, maximum: 4.5 } as const
 type Scope = (typeof detailScopes)[number]
 type Tracking = (typeof trackingModes)[number]
-export type DetailRequest = { pixel: PickAt; radiusMetres: number; scope?: Scope; tracking?: Tracking }
+export type DetailRequest = {
+  pixel: PickAt
+  radiusMetres: number
+  scope?: Scope
+  tracking?: Tracking
+  holdOut?: boolean
+}
 
 export function detailRequest(
   pixel: PickAt,
   scope = 'detail',
   radius?: number,
   tracking?: string,
+  holdOut?: boolean,
 ): DetailRequest {
   if (scope !== 'detail' && scope !== 'room')
     throw new Refusal(
@@ -32,7 +40,19 @@ export function detailRequest(
       'For a room choose checked or recorded tracking. Omit tracking for a close-up.',
       'request',
     )
-  return { pixel, scope, radiusMetres: radius ?? (scope === 'room' ? roomRadius.usual : 1.5), tracking }
+  if (holdOut && scope !== 'detail')
+    throw new Refusal(
+      'bad_scope',
+      'Hold out the selected frame only for a close-up. Omit room scope.',
+      'request',
+    )
+  return {
+    pixel,
+    scope,
+    radiusMetres: radius ?? (scope === 'room' ? roomRadius.usual : 1.5),
+    tracking,
+    holdOut,
+  }
 }
 
 export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
@@ -154,10 +174,14 @@ function otherVisits(scan: Scan, frames: ColourFrame[], at: number) {
   return weights
 }
 
-export async function detailAnchor(scan: Scan, pixel: PickAt) {
-  const at = pixel.frame
-  if (![at, pixel.x, pixel.y].every(Number.isSafeInteger))
+function requirePixel(pixel: PickAt) {
+  if (![pixel.frame, pixel.x, pixel.y].every(Number.isSafeInteger))
     throw new Refusal('bad_pixel', 'Give a frame and whole upright picture coordinates.', 'request')
+}
+
+export async function detailAnchor(scan: Scan, pixel: PickAt) {
+  requirePixel(pixel)
+  const at = pixel.frame
   const anchor = await pickEnd(scan, pixel, 'Centre')
   const f = scan.frames[at]
   if (!isPose(f))
@@ -184,13 +208,41 @@ type Correction =
 
 async function detailFrames(
   scan: Scan,
-  { pixel, radiusMetres: radius, scope = 'detail', tracking }: DetailRequest,
+  { pixel, radiusMetres: radius, scope = 'detail', tracking, holdOut }: DetailRequest,
 ) {
   const maximum = scope === 'room' ? roomRadius.maximum : 3
   if (!(radius >= 0.2 && radius <= maximum))
     throw new Refusal('bad_radius', `Choose a radius from 0.2 to ${maximum} metres.`, 'request')
-  const anchor = await detailAnchor(scan, pixel)
   const at = pixel.frame
+  if (holdOut) {
+    requirePixel(pixel)
+    const { f, stored } = picturePixel(scan, pixel, 'Check')
+    if (!isPose(f))
+      throw new Refusal('missing_pose', 'Choose a frame with a measured camera position.', 'unavailable')
+    const held = await heldRegion(scan, pixel, stored, connectedFrames(scan, at, 2))
+    const { usable, conflicts } = consistent(held.frames, held.reference.rays[0].frame, held.centre, radius)
+    const timeWeights = new Map(
+      usable.map(({ index }) => {
+        const elapsed = scan.frames[index].time - held.anchor.time
+        return [index, Math.max(0.25, 1 / (1 + 4 * elapsed ** 2))] as const
+      }),
+    )
+    const reference = { ...held.reference, rays: held.reference.rays.filter((r) => timeWeights.has(r.frame)) }
+    return {
+      anchor: held.anchor,
+      reference,
+      timeWeights,
+      centre: centreFrom(reference),
+      radius,
+      scope,
+      tracking: undefined,
+      correction: null,
+      frames: usable,
+      conflicts,
+      otherVisits: new Map<number, number>(),
+    }
+  }
+  const anchor = await detailAnchor(scan, pixel)
   const f = scan.frames[at]
   const centre = scope === 'room' ? (cameraPose(f.pose).slice(12, 15) as XYZ) : anchor.world
   const distance = Math.hypot(...anchor.world.map((v, i) => v - centre[i]))
@@ -265,6 +317,8 @@ async function detailFrames(
     frames: chosen,
     conflicts,
     otherVisits: otherVisits(poses, chosen, at),
+    reference: undefined,
+    timeWeights: undefined,
   }
 }
 
@@ -324,10 +378,13 @@ export async function detailSurface(scan: Scan, request: DetailRequest, other?: 
     region.centre,
     region.radius,
     extra ? region.frames.concat(extra) : region.frames,
-    region.otherVisits,
-    region.scope === 'room' ? region.anchor.frame : undefined,
-    region.correction?.status === 'applied' ? region.correction : undefined,
-    pair ? { start, weight: pair.info.weight } : undefined,
+    {
+      otherVisits: region.otherVisits,
+      roomFrame: region.scope === 'room' ? region.anchor.frame : undefined,
+      correction: region.correction?.status === 'applied' ? region.correction : undefined,
+      companion: pair ? { start, weight: pair.info.weight } : undefined,
+      timeWeights: region.timeWeights,
+    },
   )
   if (geometry.indices.length < 90)
     throw new Refusal(

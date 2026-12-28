@@ -1,33 +1,26 @@
-import { type PerspectiveCamera, placeAt } from './camera.ts'
+import { placeAt } from './camera.ts'
 import type { Scan } from './capture.ts'
 import { depthRenderer } from './checkmesh.ts'
+import {
+  checkFrameDepth,
+  checkPatch,
+  type DepthCounts,
+  depthCell,
+  difference,
+  empty,
+  groups,
+  jump,
+  limits,
+} from './depthcheck.ts'
 import { depthObservation } from './homeframe.ts'
 import type { Model } from './readmodel.ts'
-import type { CameraTrack } from './reframe.ts'
 import { Refusal } from './recording.ts'
+import type { CameraTrack } from './reframe.ts'
 import { type CheckRequest, type ReservedView, reservedViews } from './reserved.ts'
 import { type Pixel, toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
-import { cameraPose, depthFrame } from './walkframes.ts'
+import { cameraPose } from './walkframes.ts'
 
-const limits = { closeMetres: 0.03, largeMetres: 0.08, edgeMetres: 0.09 }
-const groups = [
-  'noDepth',
-  'missing',
-  'nearerOver8cm',
-  'between3and8cm',
-  'within3cm',
-  'fartherOver8cm',
-] as const
-const empty = () => ({
-  checked: 0,
-  noDepth: 0,
-  missing: 0,
-  nearerOver8cm: 0,
-  between3and8cm: 0,
-  within3cm: 0,
-  fartherOver8cm: 0,
-})
-export type DepthCounts = ReturnType<typeof empty>
+export type { DepthCounts } from './depthcheck.ts'
 
 function add(total: DepthCounts, value: DepthCounts) {
   for (const k of groups) total[k] += value[k]
@@ -36,19 +29,6 @@ function add(total: DepthCounts, value: DepthCounts) {
 
 export function over8cm(v: DepthCounts) {
   return v.nearerOver8cm + v.fartherOver8cm
-}
-
-function difference(observed: number, rendered: number) {
-  if (!(observed > 0)) return 0
-  if (!Number.isFinite(rendered)) return 1
-  const d = rendered - observed
-  if (d < -limits.largeMetres) return 2
-  if (d > limits.largeMetres) return 5
-  return Math.abs(d) <= limits.closeMetres ? 4 : 3
-}
-
-function jump(a: number, b: number) {
-  return a > 0 && b > 0 && Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > limits.edgeMetres
 }
 
 const sides = [
@@ -122,20 +102,9 @@ function assess(observed: Float32Array, rendered: Float32Array, width: number) {
 
 async function checkFrame(view: ReservedView, scan: Scan, render: ReturnType<typeof depthRenderer>) {
   const { recordingId, frame, time, pose } = view
-  const input = scan.frames[frame]
-  const step = Math.ceil(Math.max(input.width, input.height) / 320)
-  const { width, height, depth, lens } = await depthFrame(scan, frame, { held: true, step, colour: false })
-  const camera: PerspectiveCamera = {
-    kind: 'perspective',
-    width,
-    height,
-    pose,
-    intrinsics: lens,
-    near: 0.02,
-    far: 100,
-  }
+  const { camera, step, depth } = await checkFrameDepth(scan, frame, pose)
   const { depth: rendered, point } = render(camera)
-  const { labels, paired, ...summary } = assess(depth, rendered, width)
+  const { labels, paired, ...summary } = assess(depth, rendered, camera.width)
   return {
     camera,
     depth,
@@ -213,9 +182,7 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
         recordingId,
         frame,
       })
-    const [px, py] = toStored(raw, turn, p)
-    const u = Math.min(camera.width - 1, Math.round((px * raw.width) / (raw.imageWidth * step)))
-    const v = Math.min(camera.height - 1, Math.round((py * raw.height) / (raw.imageHeight * step)))
+    const [u, v] = depthCell(raw, camera, step, toStored(raw, turn, p))
     return v * camera.width + u
   }
   const at = pixel ? sampleAt(pixel) : markIndex(frameResult)
@@ -285,7 +252,8 @@ function observation(scan: Scan, frameResult: FrameResult, refined: boolean, pix
       photoPixel: photoAt(x, y),
       photoSize: size,
       requestedPixel: pixel,
-      measured,
+      measured: measured && { ...measured, buildDetail: { ...measured.buildDetail, holdOut: true } },
+      patch: checkPatch(frameResult, rendered, x, y),
       model: frameResult.point(at),
       modelDepthMetres: hit ? rendered[at] : null,
       modelPosition: hit ? placeAt(camera, x, y, rendered[at]) : null,
@@ -361,6 +329,7 @@ export async function checkSurface(
     limits,
     shown: { ...best.row, near: selected.near, camera: best.camera, turn, step: best.step, sample },
     notes: [
+      'Use measured.buildDetail with build_detail for a separate reconstruction from nearby frames. Compare the same patch, including gaps, with anchor.patch.',
       'This compares the exported surface with reserved depth using poses from the same recordings. Use independent measurements for fit.',
       'All reliable depth samples count, including gaps. A missing surface cannot establish clearance. Pixels without reliable depth are excluded.',
       'edges and modelEdges count checked samples next to a depth jump over 9 cm in the recording and the model respectively. They can overlap. Direction is relative to the camera.',

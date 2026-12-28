@@ -66,6 +66,11 @@ body[data-panel] main {
   position: absolute;
   transform: translate(-50%, -50%);
 }
+.marker.reference {
+  width: 21px;
+  height: 21px;
+  background: transparent;
+}
 #detail-status {
   position: absolute;
   top: 50%;

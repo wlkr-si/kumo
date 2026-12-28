@@ -70,6 +70,14 @@
           </button>
           <select id="frame-list" aria-label="Source frame"></select>
           <button type="button" id="focus" hidden>Face the starting point</button>
+          <div id="check" hidden>
+            <dl>
+              <dt>Sensor depth</dt><dd id="measured"></dd>
+              <dt>Model depth</dt><dd id="rebuilt"></dd>
+              <dt>Nearby within 3 cm</dt><dd id="nearby-check"></dd>
+              <dt>Surface gaps</dt><dd id="missed"></dd>
+            </dl>
+          </div>
           <p id="centre-note" hidden></p>
           <div id="point" aria-live="polite" hidden>
             <dl>

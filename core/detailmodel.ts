@@ -1,4 +1,6 @@
+import { placeAt } from './camera.ts'
 import type { Scan, XYZ } from './capture.ts'
+import { checkPatch, limits } from './depthcheck.ts'
 import type { DetailSurface, DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
 import { roomContext } from './detailroom.ts'
@@ -28,7 +30,7 @@ export function detailCamera(centre: XYZ, pose: number[], radius: number) {
   return { eye, target: centre, fov: 56 }
 }
 
-function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
+function atSelection(scan: Scan, { anchor, geometry, reference }: DetailSurface) {
   const {
     frame,
     time,
@@ -50,9 +52,9 @@ function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
     pose: cameraPose(pose),
     intrinsics: scan.frames[frame].intrinsics,
   }
-  const toleranceMetres = surfaceTolerance(geometry.step, depth)
+  const toleranceMetres = reference ? limits.closeMetres : surfaceTolerance(geometry.step, depth)
   const result = visibleTriangles(
-    {
+    reference?.camera ?? {
       kind: 'perspective',
       width: 1,
       height: 1,
@@ -63,26 +65,34 @@ function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
     },
     geometry,
   )
-  const found = result.depth[0]
+  const patch = reference ? checkPatch(reference, result.depth, reference.column, reference.row) : undefined
+  const found = result.depth[reference ? reference.row * reference.camera.width + reference.column : 0]
   if (!Number.isFinite(found))
     return {
       photo,
+      patch,
       check: { status: 'missing' as const, toleranceMetres, depthMetres: null, differenceMetres: null },
     }
   const differenceMetres = found - depth
-  const status: 'agrees' | 'nearer' | 'farther' =
-    Math.abs(differenceMetres) < toleranceMetres ? 'agrees' : differenceMetres < 0 ? 'nearer' : 'farther'
-  return { photo, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
+  const gap = Math.abs(differenceMetres)
+  const agrees = reference ? gap <= toleranceMetres : gap < toleranceMetres
+  const status: 'agrees' | 'nearer' | 'farther' = agrees
+    ? 'agrees'
+    : differenceMetres < 0
+      ? 'nearer'
+      : 'farther'
+  return { photo, patch, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
 }
 
 export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
-  const { anchor, centre, radius, geometry, frames, conflicts, companion } = model
+  const { anchor, centre, radius, geometry, frames, conflicts, companion, reference } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
   const pixel = { frame, x, y }
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: companion ? 8 : room ? 6 : 7,
+    version: reference ? 9 : companion ? 8 : room ? 6 : 7,
+    ...(reference ? { holdOut: true as const } : {}),
     recordingId,
     ...(companion ? { companionId: companion.info.recordingId } : {}),
     pixel,
@@ -131,11 +141,15 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       'unavailable',
       { recordingId: companion?.info.recordingId, byRecording },
     )
-  const { photo, check } = atSelection(scan, model)
+  const { photo, check, patch } = atSelection(scan, model)
   const notes = [
     'Surfaces are reconstructed. A line in a photo may have no separate depth. Use the recording to measure.',
     'Photo colours are adjusted near seams. Dark gaps have no surface. Grey surfaces lack a matching picture.',
   ]
+  if (reference)
+    notes.push(
+      'The selected frame and all home check views were excluded from the shape and colour. Nearby views placed the centre along the selected ray. Compare the same patch, counting gaps. Verify clearance independently.',
+    )
   if (room)
     notes.push(
       'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
@@ -194,6 +208,20 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       edge,
       weak,
       check,
+      ...(reference && patch
+        ? {
+            patch,
+            depthId: `${recordingId}/depth/${frame}/${patch.column * patch.step},${patch.row * patch.step}`,
+            modelPosition:
+              check.depthMetres === null
+                ? null
+                : placeAt(reference.camera, reference.column, reference.row, check.depthMetres),
+            centreFrom: reference.rays.map((r) => ({
+              ...r,
+              id: `${recordingId}/depth/${r.frame}/${r.pixel.join(',')}`,
+            })),
+          }
+        : {}),
       ...(room ? { position: anchor.world } : {}),
     },
     units: 'metres',
@@ -201,6 +229,9 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     up: 'Y',
     frames: frames.map((f) => f.index),
     ...(companion ? { companion: companion.info } : {}),
+    ...(model.timeWeights
+      ? { timeWeights: [...model.timeWeights].map(([frame, weight]) => ({ frame, weight })) }
+      : {}),
     stoppedAt: conflicts,
     otherVisits: [...model.otherVisits].map(([frame, weight]) => ({ frame, weight })),
     surface: {
@@ -217,7 +248,11 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     sources,
     ...(room
       ? roomContext(scan, model, repeat)
-      : { camera: detailCamera(centre, cameraPose(scan.frames[frame].pose), radius) }),
+      : {
+          camera: reference
+            ? { eye: reference.camera.pose.slice(12, 15) as XYZ, target: centre, fov: 48 }
+            : detailCamera(centre, cameraPose(scan.frames[frame].pose), radius),
+        }),
     notes,
   }
 }
