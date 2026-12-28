@@ -15,19 +15,17 @@ const large = () =>
     'unavailable',
   )
 
-const blockBytes = 9 * volume
+const blockBytes = 8 * volume
 const frameBits = 32 - 18
 
 class Block {
   ranges: number[] = []
   sum!: Float32Array
   weight!: Float32Array
-  hits!: Uint8ClampedArray
   set(buffer: ArrayBufferLike, i: number) {
     const start = i * blockBytes
     this.sum = new Float32Array(buffer, start, volume)
     this.weight = new Float32Array(buffer, start + 4 * volume, volume)
-    this.hits = new Uint8ClampedArray(buffer, start + 8 * volume, volume)
   }
   range(frame: number) {
     const a = index(
@@ -167,6 +165,10 @@ export function integrate({ frames, blocks, buffer, step, band, origin }: BlockB
   }
 }
 
+function depthStep(reading: number, other: number) {
+  return other > 0 && Math.abs(reading - other) > 0.05
+}
+
 function accumulate(frame: DepthFrame, block: Block, step: number, band: number, origin: XYZ, row: number) {
   const {
     pose: m,
@@ -186,7 +188,7 @@ function accumulate(frame: DepthFrame, block: Block, step: number, band: number,
   const top = block.y + ((row >> 3) & 7),
     bottom = block.y + ((row >> 12) & 7)
   const back = block.z + ((row >> 15) & 7)
-  const { sum, weight, hits } = block
+  const { sum, weight } = block
   const x = x0 + left * step
   for (let k = block.z + ((row >> 6) & 7); k <= back; k++) {
     const z = z0 + k * step
@@ -202,14 +204,19 @@ function accumulate(frame: DepthFrame, block: Block, step: number, band: number,
         if (u < 0 || u >= w) continue
         const v = Math.floor(cy - (fy * b) / depth + 0.5)
         if (v < 0 || v >= h) continue
-        const reading = d[v * w + u]
+        const pixel = v * w + u
+        const reading = d[pixel]
         const diff = reading - depth
         if (!reading || Math.abs(diff) >= band) continue
         const taper = 1 - (diff * diff) / (band * band)
-        const value = (taper * taper * taper) / (0.25 + depth * depth)
+        const edge =
+          (u > 0 && depthStep(reading, d[pixel - 1])) ||
+          (u + 1 < w && depthStep(reading, d[pixel + 1])) ||
+          (v > 0 && depthStep(reading, d[pixel - w])) ||
+          (v + 1 < h && depthStep(reading, d[pixel + w]))
+        const value = ((edge ? 2 : 1) * taper * taper * taper) / (depth * depth)
         sum[at] += value * diff
         weight[at] += value
-        hits[at]++
       }
     }
   }
@@ -222,15 +229,15 @@ function crossings(blocks: Map<number, Block>) {
   let ordinal = 0
   for (const [slot, b] of blocks) {
     const adj = nextBlock.map((n) => blocks.get(slot + n))
-    const { hits, sum } = b
+    const { sum, weight } = b
     for (let i = 0; i < volume; i++) {
-      if (hits[i] < 2 || !b.weight[i]) continue
+      if (!weight[i]) continue
       for (let axis = 0; axis < 3; axis++) {
         const s = stride[axis]
         const end = ((i >> (axis * 3)) & 7) === 7
         const target = end ? adj[axis] : b
         const j = end ? i - s * 7 : i + s
-        if (!target || target.hits[j] < 2 || !target.weight[j] || sum[i] < 0 === target.sum[j] < 0) continue
+        if (!target?.weight[j] || sum[i] < 0 === target.sum[j] < 0) continue
         if (edges.length >= 2800000) throw large()
         edges.push(ordinal * 2048 + axis * volume + i)
       }
@@ -245,11 +252,12 @@ function extract(blocks: Map<number, Block>, step: number, origin: XYZ) {
     list = [...blocks.values()]
   const capacities = Math.min(4 * edges.length, 4000000)
   const points = new Float32Array(3 * capacities),
-    counts = new Uint8Array(capacities)
+    counts = new Uint8Array(capacities),
+    sides = new Uint8Array(capacities)
   const indices = new Uint32Array(6 * edges.length)
   const cells = new Map<number, Uint32Array>()
   let vertices = 0
-  function corner(x: number, y: number, z: number, u: number, v: number, w: number) {
+  function corner(x: number, y: number, z: number, u: number, v: number, w: number, faces: number) {
     const slot = key(x >> 3, y >> 3, z >> 3)
     let ids = cells.get(slot)
     if (!ids) {
@@ -259,9 +267,11 @@ function extract(blocks: Map<number, Block>, step: number, origin: XYZ) {
     const at = index(x, y, z)
     if (!ids[at]) {
       if (vertices >= capacities) throw large()
+      sides[vertices] = 63
       ids[at] = ++vertices
     }
     const i = ids[at] - 1
+    sides[i] &= faces
     counts[i]++
     points[i * 3] += u
     points[i * 3 + 1] += v
@@ -290,10 +300,28 @@ function extract(blocks: Map<number, Block>, step: number, origin: XYZ) {
       w = z + (c - z) * q
     const first = (axis + (lo < 0 ? 1 : 2)) % 3,
       second = 3 - axis - first
-    const p = corner(x, y, z, u, v, w)
-    const r = corner(x - Number(first === 0), y - Number(first === 1), z - Number(first === 2), u, v, w)
-    const s = corner(a - 1, b - 1, c - 1, u, v, w)
-    const t = corner(x - Number(second === 0), y - Number(second === 1), z - Number(second === 2), u, v, w)
+    const left = 1 << (2 * first),
+      top = 1 << (2 * second)
+    const p = corner(x, y, z, u, v, w, left | top)
+    const r = corner(
+      x - Number(first === 0),
+      y - Number(first === 1),
+      z - Number(first === 2),
+      u,
+      v,
+      w,
+      (left << 1) | top,
+    )
+    const s = corner(a - 1, b - 1, c - 1, u, v, w, (left | top) << 1)
+    const t = corner(
+      x - Number(second === 0),
+      y - Number(second === 1),
+      z - Number(second === 2),
+      u,
+      v,
+      w,
+      left | (top << 1),
+    )
     const at = e * 6
     indices[at] = p
     indices[at + 1] = r
@@ -302,8 +330,14 @@ function extract(blocks: Map<number, Block>, step: number, origin: XYZ) {
     indices[at + 4] = s
     indices[at + 5] = t
   }
-  for (let i = 0; i < vertices; i++)
-    for (let k = 0; k < 3; k++) points[i * 3 + k] = origin[k] + (step * points[i * 3 + k]) / counts[i]
+  for (let i = 0; i < vertices; i++) {
+    for (let k = 0; k < 3; k++) {
+      const side = (sides[i] >> (2 * k)) & 3
+      const at = i * 3 + k
+      const inset = side === 1 ? 0.5 : side === 2 ? -0.5 : 0
+      points[at] = origin[k] + (step * points[at]) / counts[i] + step * inset
+    }
+  }
   return { positions: points.subarray(0, vertices * 3), indices, step }
 }
 
