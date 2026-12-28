@@ -964,16 +964,51 @@ function beyondWall(walls: Wall[], x: number, z: number, reach: number, margin =
   })
 }
 
-function standingRuns(p: Patches, ids: number[], line: Line, crossings: Float64Array, bottom: number) {
+function clearDepth(rays: Rays, line: Line, crossings: Float64Array, bottom: number) {
+  const slot = (t: number) => Math.floor(t / settings.cell)
+  const bins = new Map<number, { through: number; low: number; high: number; on: number }>()
+  for (let i = 0; i < crossings.length; i += 2) {
+    const y = crossings[i + 1] - bottom
+    if (y < 0.25 || y > 1.85) continue
+    const key = slot(crossings[i])
+    const cell = bins.get(key) ?? { through: 0, low: y, high: y, on: 0 }
+    cell.through++
+    cell.low = Math.min(cell.low, y)
+    cell.high = Math.max(cell.high, y)
+    bins.set(key, cell)
+  }
+  for (const [key, cell] of bins) if (cell.through < 8 || cell.high - cell.low < 0.65) bins.delete(key)
+  if (!bins.size) return null
+  for (let i = 0; i < 3 * rays.count; i += 3) {
+    const y = rays.end[i + 1] - bottom
+    if (y < 0.25 || y > 1.85 || Math.abs(across(line, rays.end[i], rays.end[i + 2])) > 0.1) continue
+    const cell = bins.get(slot(rays.end[i] * line.along[0] + rays.end[i + 2] * line.along[1]))
+    if (cell) cell.on++
+  }
+  return (t: number) => {
+    const cell = bins.get(slot(t))
+    return cell && cell.through > 2 * cell.on
+  }
+}
+
+function standingRuns(
+  p: Patches,
+  ids: number[],
+  line: Line,
+  crossings: Float64Array,
+  bottom: number,
+  rays: Rays,
+) {
   const weight = (i: number) => p.area[i] * (p.label[i] === label.wall ? settings.wallLabelWeight : 1)
   const raised = ids.filter((i) => p.at[3 * i + 1] > bottom + settings.skirting)
   if (!raised.length) return []
   const runs = runsOf(profileOf(p, raised, line.along, weight), settings.wallSeenHeight, 0.1)
-  const lower = ids.filter((i) => p.at[3 * i + 1] < bottom + settings.lintel)
+  const along = (i: number) => p.at[3 * i] * line.along[0] + p.at[3 * i + 2] * line.along[1]
+  const clear = p.from === 'depth' ? clearDepth(rays, line, crossings, bottom) : null
+  const lower = ids.filter((i) => p.at[3 * i + 1] < bottom + settings.lintel && !clear?.(along(i)))
   const standing = lower.length
     ? runsOf(profileOf(p, lower, line.along), settings.wallSeenHeight / 2, 0.1)
     : []
-  const along = (i: number) => p.at[3 * i] * line.along[0] + p.at[3 * i + 2] * line.along[1]
   return runs
     .flatMap(([from, to]) => {
       const pieces: Flat[] = []
@@ -1185,7 +1220,7 @@ function findWalls(
     }
     count -= removed
     const crossings = passes(rays, line, buffer)
-    const pieces = standingRuns(p, ids, line, crossings, bottom)
+    const pieces = standingRuns(p, ids, line, crossings, bottom, rays)
     const groups: Part[][] = []
     for (const [from, to] of pieces) {
       const last = groups.at(-1)?.at(-1)
@@ -1269,14 +1304,15 @@ function findWalls(
         })
       }
       if (!labelled) {
+        const gaps = p.from === 'depth' ? parts.filter((part) => part.status === 'opening') : []
+        const inWall = (t: number) => t > from && t < to && !gaps.some((part) => t >= part.from && t <= part.to)
         let past = 0
         for (let i = 0; i < crossings.length; i += 2)
-          if (crossings[i] > from && crossings[i] < to && crossings[i + 1] > low && crossings[i + 1] < high)
-            past++
+          if (crossings[i + 1] > low && crossings[i + 1] < high && inWall(crossings[i])) past++
         let on = 0
         for (let i = 0; i < 3 * rays.count; i += 3) {
           const t = rays.end[i] * line.along[0] + rays.end[i + 2] * line.along[1]
-          if (t > from && t < to && Math.abs(across(line, rays.end[i], rays.end[i + 2])) < 0.1) on++
+          if (Math.abs(across(line, rays.end[i], rays.end[i + 2])) < 0.1 && inWall(t)) on++
         }
         if (past > 0.1 * on) continue
         if (
@@ -3192,7 +3228,28 @@ function measured(
   }
 }
 
-function floorLevel(p: Patches, seen: number[]) {
+function floorUnderWalk(p: Patches, up: number[], level: number, eyes: XYZ[]) {
+  if (p.from !== 'depth' || eyes.length < 12) return false
+  const square = (x: number, z: number) =>
+    voxelKey(Math.floor(x / settings.block), 0, Math.floor(z / settings.block))
+  const patches = new Map<number | string, number>()
+  for (const i of up) {
+    if (Math.abs(p.at[3 * i + 1] - level) > settings.aboveFloor) continue
+    const key = square(p.at[3 * i], p.at[3 * i + 2])
+    patches.set(key, (patches.get(key) ?? 0) + p.area[i])
+  }
+  const walked = new Set<number | string>()
+  let over = 0
+  for (const [x, y, z] of eyes) {
+    const key = square(x, z)
+    if (y - level < 1 || y - level > 2.1 || (patches.get(key) ?? 0) < 0.03) continue
+    walked.add(key)
+    over++
+  }
+  return over > eyes.length / 2 && walked.size >= 12
+}
+
+function floorLevel(p: Patches, seen: number[], eyes: XYZ[]) {
   const up = seen.filter((i) => p.normal[3 * i + 1] > 0.8)
   const total = (ids: number[]) => ids.reduce((n, i) => n + p.area[i], 0)
   const settle = (ids: number[], around: number) => {
@@ -3211,7 +3268,7 @@ function floorLevel(p: Patches, seen: number[]) {
   if (largest < 0.3) return null
   const level = settle(up, (lowest + 0.5) * 0.05)
   const below = total(seen.filter((i) => p.at[3 * i + 1] < level - 0.15))
-  return below > 0.03 * total(seen) ? null : level
+  return below > 0.03 * total(seen) && !floorUnderWalk(p, up, level, eyes) ? null : level
 }
 
 function yawOf(p: Patches, walls: Wall[], seen: number[]) {
@@ -3388,9 +3445,9 @@ async function readRoom(scan: Scan) {
       'unsupported',
     )
   const lowestOf = (ids: number[]) => ids.reduce((n, i) => Math.min(n, p.at[3 * i + 1]), Infinity)
-  const settled = settleWalls(p, everything, rays, floorLevel(p, everything) ?? lowestOf(everything), eyes)
+  const settled = settleWalls(p, everything, rays, floorLevel(p, everything, eyes) ?? lowestOf(everything), eyes)
   const { walls, taken, inside: seen, outside } = settled
-  const floor = floorLevel(p, seen)
+  const floor = floorLevel(p, seen, eyes)
   const base = floor ?? lowestOf(seen)
   if (floor === null)
     issues.push({

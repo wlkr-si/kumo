@@ -77,6 +77,10 @@ y in the picture = (Z - camera.origin[1]) * camera.pixelsPerMetre
 
 ## When there is less to work with
 
+With `missing_mesh`, Kumo looks for stretches of wall on either side of a gap. It compares depth readings that stop at the wall with those that pass through it at several heights. Readings through a supported opening do not count against the solid stretches beside it. The size of the gap is an estimate. Glass, a sill or an obstruction can still prevent passage.
+
+On a walk with stairs, the camera can see below the floor it is on. Kumo can keep the higher floor if it sees that level directly under most of the walk, spread across at least twelve 40 cm squares. This check uses measured surfaces. The camera height alone cannot establish a floor.
+
 | Input | Result |
 | --- | --- |
 | Depth without a mesh | A plan from shape alone. Table, seat, window and door names are lost, touching things become one and furniture sizes are only "at least" |

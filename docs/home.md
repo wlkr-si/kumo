@@ -102,6 +102,8 @@ A saved join that stands on a mapping you later corrected is [stale](places.md#c
 
 ## Rooms
 
+For a recording without a usable mesh, Kumo checks up to 240 views spread across the walk. At a short break in a wall it looks for depth readings both high and low before inferring that the wall continues to a corner. A clear view through the break or a continuous crossing can rule that out. When two walks turn through the same opening and see clear space overhead, Kumo can avoid drawing an extra doorway across the turn.
+
 The floor is split where a wall has a doorway or an opening, and at a gap at the end of a wall when a camera walked through it or there is a lintel above it. A wide passage with no wall end beside it stays one room.
 
 A walk can connect two patches of floor across a gap in the scan. Kumo checks the camera path against the same wall ends, door frames and openings it drew on the floor grid. A camera at a threshold can be on the opposite side from the centre of its 5 cm cell. Kumo skips that sample when deciding whether the patches belong together. It also skips samples where the floor grid has only an estimate. The walk can still show that somebody went through the door.

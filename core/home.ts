@@ -145,11 +145,17 @@ export async function planForHome(opened: OpenedScan, scan: Scan, prepared?: Pre
   return { ...ready, doorFaces: await findDoorFaces(scan, ready.plan), ...(revisit ? { revisit } : {}) }
 }
 
+const fromDepth = (plan: ObservedPlan) => plan.issues?.some((issue) => issue.code === 'missing_mesh')
+
 export async function readForHome(opened: OpenedScan, scan: Scan, kept?: HomePlan): Promise<HomeSource> {
   const { plan, doorFaces, revisit } = kept ?? (await planForHome(opened, scan))
-  const step = Math.max(1, Math.ceil(scan.frames.length / settings.views))
+  const length = scan.frames.length
+  const step = Math.max(1, Math.ceil(length / settings.views))
+  const depthOnly = fromDepth(plan)
+  const count = depthOnly ? Math.min(length, 2 * settings.views) : Math.ceil(length / step)
   const views: View[] = []
-  for (let n = 0; n < scan.frames.length; n += step) {
+  for (let i = 0; i < count; i++) {
+    const n = depthOnly ? Math.round((i * (length - 1)) / Math.max(1, count - 1)) : i * step
     const f = scan.frames[n]
     if (!isPose(f)) continue
     const stride = Math.max(1, Math.round(f.width / settings.viewColumns))
@@ -2168,6 +2174,27 @@ function isPassage(walls: HomeWall[], parts: Part[], opening: HomeOpening) {
         return !wall.seen.some((piece) => shared(piece, span) > 0.15)
       })
     })
+  const extension = to <= wall.low.at + 0.1 || from >= wall.high.at - 0.1
+  if (extension && walked.length >= 2 && !opening.other && fromDepth(opening.best.part.source.plan)) {
+    const turns = walls.some(
+      (side) =>
+        Math.abs(dot(side.normal, wall.along)) > 0.95 &&
+        side.openings.some(
+          (gate) =>
+            isOpen(gate) &&
+            walked.filter((part) => gate.walked.includes(part)).length >= 2 &&
+            ends.some((end) => gap(end, nearestOn(gate.ends, end)) < 0.16),
+        ),
+    )
+    if (
+      turns &&
+      samples.every((t) => {
+        const top = walked.map((part) => acrossTop(part, t))
+        return top.some((s) => s.through >= 3) && !top.some((s) => s.met)
+      })
+    )
+      return true
+  }
   if (runsBetween(0.15))
     return !framed || !parts.some((part) => samples.every((t) => acrossTop(part, t).met >= 2))
   return runsBetween(0.35) && hasClearHeight()
@@ -2366,6 +2393,31 @@ function wallAhead(walls: HomeWall[], wall: HomeWall, at: number, sign: 1 | -1, 
   return ahead.length ? Math.min(...ahead) : null
 }
 
+function continuesTo(wall: HomeWall, end: End, to: number, parts: Part[]) {
+  if (Math.abs(end.at - to) > settings.widestDoor || !fromDepth(end.part.source.plan)) return false
+  const a = point(wall, end.at),
+    b = point(wall, to)
+  const span = spanOf(end.at, to)
+  if (wall.openings.some((o) => shared(o, span) > 0.05)) return false
+  for (const part of parts) {
+    const path = pathOf(part)
+    if (path.some((p, i) => i && continuous(part.source.eyes, i) && crosses(path[i - 1], p, a, b)))
+      return false
+  }
+  const solid = (part: Part, at: Flat, heights: number[]) =>
+    countSight(lookAcross(part, at, settings.depthMargin, heights, wall.normal))
+  return (
+    share(sightAlong(a, b), (at) =>
+      parts.some((part) => {
+        const top = solid(part, at, [2.05, 2.15, 2.25, 2.35])
+        if (top.met < 2) return false
+        const low = solid(part, at, [0.15, 0.3, 0.45, 0.6, 0.75, 0.9])
+        return low.met > 0 && !low.through
+      }),
+    ) >= 0.65
+  )
+}
+
 function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
   const closed: [Flat, Flat][] = []
   const longer = new Map<HomeOpening, Span>()
@@ -2384,8 +2436,9 @@ function closeEnds(walls: HomeWall[], openings: HomeOpening[], parts: Part[]) {
       [wall.low, -1],
       [wall.high, 1],
     ] as const) {
-      if (end.is !== 'open' || wall.maybeDoor) continue
+      if (wall.maybeDoor || (end.is !== 'open' && end.is !== 'edge')) continue
       const crossing = wallAhead(walls, wall, end.at, sign, settings.unseenWall)
+      if (end.is === 'edge' && (!crossing || !continuesTo(wall, end, end.at + sign * crossing, parts))) continue
       const inLine = walls.flatMap((other) => {
         if (other === wall || Math.abs(dot(other.normal, wall.normal)) < 0.97) return []
         return [other.low, other.high].flatMap(({ at }) => {
