@@ -946,7 +946,7 @@ function createServer() {
     'check_home_model',
     {
       description:
-        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
+        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. At the ring, shown.sample.neighbours compares adjacent depths. A possibleOutline warns when the camera and model may hit different surfaces. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
       annotations,
       inputSchema: z.strictObject({
         modelId: z.string(),

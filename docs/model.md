@@ -84,9 +84,19 @@ Use a viewpoint actually saved in your GLB and an upright photo pixel in bounds.
 - `--at LABEL` selects a nearby reserved camera from the same recording within 2 seconds, 50 cm and 25 degrees. Read `shown.near.offset` for the actual difference. To repeat a check exactly, use `--at RECORDING_ID,FRAME` from `shown` or a source's `checkedFrames`. A contributing frame cannot check itself.
 - `--pixel X,Y` with `--at` moves the ring to the nearest sampled depth pixel in **that reserved photo**. Coordinates start at the top left of the full upright photo. See `shown.sample.photoSize` and `photoPixel`. Without a pixel, the ring highlights one location in a cluster of differences when available.
 
-Read `counts` for the selection and `shown.counts` for the single frame. The denominator is `checked`, the number of readings between 0.15 m and 5 m with depth confidence 1 or 2. The grid samples up to 320 pixels on the long side. `noDepth` counts the excluded pixels. `within3cm`, `between3and8cm`, `nearerOver8cm`, `fartherOver8cm` and `missing` sum to `checked`. Direction describes the model relative to the recorded depth. A gap counts even if the rest of the surface agrees. `edges` reports a subset where adjacent depths differ by more than 9 cm.
+Read `counts` for the selection and `shown.counts` for the single frame. The denominator is `checked`, the number of readings between 0.15 m and 5 m with depth confidence 1 or 2. The grid samples up to 320 pixels on the long side. `noDepth` counts the excluded pixels. `within3cm`, `between3and8cm`, `nearerOver8cm`, `fartherOver8cm` and `missing` sum to `checked`. Direction describes the model relative to the recorded depth. A gap counts even if the rest of the surface agrees. Compare `edges` for the recording with `modelEdges` for the mesh. Both count checked samples next to a jump of more than 9 cm between two valid depths on that side. They can overlap. A missing reading or gap cannot cause a jump.
 
 At the ring, `shown.sample.measured` identifies the reserved depth reading. `shown.sample.model` traces the model hit to the original supporting camera and optional photo or conflicting example. Either side can be null. The signed difference is only available when both are present.
+
+### Does the ring sit on an outline?
+
+Check `shown.sample.atDepthEdge` and `atModelEdge` separately. The camera can stay on a tabletop while the model shows the floor beyond it. Inspect `neighbours` for the adjacent grid samples above, below, left and right. Each includes its upright `photoPixel`, both depths in metres when available, and the jumps relative to the ring. To move the ring, use that pixel and the same reserved frame.
+
+A non-null `possibleOutline` marks a possible switch between surfaces. At the ring the depths differ by more than 8 cm. One step away, either the model or the recording jumps by more than 9 cm while the other changes by at most 3 cm. The difference shrinks by at least 8 cm to at most 8 cm. The warning names the side that jumped and returns the qualifying neighbour with the smallest remaining difference. All four depths must be present.
+
+Read `outlines.possible` for the number of distinct samples that qualify among `nearerOver8cm` and `fartherOver8cm`. Of these, `outlines.withoutDepthEdge` counts the subset with no jump in the recorded depth. The figures are available for the selection, each recording and the example frames.
+
+This is a clue to inspect another angle. The difference across an outline cannot tell you the size of an object or how much space is clear. A null warning leaves the cause open. The check never shifts the ring, replaces a depth or removes a disagreement.
 
 This check uses poses from the same walks. Nearby frames may share tracking errors, and an object may have moved. The percentages describe the sampled rays. They cannot tell you how much of a building was scanned or the physical accuracy of an installation.
 

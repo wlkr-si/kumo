@@ -111,6 +111,7 @@ const usage = [
   '  ./kumo model-check MODEL.glb [ROOM...] [--at LABEL|RECORDING_ID,FRAME | --all] [--pixel X,Y] [--picture NEW.png|NEW.svg] [--json]',
   '          Compare the saved surface against reserved camera views. Omit rooms to use the original IDs.',
   '          Use --pixel for a location in the upright reserved photo after choosing a viewpoint with --at.',
+  '          Inspect shown.sample.neighbours and possibleOutline for a jump in the model or recorded depth.',
   '          A label looks nearby. An exact frame must be reserved. Default sampling takes up to 12 per recording.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--page NEW.html [--previews] [--refine]] [--json]',
   '          Join recordings on a plan. SPOT is a room, a thing ID or X,Z. The optional offline 3D page',
