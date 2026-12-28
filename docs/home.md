@@ -191,6 +191,10 @@ Kumo draws floors at least 1.6 m apart on separate storeys. Each `placement.stor
 
 `--from` and `--to` each take a room such as `Room 1` or its ID, a thing or opening ID such as `home-1/table-1`, or a point as `X,Z` in the first group.
 
+Kumo searches from both ends. With the same recordings and placements, exchanging the ends reverses the legs, crossings, unseen stretches and recording changes. The length, range and narrow spots stay the same. Kumo favours a path with enough room, then walked openings, a known range and less unseen floor. Among otherwise equal options it chooses the shorter upper estimate, then the shorter path and fewer bends.
+
+While a home stays loaded, Kumo can reuse up to 64 paths per floor for the same start and end cells. It checks the endpoints again, measures the path and computes the uncertainty on each request. It skips narrow and failed paths when saving the results.
+
 - `route` runs over floor a camera saw and through openings it saw, kept about 0.2 m or more from walls and furniture where there is room. A person is taken to need 0.4 m of width, except where a camera was carried through. A route that has to use a narrower gap says how wide it is and where, in `narrowest`. It gives the length, the bends, which recordings saw the floor of each part, and every stretch nobody saw. Such a stretch may be up to 0.6 m long, and only where a camera looked through the air above it. The route is for walking or for a cable on the floor. It does not promise that the way is clear at every height.
 - A route prefers openings somebody walked through while recording, even when that way is longer. It uses another opening only when there is no other way. Then `say` and `through` tell you that nobody walked through it, so it may be glass.
 - A route to a thing ends on seen floor within 1 m of it, on the same side of every wall and half wall. When the only floor seen near it is behind a wall, Kumo says so with `no_floor_seen`. A route to an opening or a point follows the same rule.

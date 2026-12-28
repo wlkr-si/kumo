@@ -98,6 +98,7 @@ const usage = [
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--page NEW.html] [--json]',
   '          Join recordings on a plan. SPOT is a room, a thing ID or X,Z. The optional offline 3D page',
   '          shows measured samples, storeys, sources and checked local fits. It never changes the plan.',
+  '          Swap --from and --to to follow the same path back with the same distance and range.',
   '          An inferredFrame lists source photos and crossings. sameCrossing groups overlapping readings.',
   '          An opening may include approach.lookCloser for an earlier photo looking through it.',
   '          Check approach.reverse for a verified view in the other direction.',
