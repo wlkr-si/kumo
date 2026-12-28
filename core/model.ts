@@ -1,6 +1,6 @@
 import { relativePhotoSize, type Scan } from './capture.ts'
 import { coordinates, groupPatches, type TextureSource } from './detailmap.ts'
-import { fuse } from './fusion.ts'
+import { fuse, type Integrators } from './fusion.ts'
 import type { Home } from './home.ts'
 import { homeIndex } from './homeview.ts'
 import { budgetTextures, labelPhotos } from './modelphotos.ts'
@@ -10,7 +10,7 @@ import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from '.
 import { reframe } from './reframe.ts'
 import { uprightTurn } from './upright.ts'
 import { cameraPose, type ColourFrame, depthFrame, isPose, walkSelection } from './walkframes.ts'
-import { witness } from './witness.ts'
+import { type Readers, readings, witness } from './witness.ts'
 
 type View = ColourFrame & {
   recordingId: string
@@ -48,7 +48,7 @@ function preference(scan: Scan, i: number) {
   return relative / (1 + Math.min(1, 0.32 * speed ** 2))
 }
 
-async function prepare(home: Home, scans: Map<string, Scan>) {
+async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
   const { groups, sources } = homeIndex(home)
   if (groups.length !== 1)
     throw new Refusal(
@@ -91,7 +91,12 @@ async function prepare(home: Home, scans: Map<string, Scan>) {
     for (const index of selected) {
       const f = scan.frames[index]
       const stride = modelStride(f)
-      const data = await depthFrame(scan, index, { held: false, colour: false, step: stride })
+      const data = await depthFrame(scan, index, {
+        held: false,
+        colour: false,
+        step: stride,
+        shared: shared && chosen.has(index),
+      })
       if (aligned.has(index)) track.add(data)
       if (chosen.has(index) && data.depth.some(Boolean)) {
         const pose = multiply(transform, cameraPose(f.pose))
@@ -126,9 +131,14 @@ async function prepare(home: Home, scans: Map<string, Scan>) {
   return { recordings, floors: groups[0].floors, refinement: describeRefinement(correction), frames }
 }
 
-export async function modelSurface(home: Home, scans: Map<string, Scan>) {
-  const { frames, ...placement } = await prepare(home, scans)
-  const geometry = witness(fuse(frames), frames)
+export type SurfaceWorkers = Readers & Integrators
+
+export async function modelSurface(home: Home, scans: Map<string, Scan>, workers?: SurfaceWorkers) {
+  const shared = !!workers && [...scans.values()].reduce((n, s) => n + s.frames.length, 0) >= 800
+  const { frames, ...placement } = await prepare(home, scans, shared)
+  const team = shared && frames.length >= 600 ? workers : undefined
+  const mesh = await fuse(frames, team)
+  const geometry = witness(mesh, frames, await readings(mesh, frames, team))
   const scanFor = (id: string) => scans.get(id) as Scan
   const { labels, primary } = await labelPhotos(geometry, frames, async (i) => {
     const f = frames[i]

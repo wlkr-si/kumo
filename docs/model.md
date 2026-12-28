@@ -16,6 +16,8 @@ The GLB contains the surfaces, photo patches, camera information, recording iden
 
 The optional HTML works offline. Drag to orbit and scroll or pinch to zoom. Pick a floor, use **Top view** or visit a viewpoint. Click a surface to see its position and sources. With the canvas focused, use the arrows to turn, + and − to zoom, Enter to pick the centre and Escape to clear. Add `--previews` at build time for reduced pictures of the wider scene around depth samples. These take extra space. Both files can reveal private details, even outside the opening view.
 
+On a large first build, Kumo splits the surface across up to two local helpers and the main process. Each part sees the cameras in the same order. Smaller scans and machines with less available memory use the serial path for the surface. A page with previews reads the small camera images directly while the model is compressed. Preview pictures do not count as extra depth readings.
+
 ## Repeat a request
 
 The next `model` or `build_home_model` request can use the previous export, including across processes. The JSON reports `model.reused` and, when requested, `page.reused`. A different opening view can reuse the shape and photos while building a new page. A changed list of named cameras changes the GLB. A fresh picture and probes always use the requested view.
