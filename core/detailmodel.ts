@@ -30,7 +30,7 @@ export function detailCamera(centre: XYZ, pose: number[], radius: number) {
   return { eye, target: centre, fov: 56 }
 }
 
-function atSelection(scan: Scan, { anchor, geometry, reference }: DetailSurface) {
+export function detailSelection(scan: Scan, { anchor, geometry, reference }: DetailSurface) {
   const {
     frame,
     time,
@@ -71,6 +71,7 @@ function atSelection(scan: Scan, { anchor, geometry, reference }: DetailSurface)
     return {
       photo,
       patch,
+      rendered: result.depth,
       check: { status: 'missing' as const, toleranceMetres, depthMetres: null, differenceMetres: null },
     }
   const differenceMetres = found - depth
@@ -81,10 +82,21 @@ function atSelection(scan: Scan, { anchor, geometry, reference }: DetailSurface)
     : differenceMetres < 0
       ? 'nearer'
       : 'farther'
-  return { photo, patch, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
+  return {
+    photo,
+    patch,
+    rendered: result.depth,
+    check: { status, toleranceMetres, depthMetres: found, differenceMetres },
+  }
 }
 
-export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
+export async function detailInfo(
+  scan: Scan,
+  recordingId: string,
+  model: DetailSurface,
+  groups: Patch[],
+  selection = detailSelection(scan, model),
+) {
   const { anchor, centre, radius, geometry, frames, conflicts, companion, reference } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
   const pixel = { frame, x, y }
@@ -141,7 +153,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       'unavailable',
       { recordingId: companion?.info.recordingId, byRecording },
     )
-  const { photo, check, patch } = atSelection(scan, model)
+  const { photo, check, patch } = selection
   const notes = [
     'Surfaces are reconstructed. A line in a photo may have no separate depth. Use the recording to measure.',
     'Photo colours are adjusted near seams. Dark gaps have no surface. Grey surfaces lack a matching picture.',

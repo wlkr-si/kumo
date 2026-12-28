@@ -18,8 +18,8 @@ export function detailPicture(
   groups: PreviewPatch[],
   view: DetailView,
   probes: Pixel[],
+  camera = detailProjection(view),
 ) {
-  const camera = detailProjection(view)
   const { positions, support, conflicts, adjusted, companion, examples } = geometry
   const nearby = view.surfaces === 'nearby' && 'context' in info ? info.context.nearby : null
   const indices = new Uint32Array(3 * (nearby?.triangles ?? info.surface.triangles))

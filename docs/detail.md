@@ -33,7 +33,7 @@ The opening view favours surfaces close to the selection that the starting camer
 
 ## Check the same point in a close-up
 
-A home model can look through a desk edge or show a cabinet open at a time when it was closed. Run a [home check](model.md#check-the-model-against-reserved-views). At a point with usable depth, pass `shown.sample.measured.buildDetail` directly to `build_detail`. Add `page: true` to open the close-up offline. With the CLI, take the original recording and the returned `pixel` and add `--hold-out`.
+A home model can look through a desk edge or show a cabinet open at a time when it was closed. Run a [home check](model.md#check-the-model-against-reserved-views). Add `--close-up` or set `closeUp: true` to [compare both models in one picture](model.md#compare-a-close-up-at-the-mark). At a point with usable depth, pass `shown.sample.measured.buildDetail` directly to `build_detail`. Add `page: true` to open the close-up offline. With the CLI, take the original recording and the returned `pixel` and add `--hold-out`.
 
 Try a point in a generated walk with fresh output paths.
 

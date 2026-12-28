@@ -30,8 +30,28 @@ export function comparisonCamera({ frame: { camera } }: ModelCheck) {
   )
 }
 
-type Pixels = { width: number; height: number; rgba: Uint8Array }
-export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows, model: Pixels) {
+export type Pixels = { width: number; height: number; rgba: Uint8Array }
+export function markRing(marks: Mark[], point: Point) {
+  const points = Array.from(
+    { length: 33 },
+    (_, n): Point => [
+      point[0] + 12 * Math.cos((n * Math.PI) / 16),
+      point[1] + 12 * Math.sin((n * Math.PI) / 16),
+    ],
+  )
+  for (const [stroke, width] of [
+    [background, 5],
+    ['#ffffff', 2],
+  ] as const)
+    marks.push({ kind: 'line', points, stroke, width, round: true })
+}
+
+export function drawCheck(
+  { result, frame, scan }: ModelCheck,
+  photo: PhotoRows,
+  model: Pixels,
+  unavailable?: string,
+) {
   const { shown, frames, counts: total, sources } = result
   const { turn, camera, counts, sample, near } = shown
   const f = scan.frames[shown.frame]
@@ -49,7 +69,7 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
     left = 32,
     top = 146
   const warning = sample.possibleOutline
-  const extra = warning ? 34 : 0
+  const extra = (warning ? 34 : 0) + (unavailable ? 34 : 0)
   const width = Math.max(1120, panel * 3 + gap * 2 + left * 2),
     height = top + tall + 192 + extra
   const start = Math.floor((width - panel * 3 - gap * 2) / 2)
@@ -129,19 +149,7 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
   const [cw, ch] = rotated ? [camera.height, camera.width] : [camera.width, camera.height]
   for (let i = 0; i < 3; i++) {
     const point: Point = [x0(i) + ((cx + 0.5) * panel) / cw, top + ((cy + 0.5) * tall) / ch]
-    for (const [stroke, size] of [
-      ['#101211', 5],
-      ['#ffffff', 2],
-    ] as const) {
-      const points = Array.from(
-        { length: 33 },
-        (_, n): Point => [
-          point[0] + 12 * Math.cos((n * Math.PI) / 16),
-          point[1] + 12 * Math.sin((n * Math.PI) / 16),
-        ],
-      )
-      marks.push({ kind: 'line', points, stroke, width: size, round: true })
-    }
+    markRing(marks, point)
   }
   const bottom = top + tall
   const sampleText =
@@ -177,6 +185,7 @@ export function drawCheck({ result, frame, scan }: ModelCheck, photo: PhotoRows,
     )
   }
   const base = bottom + extra
+  if (unavailable) label(left, base + 36, `No close-up   ·   ${unavailable}`, 17, colours[5], true)
   const legend = [
     [4, 'Within 3 cm', percent(counts.within3cm, counts)],
     [3, '3 to 8 cm', percent(counts.between3and8cm, counts)],
