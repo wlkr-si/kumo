@@ -3,6 +3,7 @@ import type { Scan } from './capture.ts'
 import { depthRenderer } from './checkmesh.ts'
 import { depthObservation } from './homeframe.ts'
 import type { Model } from './readmodel.ts'
+import type { CameraTrack } from './reframe.ts'
 import { Refusal } from './recording.ts'
 import { type CheckRequest, type ReservedView, reservedViews } from './reserved.ts'
 import { type Pixel, toStored, toUpright, uprightSize, uprightTurn } from './upright.ts'
@@ -308,9 +309,14 @@ function totals(rows: Row[]) {
   return { frames: rows.length, counts, edges, modelEdges, outlines }
 }
 
-export async function checkSurface(model: Model, scans: Map<string, Scan>, request: CheckRequest) {
+export async function checkSurface(
+  model: Model,
+  scans: Map<string, Scan>,
+  request: CheckRequest,
+  saved?: CameraTrack[],
+) {
   const { info } = model
-  const selected = await reservedViews(info, scans, request)
+  const selected = await reservedViews(info, scans, request, saved)
   const render = depthRenderer(model)
   const rows: Row[] = []
   let best: FrameResult | undefined
@@ -363,7 +369,7 @@ export async function checkSurface(model: Model, scans: Map<string, Scan>, reque
     ],
   }
   const { point: _, ...frame } = best
-  return { result, frame, rows, scan }
+  return { result, frame, rows, scan, tracks: selected.tracks }
 }
 
 export type ModelCheck = Awaited<ReturnType<typeof checkSurface>>

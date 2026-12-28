@@ -9,6 +9,7 @@ import type { Choice } from '../core/texture.ts'
 import { balancePhotos } from '../core/texels.ts'
 import { type ScanFile, withScan } from './files.ts'
 import { type HomeRequest, loadHome, requireCurrent } from './home.ts'
+import { keepTracks, walkDigest } from './homecache.ts'
 import { changed, digestOf } from './kept.ts'
 import { modelKey, sha256, verifiedExport } from './modelcache.ts'
 import { paintGroups } from './paint.ts'
@@ -44,7 +45,19 @@ export async function modelTextures(
   return photos
 }
 
-export async function identifyModelSource({ path, stamp, opened, scan }: ScanFile, parallel: boolean) {
+export function identifyModelSource(file: ScanFile, parallel: boolean, onReuse?: () => void) {
+  return walkDigest(
+    file.stamp,
+    async () => {
+      const digest = await hashSource(file, parallel)
+      await requireCurrent(file)
+      return digest
+    },
+    onReuse,
+  )
+}
+
+async function hashSource({ path, stamp, opened, scan }: ScanFile, parallel: boolean) {
   if (parallel && scan.source.size >= 256 * 1024 * 1024) {
     try {
       return await digestOf(scan, () => {
@@ -87,7 +100,7 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
   const previous = await verifiedExport(key, '.glb')
   const scans = new Map<string, Scan>()
   const hashes = new Map<string, string>()
-  async function read(i: number): Promise<Uint8Array> {
+  async function read(i: number): Promise<{ glb: Uint8Array; tracks: ModelSurface['tracks'] }> {
     const input = members[i]
     if (input)
       return withScan(input.path, ({ opened, scan, stamp }) => {
@@ -100,9 +113,11 @@ export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, 
     const surface = await modelSurface(home, scans, workers())
     const info = await modelInfo(surface, hashes, stops)
     const photos = await modelTextures(surface, scans)
-    return modelGLB(info, surface, photos)
+    return { glb: modelGLB(info, surface, photos), tracks: surface.tracks }
   }
-  const glb = previous?.bytes ?? (await read(0))
+  const { glb, tracks } = previous ? { glb: previous.bytes, tracks: [] } : await read(0)
   await Promise.all(members.map(requireCurrent))
-  return { glb, members, key, hash: previous?.sha256 ?? sha256(glb), reused: !!previous }
+  const hash = previous?.sha256 ?? sha256(glb)
+  await keepTracks(hash, tracks)
+  return { glb, members, key, hash, reused: !!previous }
 }
