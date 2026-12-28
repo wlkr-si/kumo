@@ -19,7 +19,7 @@ export function uprightTurn(scan: Pick<Scan, 'frames'>, index: number): Turn {
   return 0
 }
 
-export function uprightSize(f: Frame, turn: Turn): Pixel {
+export function uprightSize(f: Pick<Frame, 'imageWidth' | 'imageHeight'>, turn: Turn): Pixel {
   return turn % 180 ? [f.imageHeight, f.imageWidth] : [f.imageWidth, f.imageHeight]
 }
 
@@ -41,6 +41,16 @@ export function toStored(f: Pick<Frame, 'imageWidth' | 'imageHeight'>, turn: Tur
   return [u, v]
 }
 
-export function depthToStored(f: Frame, [x, y]: Pixel): Pixel {
+export function depthToStored(
+  f: Pick<Frame, 'imageWidth' | 'imageHeight' | 'width' | 'height'>,
+  [x, y]: Pixel,
+): Pixel {
   return [(x * f.imageWidth) / f.width, (y * f.imageHeight) / f.height]
+}
+
+export function closeCrop(size: Pixel, [x, y]: Pixel, pixelsPerMetre: number) {
+  const side = Math.min(...size, Math.max(260, Math.round(pixelsPerMetre * 0.32)))
+  const left = Math.max(0, Math.min(size[0] - side, x - Math.floor(side / 2)))
+  const top = Math.max(0, Math.min(size[1] - side, y - Math.floor(side / 2)))
+  return [left, top, left + side - 1, top + side - 1]
 }

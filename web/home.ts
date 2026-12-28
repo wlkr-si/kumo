@@ -1,5 +1,5 @@
 import { unpackHomeSamples } from '../core/homepoints.ts'
-import { homeAngles, homeFrame } from '../core/homeframe.ts'
+import { homeAngles, homeFrame, markerTolerance, roomAtPoint, roomCamera } from '../core/homeframe.ts'
 import {
   cameraChange,
   type CloseUp,
@@ -9,6 +9,7 @@ import {
   selectHome,
   startHome,
 } from '../core/homeview.ts'
+import { pointPanel } from './homephoto.ts'
 import { unzipped } from './page.ts'
 import { type CameraState, Scene } from './scene.ts'
 
@@ -20,7 +21,6 @@ const say = (id: string, text: string) => {
 }
 const press = (el: HTMLElement, on: boolean) => el.setAttribute('aria-pressed', String(on))
 const cm = (m: number) => `${(m * 100).toFixed(1)} cm`
-const seconds = (s: number) => `${s.toFixed(1)} s`
 const status = (message: string) => say('message', message)
 const fail = (code: string, message: string) => ({ ok: false as const, code, message })
 const answer = <T extends { ok: true }>(value: T | ReturnType<typeof fail>) =>
@@ -28,7 +28,9 @@ const answer = <T extends { ok: true }>(value: T | ReturnType<typeof fail>) =>
     ? value
     : {
         error: {
-          kind: value.code === 'no_samples' || value.code === 'no_sample' ? 'unavailable' : 'request',
+          kind: ['no_samples', 'no_sample', 'missing_preview', 'loading_preview'].includes(value.code)
+            ? 'unavailable'
+            : 'request',
           code: value.code,
           message: value.message,
         },
@@ -91,8 +93,41 @@ async function open() {
   let frame: Extract<ReturnType<typeof homeFrame>, { ok: true }>
   let point: HomePoint | null = null
   let rendered = false
+  const panel = pointPanel(page, () => showSample(null))
+  const pin = get('pin')
+  let pending = 0
+  function marker(kind: 'none' | 'outside' | 'moving' | 'covered' | 'gap' | 'visible', message = '') {
+    pin.dataset.state = kind
+    pin.hidden = kind === 'none' || kind === 'outside'
+    say('visibility', message)
+  }
+  function mark() {
+    if (!point && pin.dataset.state === 'none') return
+    clearTimeout(pending)
+    if (!point) return marker('none')
+    const { position } = point
+    const screen = scene.segment(position, position)?.[0]
+    if (
+      !screen ||
+      screen.x < 0 ||
+      screen.y < 0 ||
+      screen.x >= canvas.clientWidth ||
+      screen.y >= canvas.clientHeight
+    )
+      return marker('outside', 'Outside this view')
+    pin.style.left = `${screen.x}px`
+    pin.style.top = `${screen.y}px`
+    marker('moving')
+    pending = window.setTimeout(() => {
+      const gap = scene.surfaceGap(screen, position)
+      if (gap === null || gap < -markerTolerance) marker('gap', 'No visible surface at this point')
+      else if (gap > markerTolerance) marker('covered', 'Behind a nearer surface')
+      else marker('visible')
+    }, 90)
+  }
   scene.onFrame = () => {
     rendered = true
+    mark()
   }
 
   document.title = `${page.title} · kumo`
@@ -230,17 +265,24 @@ async function open() {
     }
   }
 
-  function showSample(index: number | null) {
+  function showSample(index: number | null, bring = true) {
     point = index === null ? null : frame.observation(index)
-    say(
-      'point',
-      point
-        ? `${source(point.recordingId).name} · ${seconds(point.time)}\nFrame ${point.frame} · Pixel ${point.pixel.join(', ')} · ${point.depthMetres.toFixed(2)} m depth`
-        : '',
-    )
+    panel.show(point)
+    mark()
+    if (point && bring) {
+      status('')
+      const aside = get('sample').parentElement
+      if (aside) aside.scrollTop = 0
+    }
     return point
       ? { ok: true as const, point: structuredClone(point) }
       : fail('no_sample', 'Choose a point on a visible surface.')
+  }
+  function locate(id: string) {
+    const index = frame.locate(id)
+    return index === null
+      ? fail('no_sample', 'This point is not in the selection. Check the recording, floor, area and cutaway.')
+      : showSample(index)
   }
   scene.onChoose = (_, index) => showSample(index)
   function snapshot() {
@@ -251,10 +293,12 @@ async function open() {
       count: frame.count,
       available: frame.available,
       point,
+      marker: pin.dataset.state,
+      preview: panel.status(),
       rendered,
     })
   }
-  function select(changes: Partial<HomeSelection>) {
+  function select(changes: Partial<HomeSelection>, id = point?.id) {
     const result = selectHome(page, state, changes)
     if (!result.ok) return result
     const next = result.selection
@@ -264,6 +308,7 @@ async function open() {
       groupSelect.value = String(state.group)
       return image
     }
+    const index = id ? image.locate(id) : null
     status('')
     const fit = !frame || next.group !== state.group || next.floor !== state.floor || next.view !== state.view
     state = next
@@ -276,7 +321,7 @@ async function open() {
       const angles = homeAngles(frame.cloud, stacked, area && source(area.to.recordingId), area?.picture)
       scene.frameRoom(frame.cloud.bounds, angles.azimuth, frame.cloud.positions, angles)
     }
-    showSample(null)
+    showSample(index, false)
     details(area)
     return snapshot()
   }
@@ -289,6 +334,20 @@ async function open() {
     rendered = false
     scene.move(settings)
     return snapshot()
+  }
+  function reveal(id: string) {
+    const room = roomAtPoint(page, data, id)
+    if (!room) return fail('no_sample', 'This depth point is missing. Use an ID from this page.')
+    const chosen = select(room.selection, id)
+    if (!chosen.ok) return chosen
+    get('sample').parentElement?.scrollTo(0, 0)
+    return camera(roomCamera(room, (view) => scene.centreGap(view)))
+  }
+  function bookmark() {
+    if (!location.hash.startsWith('#point=')) return
+    const id = new URLSearchParams(location.hash.slice(1)).get('point')
+    const result = reveal(id ?? '')
+    if (!result.ok) status(result.message)
   }
   function reset(top = false) {
     rendered = false
@@ -321,13 +380,19 @@ async function open() {
   get('leave').onclick = () => select({ view: null })
   get('colour').onclick = () => select({ look: 'colour' })
   get('tint').onclick = () => select({ look: 'source' })
+  get('room-view').onclick = () => {
+    if (point && location.hash === get<HTMLAnchorElement>('room-view').hash) bookmark()
+  }
 
   let started = select(first)
   if (!started.ok) started = select({ ...first, floor: null, cut: false })
   if (!started.ok) throw new Error(started.message)
+  window.addEventListener('hashchange', bookmark)
+  bookmark()
   const manifest = {
     use: 'inspection-only',
     omitted: page.omitted,
+    previews: page.previews,
     groups,
     sources: sources.map(({ frames, transform: _, ...s }) => ({ ...s, frames: frames.length })),
     views,
@@ -342,6 +407,9 @@ async function open() {
       select: (changes: Partial<HomeSelection>) => answer(select(changes)),
       setCamera: (settings: Partial<CameraState>) => answer(camera(settings)),
       pick: (x: number, y: number) => answer(pick(x, y)),
+      locate: (id: string) => answer(locate(id)),
+      reveal: (id: string) => answer(reveal(id)),
+      preview: () => answer(panel.picture()),
       clear: () => {
         showSample(null)
         return snapshot()

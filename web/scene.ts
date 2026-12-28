@@ -473,16 +473,34 @@ export class Scene {
     this.invalidate()
   }
   sampleAt(x: number, y: number): number | null {
+    return this.surfaceAt(x, y)?.index ?? null
+  }
+  surfaceGap(screen: Screen, point: XYZ) {
+    const hit = this.surfaceAt(screen.x, screen.y)
+    if (!hit) return null
+    const offset = new T.Vector3(...point).applyMatrix4(this.camera.matrixWorldInverse)
+    return -offset.z - hit.depth
+  }
+  centreGap({ target, azimuth, elevation, distance }: CameraState) {
+    const probe = this.camera.clone()
+    const centre = new T.Vector3(...target)
+    const held = Math.min(distance, this.orbit.maxDistance)
+    probe.position.copy(centre).addScaledVector(this.toward(azimuth, elevation), held)
+    probe.lookAt(centre)
+    probe.near = Math.max(0.01, held / 200)
+    probe.far = Math.max(probe.far, held + 1)
+    probe.updateProjectionMatrix()
+    const hit = this.surfaceAt(this.container.clientWidth / 2, this.container.clientHeight / 2, probe)
+    return hit ? held - hit.depth : null
+  }
+  private surfaceAt(x: number, y: number, camera = this.camera) {
     if (!this.cloud || !Number.isFinite(x) || !Number.isFinite(y)) return null
     const { positions: p, normals: n, radii } = this.cloud
     const exact = this.surfacePick
-    this.camera.updateMatrixWorld()
-    const turn = this.camera.matrixWorldInverse.elements
-    const eye = this.camera.position
-    const m = new T.Matrix4().multiplyMatrices(
-      this.camera.projectionMatrix,
-      this.camera.matrixWorldInverse,
-    ).elements
+    camera.updateMatrixWorld()
+    const turn = camera.matrixWorldInverse.elements
+    const eye = camera.position
+    const m = new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements
     const w = this.container.clientWidth,
       h = this.container.clientHeight
     const scale = h / (2 * Math.tan((field / 2) * radians))
@@ -498,7 +516,7 @@ export class Scene {
       if (depth <= 0 || (!exact && depth > nearest)) continue
       const pixel = depth / scale
       const radius = Math.max(radii[i / 3], smallest * pixel)
-      if (exact && (depth < this.camera.near || depth > this.camera.far || depth - radius > nearest)) continue
+      if (exact && (depth < camera.near || depth > camera.far || depth - radius > nearest)) continue
       const dx = (((m[0] * a + m[4] * b + m[8] * c + m[12]) / depth + 1) * w) / 2 - x,
         dy = ((1 - (m[1] * a + m[5] * b + m[9] * c + m[13]) / depth) * h) / 2 - y
       const off = dx * dx + dy * dy
@@ -526,7 +544,7 @@ export class Scene {
       nearest = score
       best = i
     }
-    return best < 0 ? null : best / 3
+    return best < 0 ? null : { index: best / 3, depth: nearest }
   }
   private nearestFace(x: number, y: number, rect: DOMRect): XYZ | null {
     if (!this.object) return null
