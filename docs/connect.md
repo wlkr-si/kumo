@@ -28,7 +28,7 @@ Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where
 
 For a [private 3D home](home.md#follow-a-point-to-a-photograph-or-a-model), set `page: true` on `draw_home`. Add `previews: true` to embed reduced camera views, including areas outside the cutaway. **Copy for agent** on a point gives the exact `lookCloser`, `findAngles` and `buildDetail` arguments to pass to `look_closer`, `find_angles` and `build_detail`. They read the original recordings.
 
-For a [whole home in 3D](model.md), ask “Show me the office from the stairs and tell me what the depth camera saw.” Use `build_home_model` with connected rooms, then `inspect_home_model` with the returned ID and a viewpoint. Use `probes` to follow a surface back to its original photo and depth.
+For a [whole home in 3D](model.md), ask “Show me the office from the stairs and tell me what the depth camera saw.” Use `build_home_model` with connected rooms, then `inspect_home_model` with the returned ID and a viewpoint. Use `probes` to follow a surface back to its original photo and depth. For a second check, `check_home_model` shows [the saved surface beside a reserved camera view](model.md#check-the-model-against-reserved-views).
 
 For a [textured model](detail.md), ask “Build a close 3D view of the back of the desk, show me another angle and check the cables in the source photos.” Use `build_detail` with `scope: "room"` to see the space around the camera. Supply `withRoom` in room scope to [check a second walk](detail.md#fill-in-a-room-from-a-second-walk) and add the surfaces it sees. Read `point.photo.recordingId` with the frame number. Omit `scope` for a close-up of the selected point. Request `page: true` for an offline page containing the full original pictures.
 

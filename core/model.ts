@@ -19,7 +19,7 @@ type View = DepthFrame & {
   weak?: Float32Array
 }
 
-function spread(available: number[], limit: number) {
+export function spreadFrames(available: number[], limit: number) {
   const count = Math.min(limit, available.length)
   return Array.from(
     { length: count },
@@ -27,11 +27,13 @@ function spread(available: number[], limit: number) {
   )
 }
 
-function plan(scan: Scan) {
+export const modelStride = (f: { width: number; height: number }) => Math.ceil(Math.max(f.width, f.height) / 256)
+
+export function modelFrames(scan: Scan) {
   const { indices, extra } = walkSelection(scan)
   const aligned = new Set([...indices, ...extra])
   const other = scan.frames.map((_, i) => i).filter((i) => !aligned.has(i) && isPose(scan.frames[i]))
-  const reserved = spread(other, Math.min(320, Math.floor(other.length / 2)))
+  const reserved = spreadFrames(other, Math.min(320, Math.floor(other.length / 2)))
   const withheld = new Set(reserved)
   const primary = indices.length < 24 ? indices : indices.filter((_, i) => i % 4 !== 2)
   return { aligned, primary, reserved, more: other.filter((k) => !withheld.has(k)) }
@@ -64,7 +66,7 @@ async function prepare(home: Home, scans: Map<string, Scan>) {
         'A recording in the home is missing. Open the home again.',
         'missing',
       )
-    return { ...plan(scan), ...s, scan }
+    return { ...modelFrames(scan), ...s, scan }
   })
   if (new Set(plans.map((p) => p.scan.info.source)).size > 1)
     throw new Refusal(
@@ -81,13 +83,13 @@ async function prepare(home: Home, scans: Map<string, Scan>) {
     const track = sampleTrack(scan, recordingId, transform)
     const chosen = new Set([
       ...primary,
-      ...spread(more, Math.floor((more.length * budget) / Math.max(1, wanted))),
+      ...spreadFrames(more, Math.floor((more.length * budget) / Math.max(1, wanted))),
     ])
     const selected = [...new Set([...aligned, ...chosen])].sort((a, b) => a - b)
     const start = frames.length
     for (const index of selected) {
       const f = scan.frames[index]
-      const stride = Math.ceil(Math.max(f.width, f.height) / 256)
+      const stride = modelStride(f)
       const data = await depthFrame(scan, index, { held: false, colour: false, step: stride })
       if (aligned.has(index)) track.add(data)
       if (chosen.has(index) && data.depth.some(Boolean)) {

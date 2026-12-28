@@ -46,6 +46,7 @@ import { align } from './align.ts'
 import { changes, readings } from './changes.ts'
 import { home } from './home.ts'
 import { inspectModel, model } from './model.ts'
+import { modelCheck } from './modelcheck.ts'
 import { walk } from './walk.ts'
 import { network } from './network.ts'
 import { plan } from './plan.ts'
@@ -106,6 +107,10 @@ const usage = [
   '          --look colour|shape|support, --eye X,Y,Z --target X,Y,Z and --fov DEG. On model, repeat',
   '          --stop RECORDING_ID,FRAME,LABEL to name viewpoints. Revisit with --at LABEL. Inspect',
   '          the same surfaces and depth sources offline. Gaps are unknown. See docs/model.md.',
+  '  ./kumo model-check MODEL.glb [ROOM...] [--at LABEL|RECORDING_ID,FRAME | --all] [--pixel X,Y] [--picture NEW.png|NEW.svg] [--json]',
+  '          Compare the saved surface against reserved camera views. Omit rooms to use the original IDs.',
+  '          Use --pixel for a location in the upright reserved photo after choosing a viewpoint with --at.',
+  '          A label looks nearby. An exact frame must be reserved. Default sampling takes up to 12 per recording.',
   '  ./kumo home PLACE|ROOM... [NEW.svg|NEW.png] [--from SPOT --to SPOT] [--page NEW.html [--previews] [--refine]] [--json]',
   '          Join recordings on a plan. SPOT is a room, a thing ID or X,Z. The optional offline 3D page',
   '          shows measured samples, storeys, sources and checked local fits. It never changes the plan.',
@@ -870,6 +875,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   home,
   model,
   'model-view': inspectModel,
+  'model-check': modelCheck,
   overlap,
   revisit,
   network,

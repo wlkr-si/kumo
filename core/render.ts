@@ -104,9 +104,14 @@ function targetFor(camera: PerspectiveCamera, cut: number): Target {
   }
 }
 
-export function visibleTriangles(camera: PerspectiveCamera, mesh: Triangles, normals = faceNormals(mesh)) {
+export function visibleTriangles(
+  camera: PerspectiveCamera, mesh: Triangles, normals = faceNormals(mesh), spans?: number[],
+) {
   const result = targetFor(camera, Infinity)
-  drawMesh(result, mesh, normals, 'front')
+  if (spans) {
+    for (let i = 0; i < spans.length; i += 2)
+      drawMesh(result, mesh, normals, 'front', spans[i], spans[i + 1])
+  } else drawMesh(result, mesh, normals, 'front')
   return { depth: result.depth, source: result.source }
 }
 
@@ -115,6 +120,8 @@ function drawMesh(
   mesh: Triangles,
   normals: Float32Array,
   pass: Pass,
+  start = 0,
+  end = mesh.indices.length,
 ) {
   const { width, height, pose: m, far } = camera
   const rest = pass === 'left out'
@@ -123,7 +130,7 @@ function drawMesh(
   const { positions: p, indices } = mesh
   const ring = new Float64Array(12)
   const corner = new Float64Array(9)
-  for (let i = 0; i < indices.length; i += 3) {
+  for (let i = start; i < end; i += 3) {
     const first = 3 * indices[i]
     const facing =
       normals[i] * (m[12] - p[first]) +

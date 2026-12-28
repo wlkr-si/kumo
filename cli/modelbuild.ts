@@ -36,7 +36,7 @@ export async function modelTextures(
   return photos
 }
 
-async function identify({ path, stamp, opened, scan }: ScanFile, parallel: boolean) {
+export async function identifyModelSource({ path, stamp, opened, scan }: ScanFile, parallel: boolean) {
   if (parallel && scan.source.size >= 256 * 1024 * 1024) {
     try {
       return await digestOf(scan, () => {
@@ -51,7 +51,7 @@ async function identify({ path, stamp, opened, scan }: ScanFile, parallel: boole
 }
 
 export async function buildModel(request: Pick<HomeRequest, 'rooms' | 'place'>, stops?: ModelStop[]) {
-  const { home, members, leftOut } = await loadHome(request, undefined, identify)
+  const { home, members, leftOut } = await loadHome(request, undefined, identifyModelSource)
   if (leftOut.length)
     throw new Refusal(
       'incomplete_home',

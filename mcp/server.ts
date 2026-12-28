@@ -8,6 +8,7 @@ import { renderAngles } from '../cli/angles.ts'
 import { renderRevisit } from '../cli/revisit.ts'
 import { renderHome } from '../cli/home.ts'
 import { renderModel } from '../cli/model.ts'
+import { renderCheck } from '../cli/modelcheck.ts'
 import { modelLooks } from '../core/modelview.ts'
 import { keepPicture } from '../cli/keep.ts'
 import { keepScans } from '../cli/kept.ts'
@@ -939,6 +940,27 @@ function createServer() {
           { ...view, page: page || undefined, inline: true },
         )
         return show('model', 'rendered', image && Buffer.from(image).toString('base64'), result)
+      }),
+  )
+  server.registerTool(
+    'check_home_model',
+    {
+      description:
+        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
+      annotations,
+      inputSchema: z.strictObject({
+        modelId: z.string(),
+        rooms: z.array(room).min(1).max(12).optional(),
+        at: z.union([z.string().min(1), z.strictObject(modelFrame)]).optional().describe('A label to check a nearby reserved view, or an exact reserved recordingId and frame.'),
+        pixel: z.tuple([z.int(), z.int()]).optional().describe('An upright original pixel [x,y] in the selected reserved photo. Requires at.'),
+        all: z.boolean().optional().describe('Check every reserved camera. Omit at.'),
+      }),
+    },
+    ({ modelId, rooms, at, all, pixel }) =>
+      attempt(async () => {
+        const paths = rooms && (await Promise.all(rooms.map(scanOf)))
+        const { jpeg, result } = await renderCheck({ modelId }, paths, { at, all, pixel })
+        return show('model-check', 'drawn', jpeg, result)
       }),
   )
   server.registerTool(

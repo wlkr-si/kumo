@@ -55,9 +55,44 @@ Read `view.probes[].point`. A null point means the ray missed the displayed surf
 
 Kumo samples up to 4,096 depth frames across the recordings and applies [camera corrections](home.md#compare-a-walk-with-and-without-camera-corrections) where supported. It combines depth on a 3.2 cm grid and trims the surface where support runs out. Grid spacing alone cannot tell you the measurement accuracy. Check narrow edges and occlusions against the source pictures. Use [independent measurements for fit](fit.md).
 
+## Check the model against reserved views
+
+Ask “Where does the model disagree with the camera near the desk?” Keep the original recordings available. Kumo projects the **saved triangles** into views held out from surface reconstruction, texture selection and camera fitting. It checks the input hashes, replays the camera corrections and verifies the contributing cameras against the GLB.
+
+```sh
+./kumo model-check home.glb --picture check.png --json
+./kumo model-check home.glb --at Workstation --picture desk.png --json
+./kumo model-check home.glb --at Workstation --pixel 420,620 --json
+./kumo model-check home.glb first.kumo second.kumo --all --picture all.png --json
+```
+
+Use a viewpoint actually saved in your GLB and an upright photo pixel in bounds. Supply every original recording once, in any order, or let Kumo find them by ID in [your library](rooms.md). Use a new PNG or SVG path. Without a picture path the command returns the numbers alone.
+
+- The default samples up to 12 reserved frames per recording. `--all` checks every reserved frame. The picture shows one example, favouring views with more large differences and gaps. The header totals cover the entire selection. The legend covers the frame shown.
+- `--at LABEL` selects a nearby reserved camera from the same recording within 2 seconds, 50 cm and 25 degrees. Read `shown.near.offset` for the actual difference. To repeat a check exactly, use `--at RECORDING_ID,FRAME` from `shown` or a source's `checkedFrames`. A contributing frame cannot check itself.
+- `--pixel X,Y` with `--at` moves the ring to the nearest sampled depth pixel in **that reserved photo**. Coordinates start at the top left of the full upright photo. See `shown.sample.photoSize` and `photoPixel`. Without a pixel, the ring highlights one location in a cluster of differences when available.
+
+Read `counts` for the selection and `shown.counts` for the single frame. The denominator is `checked`, the number of readings between 0.15 m and 5 m with depth confidence 1 or 2. The grid samples up to 320 pixels on the long side. `noDepth` counts the excluded pixels. `within3cm`, `between3and8cm`, `nearerOver8cm`, `fartherOver8cm` and `missing` sum to `checked`. Direction describes the model relative to the recorded depth. A gap counts even if the rest of the surface agrees. `edges` reports a subset where adjacent depths differ by more than 9 cm.
+
+At the ring, `shown.sample.measured` identifies the reserved depth reading. `shown.sample.model` traces the model hit to the original supporting camera and optional photo or conflicting example. Either side can be null. The signed difference is only available when both are present.
+
+This check uses poses from the same walks. Nearby frames may share tracking errors, and an object may have moved. The percentages describe the sampled rays. They cannot tell you how much of a building was scanned or the physical accuracy of an installation.
+
+**No reserved views.** Short walks may use all their cameras. `no_reserved_views` means the model has no spare camera for this check. `no_check_depth` means the selected views have no reliable depth. Use the support view and inspect the original pictures, or try a longer walk. When the original bytes differ, supply the exact recording or rebuild the model.
+
+For a reproducible example, [build the Mac tools](build.md) and generate a longer office walk.
+
+```sh
+.build/fixture office-walk walk.kumo
+./kumo model walk.kumo walk.glb --json
+./kumo model-check walk.glb walk.kumo --all --picture check.png --json
+```
+
 ## Drive it from an agent
 
 Call `build_home_model` with `rooms` or `place`. Add `page: true`, `previews: true` or `stops: [{recordingId, frame, label}]` as needed. Keep the returned `id` and pass it as `modelId` to `inspect_home_model`. Both return a picture and structured results. Both accept `look`, `floor` (null for all), `cut`, `at` (a label or a recording and frame), `eye`, `target`, `fov` and `probes`.
+
+Use `check_home_model` with `modelId` to get the comparison and counts. Pass `at` as a label or `{recordingId, frame}`. Add `pixel: [x, y]` to inspect a specific point, or omit `at` and pass `all: true` for the full comparison. Pass a returned `lookCloser` to `look_closer` to see its original photo crop.
 
 In the open page, wait for `window.kumo`. The calls below choose a view and pick its centre. Page coordinates are CSS pixels relative to the canvas.
 

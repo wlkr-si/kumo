@@ -111,20 +111,23 @@ func jpeg(_ pixels: Data, _ width: Int, _ height: Int) -> Data {
   return result as Data
 }
 
-func office(to url: Foundation.URL) throws {
+func office(to url: Foundation.URL, walk: Bool = false) throws {
   let output = try Recording(
     url: url,
     info: Preamble(
-      source: "synthetic", device: "Kumo reference office", created: "2026-12-21T00:00:00Z", hz: 5
+      source: "synthetic", device: "Kumo reference office",
+      created: walk ? "2026-12-21T00:01:00Z" : "2026-12-21T00:00:00Z", hz: 5
     ))
   let objects = room()
   let w = 160
   let h = 120
   let focal: Float = 122
-  for i in 0..<18 {
-    let angle = Float(i) * 0.133 - 0.65
-    let eye = V(2.52 * sin(angle), 1.62 + Float(i % 3) * 0.33, 2.55 * cos(angle))
-    let aim = V(Float(i % 3 - 1) * 0.44, 0.8, -0.47)
+  let frames = walk ? 288 : 18
+  for i in 0..<frames {
+    let angle = walk ? Float(i) * 0.009 - 1.28 : Float(i) * 0.133 - 0.65
+    let level = walk ? 1 + sin(4 * angle) : Float(i % 3)
+    let eye = V(2.52 * sin(angle), 1.62 + level * 0.33, 2.55 * cos(angle))
+    let aim = V((level - 1) * 0.44, 0.8, -0.47)
     let back = normalize(eye - aim)
     let right = normalize(cross(V(0, 1, 0), back))
     let up = cross(back, right)
@@ -168,7 +171,7 @@ func office(to url: Foundation.URL) throws {
       entry, depth: depth.withUnsafeBytes { Data($0) }, confidence: conf, rgba: rgba, jpeg: jpg)
   }
   for obj in objects { try obj.write(output) }
-  try output.close(reason: "Complete", skipped: 0, elapsed: 3.6)
+  try output.close(reason: "Complete", skipped: 0, elapsed: Double(frames) / 5)
   print(
     "Synthetic office · \(output.frames) frames · \(output.meshes) mesh sections · \(output.bytes) bytes"
   )
@@ -1089,14 +1092,16 @@ func check(_ holds: Bool, _ message: @autoclosure () -> String) {
 @main struct Fixture {
   static func main() throws {
     let arguments = CommandLine.arguments
-    let names = "office home-1 home-2 home-3 home-4 home-5 equipment-1 equipment-2"
+    let names = "office office-walk home-1 home-2 home-3 home-4 home-5 equipment-1 equipment-2"
     guard arguments.count == 3, names.split(separator: " ").map(String.init).contains(arguments[1])
     else {
       print("Use fixture SCENE OUT.kumo, where SCENE is one of \(names).", to: &standardError)
       exit(2)
     }
     let url = Foundation.URL(fileURLWithPath: arguments[2])
-    guard let scene = catalogue(arguments[1]) else { return try office(to: url) }
+    guard let scene = catalogue(arguments[1]) else {
+      return try office(to: url, walk: arguments[1] == "office-walk")
+    }
     let truth = try record(arguments[1], scene, to: url)
     let json = try JSONSerialization.data(withJSONObject: truth, options: [.sortedKeys])
     FileHandle.standardOutput.write(json)
