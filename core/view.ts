@@ -33,7 +33,8 @@ const settings = {
   ceilingClearance: 0.08,
   headroom: 1.2,
 }
-const stride = 13
+const surfaceStride = 9
+const colourStride = 13
 const probe = (1 << 9) + 1
 
 function scatter(x: number, y: number, z: number) {
@@ -61,7 +62,9 @@ class Cells {
   private table: Int32Array
   count = 0
   voxel: number
-  constructor(voxel: number, scan: Scan) {
+  readonly stride: number
+  constructor(voxel: number, scan: Scan, stride: number) {
+    this.stride = stride
     const { capacity, entries } = initialCapacity(scan)
     this.voxel = voxel
     this.data = new Float32Array(capacity * stride)
@@ -99,6 +102,7 @@ class Cells {
     return this.lookup(x, y, z, true)
   }
   private grow() {
+    const stride = this.stride
     const size = 2 * this.count
     const data = new Float32Array(size * stride)
     data.set(this.data)
@@ -116,7 +120,7 @@ class Cells {
     }
   }
   coarsen(reached: number[]) {
-    const old = this.data
+    const { data: old, stride } = this
     let frame = 0
     while (reached[frame] === 0) frame++
     const total = this.count
@@ -132,17 +136,17 @@ class Cells {
         if (to !== from) for (let k = 0; k < stride; k++) old[to + k] = old[from + k]
         continue
       }
-      const w = old[to + 9] + old[from + 9]
-      const t = old[from + 9] / w
+      const w = old[to + 6] + old[from + 6]
+      const t = old[from + 6] / w
       for (let k = 0; k < 3; k++) {
         old[to + k] += (old[from + k] - old[to + k]) * t
         old[to + k + 3] += old[from + k + 3]
-        old[to + k + 6] += (old[from + k + 6] - old[to + k + 6]) * t
+        if (stride === colourStride) old[to + k + 9] += (old[from + k + 9] - old[to + k + 9]) * t
       }
-      old[to + 9] = w
-      old[to + 10] = Math.min(old[to + 10], old[from + 10])
-      old[to + 11] = Math.max(old[to + 11], old[from + 11])
-      old[to + 12] += old[from + 12]
+      old[to + 6] = w
+      old[to + 7] = Math.min(old[to + 7], old[from + 7])
+      if (stride === colourStride) old[to + 12] = Math.max(old[to + 12], old[from + 12])
+      old[to + 8] += old[from + 8]
     }
     old.fill(0, this.count * stride, total * stride)
   }
@@ -171,7 +175,9 @@ async function cellSize(scan: Scan) {
 
 const clouds = new WeakMap<Scan, Promise<RoomCloud>>()
 
-export function roomCloud(scan: Scan, options?: Parameters<typeof readCloud>[1]) {
+type CloudOptions = { minConfidence?: number; progress?: (n: number, total: number) => void }
+
+export function roomCloud(scan: Scan, options?: CloudOptions) {
   return options ? readCloud(scan, options) : sharedCloud(scan, () => readCloud(scan))
 }
 
@@ -185,26 +191,49 @@ export function sharedCloud(scan: Scan, build: () => Promise<RoomCloud>) {
   return cloud
 }
 
-async function readCloud(
+type Fused = { cells: Cells; kept: Uint8Array; reached: number[]; stats: RoomCloud['stats'] }
+
+export async function planPoints(scan: Scan): Promise<Pick<RoomCloud, 'positions' | 'normals'>> {
+  const known = clouds.get(scan)
+  if (known) return known
+  const { cells, kept } = await fuse(scan, false)
+  return surfacePoints(cells, kept)
+}
+
+async function readCloud(scan: Scan, options?: CloudOptions) {
+  const { cells, kept, reached, stats } = await fuse(scan, true, options)
+  return gather(cells, kept, reached, stats)
+}
+
+async function fuse(
   scan: Scan,
-  {
-    minConfidence = 1,
-    progress,
-  }: { minConfidence?: number; progress?: (n: number, total: number) => void } = {},
-): Promise<RoomCloud> {
-  const cells = new Cells(await cellSize(scan), scan)
+  colour: boolean,
+  { minConfidence = 1, progress }: CloudOptions = {},
+): Promise<Fused> {
+  const stride = colour ? colourStride : surfaceStride
+  const cells = new Cells(await cellSize(scan), scan, stride)
   const reached: number[] = []
   let valid = 0,
     high = 0
+  const read = (f: Scan['frames'][number]) => {
+    const data = observations(scan, f, colour)
+    data.catch(() => undefined)
+    return data
+  }
+  const ahead = scan.frames.slice(0, 2).map(read)
   for (const [index, f] of scan.frames.entries()) {
-    const { depth, confidence, rgba } = await observations(scan, f)
+    const { depth, confidence, rgba } = await (ahead.shift() as ReturnType<typeof read>)
+    const next = scan.frames[index + 2]
+    if (next) ahead.push(read(next))
     const w = f.width,
       h = f.height
     const d = aligned(depth, w * h)
     const [fx, fy, cx, cy] = f.intrinsics
     const m = f.pose
-    const rayX = Float32Array.from({ length: w }, (_, x) => ((x * f.imageWidth) / w - cx) / fx)
-    const rayY = Float32Array.from({ length: h }, (_, y) => (cy - (y * f.imageHeight) / h) / fy)
+    const rayX = new Float32Array(w)
+    const rayY = new Float32Array(h)
+    for (let x = 0; x < w; x++) rayX[x] = ((x * f.imageWidth) / w - cx) / fx
+    for (let y = 0; y < h; y++) rayY[y] = (cy - (y * f.imageHeight) / h) / fy
     const pixel = f.imageWidth / w / fx
     for (let y = 1; y < h - 1; y++)
       for (let x = 1; x < w - 1; x++) {
@@ -231,7 +260,8 @@ async function readCloud(
           nz = ax * by - ay * bx
         const X = rayX[x],
           Y = rayY[y]
-        const size = Math.sqrt((nx * nx + ny * ny + nz * nz) * (X * X + Y * Y + 1))
+        const norm = nx * nx + ny * ny + nz * nz
+        const size = Math.sqrt(norm * (X * X + Y * Y + 1))
         const facing = (nz - nx * X - ny * Y) / size
         if (!(facing > settings.minFacing)) continue
         const px = X * z,
@@ -243,33 +273,35 @@ async function readCloud(
         const p = cells.data
         const weight = ((level === 2 ? 1 : level === 1 ? 0.2 : 0.05) * facing) / (z * z)
         const footprint = (z * pixel) / Math.sqrt(facing)
-        const known = p[at + 9]
+        const known = p[at + 6]
         const t = weight / (known + weight)
         p[at] += (wx - p[at]) * t
         p[at + 1] += (wy - p[at + 1]) * t
         p[at + 2] += (wz - p[at + 2]) * t
-        const q = weight / Math.sqrt(nx * nx + ny * ny + nz * nz)
+        const q = weight / Math.sqrt(norm)
         p[at + 3] += (m[0] * nx + m[4] * ny + m[8] * nz) * q
         p[at + 4] += (m[1] * nx + m[5] * ny + m[9] * nz) * q
         p[at + 5] += (m[2] * nx + m[6] * ny + m[10] * nz) * q
-        p[at + 6] += (rgba[4 * j] - p[at + 6]) * t
-        p[at + 7] += (rgba[4 * j + 1] - p[at + 7]) * t
-        p[at + 8] += (rgba[4 * j + 2] - p[at + 8]) * t
-        p[at + 9] = known + weight
-        if (!known || footprint < p[at + 10]) p[at + 10] = footprint
-        if (level > p[at + 11]) p[at + 11] = level
-        p[at + 12]++
+        if (colour) {
+          p[at + 9] += (rgba[4 * j] - p[at + 9]) * t
+          p[at + 10] += (rgba[4 * j + 1] - p[at + 10]) * t
+          p[at + 11] += (rgba[4 * j + 2] - p[at + 11]) * t
+          if (level > p[at + 12]) p[at + 12] = level
+        }
+        p[at + 6] = known + weight
+        if (!known || footprint < p[at + 7]) p[at + 7] = footprint
+        p[at + 8]++
       }
     reached.push(cells.count)
     if (cells.count > settings.maxCells) cells.coarsen(reached)
     progress?.(index + 1, scan.frames.length)
   }
-  if (!cells.count && valid && minConfidence > 0) return readCloud(scan, { minConfidence: 0, progress })
+  if (!cells.count && valid && minConfidence > 0) return fuse(scan, colour, { minConfidence: 0, progress })
   const kept = surfaceOnly(cells, Math.min(4, 1 + Math.floor(scan.frames.length / 60)))
-  return gather(cells, kept, reached, { valid, high, minConfidence, voxel: cells.voxel })
+  return { cells, kept, reached, stats: { valid, high, minConfidence, voxel: cells.voxel } }
 }
 
-function medianWeight(data: Float32Array, count: number) {
+function medianWeight(data: Float32Array, count: number, stride: number) {
   if (!count) return 0
   const bits = new Uint32Array(data.buffer, data.byteOffset, data.length)
   const bins = new Uint32Array(65536)
@@ -279,11 +311,11 @@ function medianWeight(data: Float32Array, count: number) {
     while (rank >= bins[i]) rank -= bins[i++]
     return i
   }
-  for (let i = 0; i < count; i++) bins[bits[i * stride + 9] >>> 16]++
+  for (let i = 0; i < count; i++) bins[bits[i * stride + 6] >>> 16]++
   const high = select()
   bins.fill(0)
   for (let i = 0; i < count; i++) {
-    const word = bits[i * stride + 9]
+    const word = bits[i * stride + 6]
     if (word >>> 16 === high) bins[word & 65535]++
   }
   const word = new Uint32Array([(high << 16) | select()])
@@ -291,13 +323,13 @@ function medianWeight(data: Float32Array, count: number) {
 }
 
 function surfaceOnly(cells: Cells, fewest: number) {
-  const { data: p, count, voxel } = cells
+  const { data: p, count, voxel, stride } = cells
   const kept = new Uint8Array(count)
-  const weakest = medianWeight(p, count) * settings.weakFraction
+  const weakest = medianWeight(p, count, stride) * settings.weakFraction
   for (let i = 0; i < count; i++) {
     const at = i * stride
-    const weight = p[at + 9]
-    if (p[at + 12] < fewest || weight < weakest) continue
+    const weight = p[at + 6]
+    if (p[at + 8] < fewest || weight < weakest) continue
     const x = p[at],
       y = p[at + 1],
       z = p[at + 2]
@@ -312,7 +344,7 @@ function surfaceOnly(cells: Cells, fewest: number) {
       const other = cells.find(x + nx * step, y + ny * step, z + nz * step)
       if (other < 0 || other === i) continue
       const to = other * stride
-      const rival = p[to + 9]
+      const rival = p[to + 6]
       if (rival < weight || (rival === weight && other > i)) continue
       if (step >= -3 && step <= 3) {
         if (p[to + 3] * nx + p[to + 4] * ny + p[to + 5] * nz <= 0) continue
@@ -325,7 +357,7 @@ function surfaceOnly(cells: Cells, fewest: number) {
   for (let i = 0; i < count; i++) {
     if (!kept[i]) continue
     const at = i * stride
-    const reach = Math.max(voxel, p[at + 10])
+    const reach = Math.max(voxel, p[at + 7])
     let near = 0
     for (let dx = -1; dx <= 1 && near < 3; dx++)
       for (let dy = -1; dy <= 1 && near < 3; dy++)
@@ -339,12 +371,27 @@ function surfaceOnly(cells: Cells, fewest: number) {
   return kept
 }
 
-function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCloud['stats']): RoomCloud {
-  const { data: p, count, voxel } = cells
+function surfacePoints({ data, count, stride }: Cells, kept: Uint8Array) {
   const total = kept.reduce((n, k) => n + k, 0)
-  const positions = new Float32Array(total * 3),
-    normals = new Int8Array(total * 3),
-    colors = new Uint8Array(total * 3),
+  const positions = new Float32Array(total * 3)
+  const normals = new Int8Array(total * 3)
+  for (let i = 0, n = 0; i < count; i++) {
+    if (!kept[i]) continue
+    const at = i * stride
+    const length = Math.hypot(data[at + 3], data[at + 4], data[at + 5])
+    for (let k = 0; k < 3; k++) {
+      positions[n] = data[at + k]
+      normals[n++] = Math.round((127 * data[at + 3 + k]) / length)
+    }
+  }
+  return { positions, normals }
+}
+
+function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCloud['stats']): RoomCloud {
+  const { data: p, count, voxel, stride } = cells
+  const { positions, normals } = surfacePoints(cells, kept)
+  const total = positions.length / 3
+  const colors = new Uint8Array(total * 3),
     radii = new Float32Array(total),
     confidence = new Uint8Array(total)
   const bounds: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
@@ -354,17 +401,14 @@ function gather(cells: Cells, kept: Uint8Array, reached: number[], stats: RoomCl
     while (reached[frame] === i) reached[frame++] = n
     if (!kept[i]) continue
     const at = i * stride
-    const length = Math.hypot(p[at + 3], p[at + 4], p[at + 5])
     for (let k = 0; k < 3; k++) {
       const v = p[at + k]
-      positions[3 * n + k] = v
       bounds[k] = Math.min(bounds[k], v)
       bounds[k + 3] = Math.max(bounds[k + 3], v)
-      normals[3 * n + k] = Math.round((127 * p[at + 3 + k]) / length)
-      colors[3 * n + k] = Math.round(p[at + 6 + k])
+      colors[3 * n + k] = Math.round(p[at + 9 + k])
     }
-    radii[n] = Math.min(6 * voxel, Math.max(1.5 * voxel, p[at + 10]))
-    confidence[n] = p[at + 11]
+    radii[n] = Math.min(6 * voxel, Math.max(1.5 * voxel, p[at + 7]))
+    confidence[n] = p[at + 12]
     n++
   }
   while (frame < reached.length) reached[frame++] = n

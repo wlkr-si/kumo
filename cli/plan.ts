@@ -19,7 +19,7 @@ import {
   withScan,
 } from './files.ts'
 import { keepPlan, planKey, readPlan } from './homecache.ts'
-import { requireCurrent } from './kept.ts'
+import { requireCurrent, scanIdleMs } from './kept.ts'
 import { resolveInput } from './rooms.ts'
 
 const help = 'Use ./kumo plan ROOM [NEW.svg|NEW.png] [--ref JSON_OR_FILE] [--json].'
@@ -76,7 +76,7 @@ async function drawingFor(file: ScanFile, reference?: unknown, withPoints = fals
   const answer = await answerPlan(file.opened, file.scan, reference, async (opened, scan) => {
     const { key } = await planKey(file)
     const kept = await readPlan(key, opened.recordingId)
-    const ready = kept ?? (await preparePlan(opened, scan))
+    const ready = kept ?? (await preparePlan(opened, scan, scanIdleMs() ? 'shared' : 'once'))
     if (withPoints) points = kept?.points ?? (await landmarks(ready.plan, scan, ready.things))
     if (!kept || (points && !kept.points)) {
       await requireCurrent(file)
