@@ -1,6 +1,7 @@
 import { availableParallelism } from 'node:os'
 import { photo, type Scan } from '../core/capture.ts'
 import type { TextureSource } from '../core/detailmap.ts'
+import type { gaps } from '../core/foreground.ts'
 import { type ModelSurface, modelSurface, type SurfaceWorkers } from '../core/model.ts'
 import { modelGLB, modelInfo, modelPhotoKey } from '../core/modelasset.ts'
 import type { ModelStop } from '../core/modelstops.ts'
@@ -76,6 +77,10 @@ function workers(): SurfaceWorkers | undefined {
   if (count < 2 || process.availableMemory() < 4 * 2 ** 30) return
   return {
     count,
+    async gaps(part) {
+      const { made, stop } = apart<ReturnType<typeof gaps>>({ do: 'gaps', part })
+      return made.finally(stop)
+    },
     async integrate(part) {
       const { made, stop } = apart<void>({ do: 'integrate', part })
       return made.finally(stop)

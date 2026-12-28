@@ -3,11 +3,16 @@ import { bounds } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
 
 type Layer = { name: string; extras?: object }
-type Geometry = { positions: Float32Array; support: ArrayLike<number>; conflicts: ArrayLike<number> }
+type Geometry = {
+  positions: Float32Array
+  support: ArrayLike<number>
+  conflicts: ArrayLike<number>
+  foregroundVertex?: number
+}
 type Attribute = { name: string; data: Uint8Array | Uint16Array | null; lanes: 2 | 4 }
 export function photoAsset(
   info: object,
-  { positions, support, conflicts }: Geometry,
+  { positions, support, conflicts, foregroundVertex }: Geometry,
   groups: Patch[],
   layers: Layer[],
   divide: (patch: Patch) => Uint32Array[],
@@ -97,7 +102,13 @@ export function photoAsset(
     const sections = divide(patch)
     for (let i = 0; i < sections.length; i++) {
       const indices = sections[i]
-      if (indices.length) parts[i].push({ attributes, indices: add(indices, 1), material })
+      if (!indices.length) continue
+      let start = indices.length
+      if (foregroundVertex !== undefined)
+        while (start && vertices[indices[start - 3]] >= foregroundVertex) start -= 3
+      const extras =
+        start < indices.length ? { foregroundTriangles: (indices.length - start) / 3 } : undefined
+      parts[i].push({ attributes, indices: add(indices, 1), material, extras })
     }
   }
   const meshes: { primitives: object[] }[] = []

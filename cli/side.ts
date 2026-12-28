@@ -4,6 +4,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import { alignRecordings, readForAlignment } from '../core/align.ts'
 import type { Scan } from '../core/capture.ts'
 import { applied, readNotes } from '../core/corrections.ts'
+import { type GapBatch, gaps } from '../core/foreground.ts'
 import { type BlockBatch, integrate } from '../core/fusion.ts'
 import { damagedNote, damagedSections } from '../core/geometry.ts'
 import { planForHome } from '../core/home.ts'
@@ -22,6 +23,7 @@ type Failed = { failed: RecordingError['issue'] & { details: Record<string, unkn
 export type Apart<T> = { made: Promise<T>; stop: () => void }
 type Listing = Apart<Listed> & { names: string | null }
 type Task =
+  | { do: 'gaps'; part: GapBatch }
   | { do: 'integrate'; part: BlockBatch }
   | { do: 'observe'; part: VertexBatch }
   | { do: 'list'; room: Room; names: string | null }
@@ -114,6 +116,7 @@ export async function listing(room: Room, opened: OpenedScan, scan: Scan, apart 
 }
 
 async function carryOut(task: Task) {
+  if (task.do === 'gaps') return gaps(task.part)
   if (task.do === 'integrate') return integrate(task.part)
   if (task.do === 'observe') return observe(task.part)
   if ('path' in task)

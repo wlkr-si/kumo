@@ -926,7 +926,7 @@ function createServer() {
     'inspect_home_model',
     {
       description:
-        'Open a saved build_home_model result by id without reprocessing the scans. Choose a floor and look or a camera. Probe pixels in this 1280 by 800 view for an example of supporting depth, conflicting depth and the separate photo texture. A supplemental texture came from an extra camera. Send lookCloser to look_closer. A depth example is at a nearby vertex. Missing surfaces cannot establish clearance.',
+        'Open a saved build_home_model result by id without reprocessing the scans. Choose a floor and look or a camera. Probe pixels in this 1280 by 800 view for an example of supporting depth, conflicting depth and the separate photo texture. A supplemental texture came from an extra camera. A foreground hit is a patch from one depth image supported at each corner by another frame. Send lookCloser to look_closer. A depth example is at a nearby vertex. Missing surfaces cannot establish clearance.',
       annotations: writes,
       inputSchema: z.strictObject({
         modelId: z.string(),

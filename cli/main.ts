@@ -103,6 +103,7 @@ const usage = [
   '  ./kumo model PLACE|ROOM... NEW.glb [--page NEW.html [--previews]] [--picture NEW.png] [--json]',
   '          See refinement.surface for small camera corrections checked on separate views of joined walks.',
   '          Extra photos can fill missing colour. See surface.recoveredTriangles and texture.supplemental.',
+  '          See surface.foregroundTriangles for added depth patches and foreground on a hit for its origin.',
   '          Repeated builds verify existing exports. The JSON reports model.reused and page.reused.',
   '  ./kumo model-view MODEL.glb [NEW.png] [--page NEW.html] [--json]',
   '          Both accept --floor N|all or --at RECORDING_ID,FRAME, --height cut|full, --probe X,Y,',

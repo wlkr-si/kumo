@@ -1,5 +1,6 @@
 import { relativePhotoSize, type Scan } from './capture.ts'
 import { coordinates, groupPatches, type TextureSource } from './detailmap.ts'
+import { foreground, type GapSearch } from './foreground.ts'
 import { fuse, type Integrators } from './fusion.ts'
 import type { Home } from './home.ts'
 import { homeIndex } from './homeview.ts'
@@ -146,7 +147,7 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
   }
 }
 
-export type SurfaceWorkers = Readers & Integrators
+export type SurfaceWorkers = Readers & Integrators & GapSearch
 
 export async function modelSurface(
   home: Home,
@@ -169,7 +170,8 @@ export async function modelSurface(
   }
   const team = shared && frames.length >= 600 ? workers : undefined
   const mesh = await fuse(frames, team)
-  const geometry = witness(mesh, frames, await readings(mesh, frames, team))
+  const surface = witness(mesh, frames, await readings(mesh, frames, team))
+  const geometry = await foreground(surface, frames, team)
   const scanFor = (id: string) => scans.get(id) as Scan
   const { labels, primary } = await labelPhotos(geometry, frames, async (i) => {
     const f = frames[i]

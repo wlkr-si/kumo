@@ -5,7 +5,12 @@ import { validateStops } from './modelstops.ts'
 import { Refusal } from './select.ts'
 import { extraPhotos, primaryPhotos } from './witness.ts'
 
-type Primitive = { attributes: Record<string, number>; indices: number; material: number }
+type Primitive = {
+  attributes: Record<string, number>
+  indices: number
+  material: number
+  extras?: { foregroundTriangles: number }
+}
 type File = {
   asset: { version: string; generator: string }
   scenes: { nodes: number[] }[]
@@ -26,7 +31,7 @@ export type ModelPatch = {
   views: Uint16Array
   sample: Uint16Array
   through: Uint16Array
-  sections: { floor: number; overhead: boolean; indices: Uint32Array }[]
+  sections: { floor: number; overhead: boolean; indices: Uint32Array; foregroundTriangles: number }[]
   texture: { source: TextureSource; uv: Float32Array; jpeg: Uint8Array } | null
 }
 export type Model = { info: ModelInfo; patches: ModelPatch[] }
@@ -116,7 +121,12 @@ function unpack(data: Uint8Array): Model {
   }
   const patches: ModelPatch[] = []
   const byMaterial = new Map<number, { patch: ModelPatch; attributes: Record<string, number> }>()
-  let triangles = 0,
+  const viewsConsidered = info.surface.foregroundViews ?? 0
+  check(
+    Number.isSafeInteger(viewsConsidered) && viewsConsidered >= 0 && viewsConsidered <= info.cameras.length,
+  )
+  let foreground = 0,
+    triangles = 0,
     vertices = 0,
     photos = 0,
     supplemental = 0,
@@ -206,9 +216,24 @@ function unpack(data: Uint8Array): Model {
       check(triangles <= 5_600_000 && indices.length % 3 === 0)
       const limit = part.positions.length / 3
       for (let i = 0; i < indices.length; i++) check(indices[i] < limit)
-      part.sections.push({ floor, overhead, indices })
+      const foregroundTriangles = g.extras?.foregroundTriangles ?? 0
+      check(
+        Number.isSafeInteger(foregroundTriangles) &&
+          foregroundTriangles >= 0 &&
+          foregroundTriangles * 3 <= indices.length,
+      )
+      for (let j = indices.length - 3 * foregroundTriangles; j < indices.length; j += 3) {
+        const id = part.sample[indices[j] * 4]
+        for (let k = j; k < j + 3; k++) {
+          const v = indices[k]
+          check(part.views[v * 2] >= 2 && part.sample[4 * v] === id)
+        }
+      }
+      foreground += foregroundTriangles
+      part.sections.push({ floor, overhead, indices, foregroundTriangles })
     }
   }
+  check(foreground === (info.surface.foregroundTriangles ?? 0) && (!foreground || viewsConsidered > 0))
   check(triangles > 0 && triangles === info.surface.triangles && photos > 0 && photos === info.surface.photos)
   check(
     photos - supplemental <= primaryPhotos &&

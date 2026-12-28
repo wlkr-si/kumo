@@ -65,6 +65,14 @@ Closer views have more weight. A depth step over 5 cm between adjacent valid rea
 
 The saved model is static. If a door opens during the walk, it may show the door, the space behind it or parts of both. Check the source pictures and [build a close-up](detail.md) at the moment that matters. Grid spacing alone cannot tell you the measurement accuracy. Use [independent measurements for fit](fit.md).
 
+### When the model sees through an edge
+
+A thin desk edge can disappear when several views become one surface. Kumo checks the surface from up to 640 of the cameras used to build it. When a camera saw something over 13 cm closer than the model or saw depth in a gap, Kumo tries a small patch. It joins three nearby samples from that depth image only if their depths are similar. All three corners need support from another frame. Each corner needs at least three times as many supporting readings as views through it, plus a margin in the distance-weighted check. Kumo leaves out the patch if any corner fails.
+
+Read `surface.foregroundViews` for the number of cameras checked and `surface.foregroundTriangles` for the number of triangles added. If the patch search exceeds the model budget, both are zero and the notes explain why. The original fused surface remains available.
+
+A probe with `foreground: true` hit one of these triangles. Choose **Depth** to see **Corner of a depth patch** in the viewer. The supporting example comes from the depth image that supplied the triangle. Look at `conflicting` too. Agreement can come from another frame of the same walk. The small surface between the corners is an estimate. Check an outline against reserved views before using it to plan a change.
+
 ### Where the colour came from
 
 The builder selects up to 300 camera frames from the reconstruction. It favours steadier views and uses relative JPEG size as a rough indicator of detail. Where different photos can cover the same surface, it looks for a join with a small change in brightness. It samples triangles without colour, looks for those parts in other frames and checks each proposed triangle again at all three corners. It can use up to 48 extra photos on these triangles. Naming a stop does not add a camera to the reconstruction or change its depth readings. The search leaves the reserved frames alone. It never extends the surface or adds depth support.
