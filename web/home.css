@@ -34,6 +34,7 @@ body[data-kind="home"] .modes:not([hidden]) {
 }
 #model {
   position: relative;
+  overflow: hidden;
   min-height: 0;
 }
 #message {
@@ -64,6 +65,34 @@ body[data-kind="home"] .modes:not([hidden]) {
     inset 0 0 0 1.5px var(--bg);
   pointer-events: none;
   transform: translate(-50%, -50%);
+}
+#pin[data-open]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--opening);
+  height: var(--opening);
+  border-radius: 50%;
+  border: 1.5px solid var(--ember);
+  box-shadow:
+    0 0 0 1px #10121199,
+    inset 0 0 0 1px #10121199;
+}
+#foreground {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#peek,
+#nearer {
+  min-height: 36px;
+  font-size: 13px;
+  padding-inline: 10px;
+}
+#peek {
+  color: var(--green);
 }
 #pin[data-state="covered"],
 #pin[data-state="gap"],

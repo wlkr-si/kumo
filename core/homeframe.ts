@@ -60,7 +60,39 @@ export function roomAtPoint(page: HomePage, data: Map<string, Uint8Array>, id: s
   return null
 }
 
+export const cutMargin = 0.001
 export const markerTolerance = 0.06
+
+type SurfaceHit = { index: number; gap: number } | null
+
+export function markerState(hit: SurfaceHit) {
+  if (!hit || hit.gap < -markerTolerance) return 'gap'
+  return hit.gap > markerTolerance ? 'covered' : 'visible'
+}
+
+export function obstruction(hit: SurfaceHit, observation: (index: number) => HomePoint | null) {
+  if (!hit || markerState(hit) !== 'covered') return null
+  const point = observation(hit.index)
+  return point && { point, alongViewMetres: hit.gap }
+}
+
+export function peekRequest(active: unknown, selected: boolean, covered: boolean) {
+  if (typeof active !== 'boolean')
+    return {
+      ok: false as const,
+      code: 'invalid_peek',
+      message: 'Use true to open the cut or false to close it.',
+    }
+  if (active && !selected)
+    return { ok: false as const, code: 'no_sample', message: 'Choose a depth point first.' }
+  if (active && !covered)
+    return {
+      ok: false as const,
+      code: 'no_obstruction',
+      message: 'Wait for a covered marker or choose another point.',
+    }
+  return { ok: true as const, active }
+}
 
 export function roomCamera(
   { target, azimuth }: { target: XYZ; azimuth: number },

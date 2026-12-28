@@ -41,7 +41,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | Checking a turn at a walked entrance | `core/home.ts`, `core/segment.ts`, [home guide](docs/home.md) |
 | Photo detail and depth support | `core/detail.ts`, `core/rejoin.ts`, `core/volume.ts`, `core/texture.ts`, `core/detailroom.ts`, `core/detailmodel.ts`, `core/drawdetail.ts`, `cli/detail.ts`, `cli/paint.ts`, `cli/draw.ts`, `tools/Picture.swift`, `web/detail.ts`, [detail guide](docs/detail.md) |
 | Finding another photo of a detail | `core/angles.ts`, `core/anglepatch.ts`, `core/drawangles.ts`, `cli/angles.ts`, [camera angles](docs/detail.md#find-another-camera-angle) |
-| Inspecting a home in 3D | `core/homeview.ts`, `core/homepoints.ts`, `core/homeframe.ts`, `cli/homepage.ts`, `web/home.ts`, `web/homephoto.ts`, [offline home](docs/home.md#inspect-a-3d-home-offline) |
+| Inspecting a home in 3D | `core/homeview.ts`, `core/homepoints.ts`, `core/homeframe.ts`, `cli/homepage.ts`, `web/home.ts`, `web/homephoto.ts`, `web/scene.ts`, [offline home](docs/home.md#inspect-a-3d-home-offline) |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, `cli/keep.ts`, `cli/moment.ts`, [ask guide](docs/ask.md) |
 | Website | `site/`, [how it is made](site/README.md) |
 | Reproducible input | `tools/Fixture.swift`, [field guide](docs/field.md) |

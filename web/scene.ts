@@ -59,6 +59,9 @@ void main() {
 }`
 const fragmentShader = `
 uniform mat4 projectionMatrix;
+#ifdef POINT_WINDOW
+uniform vec4 opening;
+#endif
 varying vec3 vTint, vNormal;
 varying float vRadius, vDistance;
 void main() {
@@ -66,7 +69,11 @@ void main() {
   float rise = -dot(vNormal.xy, offset) / vNormal.z;
   float spread = dot(offset, offset) + rise * rise;
   if (spread > vRadius * vRadius) discard;
-  vec4 clip = projectionMatrix * vec4(0.0, 0.0, rise - vDistance - ${depthBias} * spread / vRadius, 1.0);
+  float depth = vDistance - rise + ${depthBias} * spread / vRadius;
+#ifdef POINT_WINDOW
+  if (depth < opening.w && distance(gl_FragCoord.xy, opening.xy) < opening.z) discard;
+#endif
+  vec4 clip = projectionMatrix * vec4(0.0, 0.0, -depth, 1.0);
   gl_FragDepth = 0.5 * clip.z / clip.w + 0.5;
   gl_FragColor = vec4(vTint, 1.0);
 }`
@@ -84,6 +91,8 @@ export class Scene {
   private material?: T.ShaderMaterial
   private clip = new T.Plane(new T.Vector3(0, -1, 0), 1e6)
   private count = 0
+  private openingTarget?: { point: XYZ; margin: number }
+  private opening = new T.Vector4(0, 0, 0, 0)
   private frame = 0
   private flight = 0
   private box: Box = [-1, 0, -1, 1, 2, 1]
@@ -100,7 +109,10 @@ export class Scene {
   onFrame: () => void = () => {}
   onLost: (lost: boolean) => void = () => {}
 
-  constructor(private container: HTMLElement, private readonly surfacePick = false) {
+  constructor(
+    private container: HTMLElement,
+    private readonly surfacePick = false,
+  ) {
     const canvas = this.renderer.domElement
     canvas.tabIndex = 0
     canvas.setAttribute('role', 'img')
@@ -187,6 +199,7 @@ export class Scene {
       this.frame = 0
       this.orbit.update()
       if (this.material) {
+        if (this.openingTarget) this.positionOpening(this.openingTarget)
         const pixels = this.renderer.domElement.height
         this.material.uniforms.scale.value = pixels / (2 * Math.tan((field / 2) * radians))
       }
@@ -199,6 +212,8 @@ export class Scene {
     this.object.removeFromParent()
     this.object.geometry.dispose()
     for (const m of [this.object.material].flat()) m.dispose()
+    this.openingTarget = undefined
+    this.opening.setScalar(0)
     this.object = undefined
     this.material = undefined
     this.cloud = undefined
@@ -217,7 +232,8 @@ export class Scene {
     g.setAttribute('tint', new T.BufferAttribute(tint, 3, true))
     g.setAttribute('radius', new T.BufferAttribute(cloud.radii, 1))
     this.material = new T.ShaderMaterial({
-      uniforms: { scale: { value: 1 }, cut: { value: this.clip.constant } },
+      defines: this.surfacePick ? { POINT_WINDOW: 1 } : {},
+      uniforms: { scale: { value: 1 }, cut: { value: this.clip.constant }, opening: { value: this.opening } },
       vertexShader,
       fragmentShader,
     })
@@ -472,17 +488,57 @@ export class Scene {
     this.onMeasure(this.picked, !hit)
     this.invalidate()
   }
-  sampleAt(x: number, y: number): number | null {
-    return this.surfaceAt(x, y)?.index ?? null
+  openAt(point: XYZ | null, margin: number) {
+    this.openingTarget = point ? { point, margin } : undefined
+    this.opening.setScalar(0)
+    this.invalidate()
   }
-  surfaceGap(screen: Screen, point: XYZ) {
-    const hit = this.surfaceAt(screen.x, screen.y)
+  private positionOpening({ point, margin }: { point: XYZ; margin: number }) {
+    this.camera.updateMatrixWorld()
+    const screen = this.segment(point, point)?.[0]
+    const { clientWidth: w, clientHeight: h } = this.container
+    if (!screen || screen.x < 0 || screen.y < 0 || screen.x >= w || screen.y >= h) {
+      this.opening.setScalar(0)
+      return
+    }
+    const { width, height } = this.renderer.domElement
+    const depth = -new T.Vector3(...point).applyMatrix4(this.camera.matrixWorldInverse).z
+    const radius = Math.min(110, Math.min(w, h) * 0.17)
+    this.opening.set(
+      (screen.x / w) * width,
+      (1 - screen.y / h) * height,
+      (radius * height) / h,
+      depth - margin,
+    )
+  }
+  get openingRadius() {
+    return this.opening.z
+      ? (this.opening.z * this.container.clientHeight) / this.renderer.domElement.height
+      : 0
+  }
+  private nearAt(x: number, y: number) {
+    const cut = this.opening
+    if (!cut.z) return 0
+    const { width, height } = this.renderer.domElement
+    const dx = (x * width) / this.container.clientWidth - cut.x
+    const dy = (1 - y / this.container.clientHeight) * height - cut.y
+    return dx * dx + dy * dy < cut.z * cut.z ? cut.w : 0
+  }
+  sampleAt(x: number, y: number): number | null {
+    return this.surfaceAt(x, y, this.camera, this.nearAt(x, y))?.index ?? null
+  }
+  surfaceHit(screen: Screen, point: XYZ, uncut = false) {
+    const { x, y } = screen
+    const hit = this.surfaceAt(x, y, this.camera, uncut ? 0 : this.nearAt(x, y))
     if (!hit) return null
     const offset = new T.Vector3(...point).applyMatrix4(this.camera.matrixWorldInverse)
-    return -offset.z - hit.depth
+    return { index: hit.index, gap: -offset.z - hit.depth }
   }
   centreGap({ target, azimuth, elevation, distance }: CameraState) {
     const probe = this.camera.clone()
+    const { clientWidth: w, clientHeight: h } = this.container
+    if (!w || !h) return null
+    probe.aspect = w / h
     const centre = new T.Vector3(...target)
     const held = Math.min(distance, this.orbit.maxDistance)
     probe.position.copy(centre).addScaledVector(this.toward(azimuth, elevation), held)
@@ -490,10 +546,10 @@ export class Scene {
     probe.near = Math.max(0.01, held / 200)
     probe.far = Math.max(probe.far, held + 1)
     probe.updateProjectionMatrix()
-    const hit = this.surfaceAt(this.container.clientWidth / 2, this.container.clientHeight / 2, probe)
+    const hit = this.surfaceAt(w / 2, h / 2, probe)
     return hit ? held - hit.depth : null
   }
-  private surfaceAt(x: number, y: number, camera = this.camera) {
+  private surfaceAt(x: number, y: number, camera = this.camera, minimum = 0) {
     if (!this.cloud || !Number.isFinite(x) || !Number.isFinite(y)) return null
     const { positions: p, normals: n, radii } = this.cloud
     const exact = this.surfacePick
@@ -540,7 +596,7 @@ export class Scene {
         if (spread > radius * radius) continue
         score = depth - rise + (depthBias * spread) / radius
       }
-      if (score >= nearest) continue
+      if (score >= nearest || (minimum > 0 && score < minimum)) continue
       nearest = score
       best = i
     }

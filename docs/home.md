@@ -32,6 +32,10 @@ Click a surface or focus the 3D view and press Enter to pick the centre. **Copy 
 
 Use **Show in room** to return to this recording and floor, centre the camera on the observation and put a bookmark in the local URL. The ring is green when the drawn surface at its centre is within 6 cm of the selected depth along the viewing axis. It turns amber while moving or when a nearer surface or gap prevents a match. This check only describes the view. It doesn't verify the physical location or distinguish overlapping objects. Escape clears the selection.
 
+If the marker is behind a surface, **Look through** opens a small circle around the selection and clips the foreground at the selected depth. The amber outline marks the cut. **Close cut** restores the foreground. **Select nearer point** follows the blocking observation to its own frame and photo. The cut follows the selected point as you orbit. Choosing another point, changing the floor or filters, or clearing the selection closes it.
+
+The foreground reading describes the distance along the current viewing direction between the selected point and the surface drawn in front of it. Changing the camera can change which sample appears in front. The two frames may be different views of the same object. The cut only changes the drawing. It cannot establish a gap, an object thickness or which reading is correct.
+
 Add `--previews` or set `page: true, previews: true` on `draw_home` to include reduced colour frames with a marker. This increases file size and can expose surroundings outside the crop, hidden recordings and areas above the cutaway. Treat the entire file as private. Without previews you still get point colours, comparison thumbnails, source references and the same actions.
 
 The depth `pixel` is on the original sensor grid. The `photo.pixel` is a rounded, upright photo coordinate. Both start at zero. `recordingPosition` stays in the recording's frame. `position` uses the displayed group, view and placement. Changing fits retains the source and image pixel while the displayed position can move. Hiding the point clears it. Use a point ID with the page that returned it. A different set of recordings can change which points are kept.
@@ -50,7 +54,10 @@ Wait for `window.kumo?.ready` or check `window.kumo?.error`. A failed action ret
 | `kumo.pick(x,y)` | Read the sample at a CSS pixel relative to the canvas. `point.position` uses the displayed placement, `pixel` is the stored depth pixel and `time` is in seconds. Use `kumo.clear()` to clear the selection. |
 | `kumo.locate(point.id)` | Select that exact sample without changing the camera or filters. Returns `no_sample` if filtered out. |
 | `kumo.reveal(point.id)` | Select its recording and floor and try different camera angles. Also works on opening the page with `#point=` followed by the URL-encoded ID. Check `marker` for `visible`, `covered`, `gap`, `outside` or `none`. |
+| `kumo.peek(true)` | Open a cut at a covered point. Returns `no_sample` without a selection and `no_obstruction` without a settled foreground. Use `kumo.peek(false)` to close it. Append `&peek=1` to a point bookmark to request a cut if still covered. |
 | `kumo.preview()` | When `preview` is `ready`, returns the point ID, photo reference and a marked PNG data URL. `none` means no point, `unavailable` means previews were omitted and `error` means the selected preview failed to open. |
+
+After the marker settles, `snapshot().point` is the original selection. `surfaceId` identifies the drawn sample under its centre or is null in a gap with no hit. A green marker can still have a different surface ID nearby. When a surface covers the selection, `obstruction.point` gives that nearer observation and its source requests. Pass its ID to `kumo.locate` to select it. `obstruction.alongViewMetres` describes the uncut picture and stays available while looking through. `peek` reports whether the cut is on and `radiusPixels` is its radius in CSS pixels, zero when hidden. Picking inside the circle uses the clipped surface.
 
 ## Read the drawing
 
