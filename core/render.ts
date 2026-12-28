@@ -142,7 +142,7 @@ function recordNearest(target: Target, at: number, d: number, face: number) {
 export function visibleTriangles(
   camera: PerspectiveCamera,
   mesh: Triangles,
-  normals = faceNormals(mesh),
+  normals: Float32Array = faceNormals(mesh),
   blocks?: ProjectedBlock[],
   order?: Uint32Array,
 ) {

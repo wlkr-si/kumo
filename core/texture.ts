@@ -135,9 +135,12 @@ function assign({ indices, positions }: Surface, selected: Choice[]) {
   }
   const { first, faces } = adjacency(positions.length / 3, indices)
   const votes = new Uint8Array(selected.length + 1)
+  const pending = new Uint8Array(label.length).fill(1)
   for (let pass = 0; pass < 6; pass++) {
     let changes = 0
     for (let j = 0; j < label.length; j++) {
+      if (!pending[j]) continue
+      pending[j] = 0
       const old = label[j]
       if (!old || start[j + 1] - start[j] < 2) continue
       for (let a = start[j]; a < start[j + 1]; a++) votes[options[a]] = 0
@@ -158,6 +161,10 @@ function assign({ indices, positions }: Surface, selected: Choice[]) {
       if (choice !== old) {
         label[j] = choice
         changes++
+        for (let i = 3 * j; i < 3 * j + 3; i++) {
+          const v = indices[i]
+          for (let k = first[v]; k < first[v + 1]; k++) pending[faces[k]] = 1
+        }
       }
     }
     if (!changes) break
