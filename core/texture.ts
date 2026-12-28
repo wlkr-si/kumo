@@ -65,19 +65,39 @@ function scores(
   return values
 }
 
-function choose(all: Uint8Array[], limit: number) {
+function choose(all: Uint8Array[], limit: number, coverage: number) {
   const best = new Uint8Array(all[0].length)
   const chosen: number[] = []
-  const candidates = all.map((values, index) => ({ values, index, bound: values.length * 255 }))
+  const candidates = all.map((values, index) => {
+    const spans: number[] = []
+    let bound = 0,
+      first = -1,
+      last = -1
+    for (let j = 0; j < values.length; j++) {
+      if (!values[j]) continue
+      bound += values[j] + coverage
+      if (first < 0) first = j
+      else if (j - last > 8) {
+        spans.push(first, last + 1)
+        first = j
+      }
+      last = j
+    }
+    if (first >= 0) spans.push(first, last + 1)
+    return { values, index, bound, spans }
+  })
   for (let n = 0; n < limit; n++) {
     let winner = -1,
       gain = 0
     candidates.sort((a, b) => b.bound - a.bound || a.index - b.index)
     for (const candidate of candidates) {
-      const { values, index, bound } = candidate
+      const { values, index, bound, spans } = candidate
       if (bound < gain || (bound === gain && index > winner)) break
-      let total = 0
-      for (let j = 0; j < values.length; j++) total += Math.max(0, values[j] - best[j])
+      let total = n ? 0 : bound
+      if (n)
+        for (let k = 0; k < spans.length; k += 2)
+          for (let j = spans[k]; j < spans[k + 1]; j++)
+            if (values[j] > best[j]) total += values[j] - best[j] + (best[j] ? 0 : coverage)
       candidate.bound = total
       if (total > gain || (total === gain && index < winner)) {
         winner = index
@@ -143,10 +163,10 @@ function assign(surface: Surface, selected: Uint8Array[]) {
   return label
 }
 
-export function paint({ frames, geometry, anchor, scope }: Model) {
+export function paint({ frames, geometry, anchor, scope }: Model, limit: number) {
   const faces = triangles(geometry)
   const all = frames.map((f) => scores(geometry, faces, f, f.index === anchor.frame ? 1.25 : 1))
-  const chosen = choose(all, scope === 'room' ? 24 : 16)
+  const chosen = choose(all, limit, scope === 'room' && all.length > limit ? 65 : 0)
   const labels = assign(
     geometry,
     chosen.map((i) => all[i]),
