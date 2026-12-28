@@ -149,6 +149,10 @@ body[data-panel] main {
   padding: 5px 9px;
   border-radius: 5px;
 }
+#focus {
+  width: 100%;
+  margin-top: 9px;
+}
 #frame-list {
   width: 100%;
   padding: 0 11px;

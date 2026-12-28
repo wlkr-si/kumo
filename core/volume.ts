@@ -3,12 +3,8 @@ import { Refusal } from './recording.ts'
 import type { ColourFrame } from './walkframes.ts'
 
 const tile = 8
-const blocks = 22
-const n = tile * blocks
-const plane = n * n
-const total = n * plane
 
-function touched(f: ColourFrame, corner: XYZ, step: number) {
+function touched(f: ColourFrame, corner: XYZ, step: number, blocks: number) {
   const {
     pose: m,
     lens: [fx, fy, cx, cy],
@@ -56,6 +52,7 @@ function integrate(
   weights: Float32Array,
   hits: Uint8Array,
   contribution: number,
+  blocks: number,
 ) {
   const {
     pose: m,
@@ -64,7 +61,9 @@ function integrate(
     height: h,
     depth: d,
   } = f
-  const tiles = touched(f, corner, step)
+  const n = tile * blocks
+  const plane = n * n
+  const tiles = touched(f, corner, step, blocks)
   const bx = corner[0] - m[12],
     by = corner[1] - m[13],
     bz = corner[2] - m[14]
@@ -100,11 +99,11 @@ function integrate(
   }
 }
 
-const strides = [1, n, plane]
-const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
-
-function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Array) {
-  const grid = new Int32Array(total)
+function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Array, n: number) {
+  const plane = n * n
+  const strides = [1, n, plane]
+  const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
+  const grid = new Int32Array(sdf.length)
   const points: number[] = [],
     faces: number[] = []
   const vals = new Float32Array(8)
@@ -228,14 +227,17 @@ export function reconstruct(
   radius: number,
   frames: ColourFrame[],
   otherVisits: Map<number, number>,
+  blocks: 22 | 32,
 ) {
+  const n = tile * blocks
+  const total = n ** 3
   const step = (2 * radius) / (n - 1)
   const corner = centre.map((x) => x - radius) as XYZ
   const sums = new Float32Array(total),
     weights = new Float32Array(total),
     hits = new Uint8Array(total)
   for (const frame of frames)
-    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1)
+    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1, blocks)
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
-  return observed(surface(corner, step, sums, hits), frames)
+  return observed(surface(corner, step, sums, hits, n), frames)
 }

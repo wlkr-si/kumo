@@ -12,7 +12,7 @@ import type { Pixel } from '../core/upright.ts'
 import { requireCurrent, scanIdleMs } from './kept.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
-import { detailSurface, type DetailRequest, type DetailSurface } from '../core/detail.ts'
+import { detailRequest, detailSurface, type DetailRequest, type DetailSurface } from '../core/detail.ts'
 import { patches, type Patch } from '../core/detailmap.ts'
 import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
 import { exposure, texels } from '../core/texels.ts'
@@ -81,7 +81,12 @@ export async function buildDetail(
 ) {
   const retain = !!scanIdleMs()
   const last = retain ? recent.get(scan) : undefined
-  if (last && last.info.radiusMetres === request.radiusMetres && samePick(last.info.pixel, request.pixel)) {
+  if (
+    last &&
+    (last.info.scope ?? 'detail') === (request.scope ?? 'detail') &&
+    last.info.radiusMetres === request.radiusMetres &&
+    samePick(last.info.pixel, request.pixel)
+  ) {
     const preview = previewOf(last, options)
     for (const [index, bytes] of last.colours) {
       const texture = last.groups[index].texture
@@ -120,7 +125,7 @@ export async function buildDetail(
 }
 
 const help =
-  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
+  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
@@ -212,6 +217,7 @@ function parse(argv: string[]) {
       allowPositionals: true,
       options: {
         pixel: text,
+        scope: text,
         radius: text,
         picture: text,
         page: text,
@@ -232,7 +238,11 @@ export async function detail(argv: string[]) {
   const [input, model] = positionals
   if (!input || positionals.length > 2 || !v.pixel) refuse(help)
   const [frame, x, y] = numbers(v.pixel, 3)
-  const request = { pixel: { frame, x, y }, radiusMetres: v.radius === undefined ? 1.5 : Number(v.radius) }
+  const request = detailRequest(
+    { frame, x, y },
+    v.scope,
+    v.radius === undefined ? undefined : Number(v.radius),
+  )
   const { result } = await renderDetail(input, request, {
     model,
     page: v.page,
