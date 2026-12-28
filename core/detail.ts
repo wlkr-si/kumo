@@ -1,6 +1,7 @@
 import type { Scan, XYZ } from './capture.ts'
 import { cameraPath, continuous } from './crossing.ts'
 import { roomJoin } from './rejoin.ts'
+import { matchRoom, type OtherWalk } from './roompair.ts'
 import { Refusal } from './recording.ts'
 import { pickEnd, type PickAt } from './size.ts'
 import { cameraPose, type ColourFrame, depthFrame, isPose, motionBreaks, worldPoint } from './walkframes.ts'
@@ -301,18 +302,32 @@ function nearbySurfaces(geometry: ReturnType<typeof reconstruct>, centre: XYZ, t
 export type DetailSurface = Awaited<ReturnType<typeof detailSurface>>
 export type DetailVertices = Pick<
   DetailSurface['geometry'],
-  'positions' | 'support' | 'conflicts' | 'adjusted'
+  'positions' | 'support' | 'conflicts' | 'adjusted' | 'companion' | 'examples'
 >
 
-export async function detailSurface(scan: Scan, request: DetailRequest) {
+export function checkRoomPair(request: DetailRequest, scan?: Scan, other?: Scan) {
+  if (request.scope !== 'room')
+    throw new Refusal('bad_scope', 'Choose room scope to use a second recording.', 'request')
+  if (other && scan && other.info.source !== scan.info.source)
+    throw new Refusal('mixed_sources', 'Choose two camera recordings or two generated examples.', 'request')
+}
+
+export async function detailSurface(scan: Scan, request: DetailRequest, other?: OtherWalk) {
+  if (other) checkRoomPair(request, scan, other.scan)
   const region = await detailFrames(scan, request)
+  const pair = other
+    ? await matchRoom(region.frames, region.anchor.frame, region.centre, region.radius, other)
+    : null
+  const start = scan.frames.length
+  const extra = pair?.frames.map((f) => ({ ...f, index: start + f.index }))
   const geometry = reconstruct(
     region.centre,
     region.radius,
-    region.frames,
+    extra ? region.frames.concat(extra) : region.frames,
     region.otherVisits,
     region.scope === 'room' ? region.anchor.frame : undefined,
     region.correction?.status === 'applied' ? region.correction : undefined,
+    pair ? { start, weight: pair.info.weight } : undefined,
   )
   if (geometry.indices.length < 90)
     throw new Refusal(
@@ -321,5 +336,7 @@ export async function detailSurface(scan: Scan, request: DetailRequest) {
       'unavailable',
     )
   const nearby = nearbySurfaces(geometry, region.centre, region.anchor.world)
-  return { ...region, frames: region.frames.map(({ index, pose }) => ({ index, pose })), geometry, nearby }
+  const view = ({ index, pose }: ColourFrame) => ({ index, pose })
+  const companion = pair && extra ? { info: pair.info, frames: extra.map(view) } : null
+  return { ...region, frames: region.frames.map(view), geometry, nearby, companion }
 }

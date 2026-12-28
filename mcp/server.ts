@@ -1010,12 +1010,13 @@ function createServer() {
     'build_detail',
     {
       description:
-        'Build a textured 3D model from a pixel in an upright photo. The default detail scope covers 1.5 m around the point (up to 3 m). Room scope covers 3 m around the camera (up to 4.5 m), including the point. Rooms can cross a tracking break after independent checks. Read context.correction for the inferred placement. Use tracking recorded to stop at breaks. Room previews may hide surfaces seen from farther away. Use surfaces all to see the full model. Gaps do not prove clearance. Returns a preview and a private GLB in recording metres. Set page to include the original photos in an offline viewer. Set eye and target together for another angle. Reuse context.focus to face the selection. Probe [x,y] on the 1120 by 840 preview to get a reconstructed location, depth support and a source photo pixel. Use the recording for measurements. A visible cable may have no separate depth.',
+        'Build a textured 3D model from a pixel in an upright photo. The default detail scope covers 1.5 m around the point (up to 3 m). Room scope covers 3 m around the camera (up to 4.5 m), including the point. In room scope, set withRoom to add a second overlapping recording after local depth checks. Coordinates stay in room. Use photo.recordingId and frame together for each source. Rooms can cross a tracking break after independent checks. Read context.correction for the inferred placement. Use tracking recorded to stop at breaks. Room previews may hide surfaces seen from farther away. Use surfaces all to see the full model. Gaps do not prove clearance. Returns a preview and a private GLB in recording metres. Set page to include the original photos in an offline viewer. Set eye and target together for another angle. Reuse context.focus to face the selection. Probe [x,y] on the 1120 by 840 preview to get a reconstructed location, depth support and a source photo pixel. Use the recording for measurements. A visible cable may have no separate depth.',
       annotations: writes,
       inputSchema: z.strictObject({
         room,
         pixel: z.strictObject({ frame: z.int(), x: z.int(), y: z.int() }),
         scope: z.enum(detailScopes).optional(),
+        withRoom: room.optional(),
         tracking: z.enum(trackingModes).optional(),
         surfaces: z.enum(detailSurfaces).optional(),
         radiusMetres: z.number().min(0.2).max(roomRadius.maximum).optional(),
@@ -1029,12 +1030,13 @@ function createServer() {
           .optional(),
       }),
     },
-    ({ room, pixel, scope, tracking, surfaces, radiusMetres, page, eye, target, fov, probes }) =>
+    ({ room, pixel, scope, withRoom, tracking, surfaces, radiusMetres, page, eye, target, fov, probes }) =>
       attempt(async () => {
         const { result, image } = await renderDetail(
           await scanOf(room),
           detailRequest(pixel, scope, radiusMetres, tracking),
           {
+            withRoom: withRoom === undefined ? undefined : await scanOf(withRoom),
             surfaces,
             eye: eye as XYZ,
             target: target as XYZ,

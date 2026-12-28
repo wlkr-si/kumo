@@ -28,7 +28,7 @@ Or ask “How wide is the office desk? Will a 1.8 metre mat fit across it? Where
 
 For a [private 3D home](home.md#follow-a-point-to-a-photograph-or-a-model), set `page: true` on `draw_home`. Add `previews: true` to embed reduced camera views, including areas outside the cutaway. **Copy for agent** on a point gives the exact `lookCloser`, `findAngles` and `buildDetail` arguments to pass to `look_closer`, `find_angles` and `build_detail`. They read the original recordings.
 
-For a [textured model](detail.md), ask “Build a close 3D view of the back of the desk, show me another angle and check the cables in the source photos.” Use `build_detail` with `scope: "room"` to see the space around the camera. Omit `scope` for a close-up of the selected point. Request `page: true` for an offline page containing the full original pictures.
+For a [textured model](detail.md), ask “Build a close 3D view of the back of the desk, show me another angle and check the cables in the source photos.” Use `build_detail` with `scope: "room"` to see the space around the camera. Supply `withRoom` in room scope to [check a second walk](detail.md#fill-in-a-room-from-a-second-walk) and add the surfaces it sees. Read `point.photo.recordingId` with the frame number. Omit `scope` for a close-up of the selected point. Request `page: true` for an offline page containing the full original pictures.
 
 If a part is hard to see, ask “Look for a clearer camera angle in my other recording.” `find_angles` returns [marked photo crops](detail.md#find-another-camera-angle) with their original coordinates. Check the subject in the pictures before using a suggested point.
 

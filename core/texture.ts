@@ -148,7 +148,7 @@ function assign(surface: Surface, selected: ReturnType<typeof scores>[]) {
   return label
 }
 
-export function paint({ frames, geometry, anchor, scope }: Model, limit: number) {
+export function paint({ frames, geometry, anchor, scope, companion }: Model, limit: number) {
   const faces = triangles(geometry)
   const size = geometry.indices.length / 3
   const scratch = {
@@ -157,10 +157,14 @@ export function paint({ frames, geometry, anchor, scope }: Model, limit: number)
     weights: new Uint8Array(size),
   }
   const all = frames.map((f) => scores(geometry, faces, f, f.index === anchor.frame ? 1.25 : 1, scratch))
+  if (companion) {
+    for (const f of companion.frames) all.push(scores(geometry, faces, f, 0.6, scratch))
+    frames = frames.concat(companion.frames)
+  }
   const chosen = choose(all, limit, scope === 'room' && all.length > limit ? 65 : 0, size)
   const labels = assign(
     geometry,
     chosen.map((i) => all[i]),
   )
-  return { labels, images: chosen.map((i) => frames[i].index) }
+  return { labels, images: chosen.map((i) => frames[i]) }
 }

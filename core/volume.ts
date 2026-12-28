@@ -266,6 +266,7 @@ function observed(
   nearby: Set<number> | null,
   startingFrame?: number,
   shifted?: Set<number>,
+  companionStart?: number,
 ) {
   const { positions: p, indices: t, step } = mesh
   const local = nearby
@@ -281,11 +282,18 @@ function observed(
   const keys = new Uint32Array(seen.length),
     values = new Float32Array(seen.length)
   const adjusted = shifted ? new Uint8Array(2 * seen.length) : null
+  const companion = companionStart === undefined ? null : new Uint8Array(2 * seen.length)
+  const examples = companion ? new Uint16Array(4 * seen.length) : null
+  const strength = companion ? new Float32Array(4 * seen.length) : null
+  let primaryView = 0,
+    otherView = 0
   for (const frame of frames) {
     let count = 0
     const here = nearby?.has(frame.index) ? local : null
     const starting = frame.index === startingFrame
-    const moved = shifted?.has(frame.index) ? adjusted : null
+    const other = companionStart !== undefined && frame.index >= companionStart
+    const view = other ? ++otherView : ++primaryView
+    const moved = other ? companion : shifted?.has(frame.index) ? adjusted : null
     const {
       pose: m,
       lens: [fx, fy, cx, cy],
@@ -320,6 +328,14 @@ function observed(
       if (Math.abs(gap) < tolerance) {
         seen[i / 3]++
         if (moved) moved[2 * (i / 3)]++
+        if (examples && strength) {
+          const id = 4 * (i / 3) + (other ? 2 : 0)
+          const score = 1 - Math.abs(gap) / tolerance
+          if (score > strength[id]) {
+            strength[id] = score
+            examples[id] = view
+          }
+        }
         if (here) {
           here.vertices[i / 3] = 1
           if (starting) here.starting[i / 3] = 1
@@ -327,12 +343,28 @@ function observed(
       } else if (gap > 1.35 * tolerance) {
         free[i / 3]++
         if (moved) moved[2 * (i / 3) + 1]++
+        if (examples && strength) {
+          const id = 4 * (i / 3) + (other ? 3 : 1)
+          if (gap > strength[id]) {
+            strength[id] = gap
+            examples[id] = view
+          }
+        }
       }
     }
     photoScores.set(frame.index, { indices: keys.slice(0, count), values: values.slice(0, count) })
   }
   const omit = new Uint8Array(seen.length)
   for (let i = 0; i < seen.length; i++) {
+    if (companion) {
+      const primary = seen[i] - companion[2 * i]
+      const through = free[i] - companion[2 * i + 1]
+      if (primary >= 2 && primary > through) continue
+      if (through && through >= primary) {
+        omit[i] = 1
+        continue
+      }
+    }
     const enough = seen[i] >= 2 && (local ? seen[i] > free[i] : seen[i] >= free[i])
     if (!enough) omit[i] = 1
   }
@@ -365,6 +397,8 @@ function observed(
     indices: t.subarray(0, count),
     support: seen,
     adjusted,
+    companion,
+    examples,
     photoScores,
     local,
     conflicts: free,
@@ -379,6 +413,7 @@ export function reconstruct(
   otherVisits: Map<number, number>,
   roomFrame?: number,
   correction?: { frames: number[]; weight: number },
+  companion?: { start: number; weight: number },
 ) {
   const room = roomFrame !== undefined
   const blocks = room ? 32 : 22
@@ -395,7 +430,12 @@ export function reconstruct(
     ? frames.map((f) => touched(f, corner, step, blocks, sides, (otherVisits.get(f.index) ?? 1) < 0.25))
     : null
   for (const [i, frame] of frames.entries()) {
-    const weight = correction && shifted?.has(frame.index) ? correction.weight : 1
+    const weight =
+      companion && frame.index >= companion.start
+        ? companion.weight
+        : correction && shifted?.has(frame.index)
+          ? correction.weight
+          : 1
     integrate(
       frame,
       corner,
@@ -411,5 +451,5 @@ export function reconstruct(
   }
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
   const nearby = room ? localViews(centre, frames, step, sums, hits, n) : null
-  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame, shifted)
+  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame, shifted, companion?.start)
 }

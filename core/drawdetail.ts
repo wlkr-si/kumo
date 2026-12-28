@@ -28,7 +28,7 @@ export function detailPicture(
         'request',
       )
   const large = resized(camera, width * 2, height * 2)
-  const { positions, support, conflicts, adjusted } = geometry
+  const { positions, support, conflicts, adjusted, companion, examples } = geometry
   const nearby = view.surfaces === 'nearby' && 'context' in info ? info.context.nearby : null
   const indices = new Uint32Array(3 * (nearby?.triangles ?? info.surface.triangles))
   const layer = new Uint8Array(indices.length / 3)
@@ -119,6 +119,13 @@ export function detailPicture(
           ? {
               seen: corners.map((v) => adjusted[2 * v]),
               conflicts: corners.map((v) => adjusted[2 * v + 1]),
+            }
+          : undefined,
+        companion && examples
+          ? {
+              seen: corners.map((v) => companion[2 * v]),
+              conflicts: corners.map((v) => companion[2 * v + 1]),
+              examples: corners.map((v) => Array.from(examples.subarray(v * 4, v * 4 + 4))),
             }
           : undefined,
       ),

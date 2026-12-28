@@ -73,9 +73,9 @@ export function normal({ width, height, depth, pose, lens }: DepthFrame, x: numb
 }
 
 type Patch = { point: XYZ; n: XYZ }
-const cached = new WeakMap<WalkFrame, { step: number; result: Patch[] }>()
+const cached = new WeakMap<DepthFrame, { step: number; result: Patch[] }>()
 
-export function patches(f: WalkFrame, count: number) {
+export function patches(f: DepthFrame, count: number) {
   const budget = Math.min(1024, (60 * 256) / count)
   const step = Math.max(1, Math.round(Math.sqrt((f.width * f.height) / budget)))
   const existing = cached.get(f)
@@ -97,16 +97,16 @@ const multiple = (frames: WalkFrame[]) => frames.some((a) => frames.some((b) => 
 const wallTolerance = 0.08
 export const levelTolerance = 0.08
 
-export function compare(views: WalkFrame[], [x, y, z]: XYZ, [nx, ny, nz]: XYZ, free: Set<WalkFrame>) {
+export function compare<T extends DepthFrame>(views: T[], [x, y, z]: XYZ, [nx, ny, nz]: XYZ, free: Set<T>) {
   let met = 0,
     past = 0,
     error = 0,
     hidden = false,
     clear = 0,
     against = -1
-  const through: WalkFrame[] = []
+  const through: T[] = []
   let best = 0
-  let offset: { gap: number; view: WalkFrame } | null = null
+  let offset: { gap: number; view: T } | null = null
   for (const view of views) {
     const { pose: m, lens, width, height, depth, index } = view
     const a = x - m[12],
@@ -230,8 +230,7 @@ function signedMedian(group: Separation[]) {
 function backed(group: Separation[], median: number, tolerance: number) {
   const support = group.filter((o) => Math.sign(median) * o.gap > tolerance)
   return (
-    multiple([...new Set(support.map((o) => o.from))]) &&
-    multiple([...new Set(support.map((o) => o.to))])
+    multiple([...new Set(support.map((o) => o.from))]) && multiple([...new Set(support.map((o) => o.to))])
   )
 }
 
@@ -469,7 +468,12 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
   for (const values of [levels, uprights, errors]) values.sort((x, y) => x - y)
   const levelMedianMetres = middle(levels)
   const { offset: upwardOffsetMetres, unconfirmed: up } = levelOffset(first, second, transform, 'upward')
-  const { offset: downwardOffsetMetres, unconfirmed: down } = levelOffset(first, second, transform, 'downward')
+  const { offset: downwardOffsetMetres, unconfirmed: down } = levelOffset(
+    first,
+    second,
+    transform,
+    'downward',
+  )
   const unconfirmedLevelOffsetMetres = Math.max(up ?? 0, down ?? 0) || null
   const wallMedianMetres = middle(uprights)
   const { wallOffsetMetres, disputed } = wallOffset(offsets)
@@ -488,7 +492,9 @@ export function checkOverlap(from: WalkFrame[], to: WalkFrame[], transform: numb
   const uprightsAgree = !problems.length && !displaced && !disputedWalls
   if (levelRegions < 2) problems.push('Too little shared level surface to verify the elevation.')
   if (unconfirmedLevelOffsetMetres !== null)
-    problems.push('A possible height conflict needs another view of the same horizontal surface from a different position.')
+    problems.push(
+      'A possible height conflict needs another view of the same horizontal surface from a different position.',
+    )
   const insufficient = problems.length
   if (Math.max(levelMedianMetres ?? 0, upwardOffsetMetres ?? 0, downwardOffsetMetres ?? 0) > levelTolerance)
     problems.push('The held-out level surfaces disagree in height.')

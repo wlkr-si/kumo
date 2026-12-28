@@ -1,5 +1,6 @@
 import { type Scan, observations } from './capture.ts'
-import type { Patch, TextureSource } from './detailmap.ts'
+import { type Patch, photoScan, type TextureSource } from './detailmap.ts'
+import type { OtherWalk } from './roompair.ts'
 import { Refusal } from './recording.ts'
 import type { RGB } from './strand.ts'
 
@@ -8,7 +9,7 @@ export type PhotoRows = { width: number; height: number; stride: number; rgba: U
 type Join = { x: number; y: number; rgb: RGB; vertex: number }
 type Balance = { cols: number; rows: number; rgb: Float32Array }
 
-function sample(rgba: Uint8Array, w: number, h: number, x: number, y: number) {
+function sample(rgba: Uint8Array, w: number, h: number, x: number, y: number, contrast: number) {
   if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return
   const avg: RGB = [0, 0, 0]
   for (let k = 0; k < 3; k++) {
@@ -22,13 +23,21 @@ function sample(rgba: Uint8Array, w: number, h: number, x: number, y: number) {
         hi = Math.max(hi, c)
         sum += c
       }
-    if (hi - lo >= 24) return
+    if (hi - lo >= contrast) return
     avg[k] = sum / 9
   }
   return avg
 }
 
-function field({ imageWidth: w, imageHeight: h }: TextureSource, joins: Join[], sums: Float32Array): Balance {
+const single = { contrast: 24, limit: 39, spread: 5.12, outlier: 65, prior: 0.25 }
+const paired = { contrast: 60, limit: 70, spread: 3.5, outlier: 104, prior: 0.12 }
+
+function field(
+  { imageWidth: w, imageHeight: h }: TextureSource,
+  joins: Join[],
+  sums: Float32Array,
+  { limit, spread, outlier, prior }: typeof single,
+): Balance {
   const cols = Math.ceil(w / 64),
     rows = Math.ceil(h / 64)
   const bins = new Float32Array(cols * rows * 4)
@@ -39,7 +48,7 @@ function field({ imageWidth: w, imageHeight: h }: TextureSource, joins: Join[], 
     const a = sums[j] / count - rgb[0],
       b = sums[j + 1] / count - rgb[1],
       c = sums[j + 2] / count - rgb[2]
-    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= 65) continue
+    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= outlier) continue
     const i = 4 * (Math.floor((x * cols) / w) + cols * Math.floor((y * rows) / h))
     bins[i] += a
     bins[i + 1] += b
@@ -50,21 +59,22 @@ function field({ imageWidth: w, imageHeight: h }: TextureSource, joins: Join[], 
   for (let y = 0; y < rows; y++)
     for (let x = 0; x < cols; x++) {
       const i = 3 * (x + cols * y)
-      let weight = 0.25
+      let weight = prior
       for (let v = Math.max(0, y - 5); v <= Math.min(rows - 1, y + 5); v++)
         for (let u = Math.max(0, x - 5); u <= Math.min(cols - 1, x + 5); u++) {
           const j = 4 * (u + cols * v)
           if (!bins[j + 3]) continue
-          const f = Math.exp(-((u - x) ** 2 + (v - y) ** 2) / 5.12)
+          const f = Math.exp(-((u - x) ** 2 + (v - y) ** 2) / spread)
           weight += f * bins[j + 3]
           for (let k = 0; k < 3; k++) rgb[i + k] += f * bins[j + k]
         }
-      for (let k = 0; k < 3; k++) rgb[i + k] = Math.min(39, Math.max(-39, rgb[i + k] / weight))
+      for (let k = 0; k < 3; k++) rgb[i + k] = Math.min(limit, Math.max(-limit, rgb[i + k] / weight))
     }
   return { rows, cols, rgb }
 }
 
-export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
+export async function exposure(scan: Scan, groups: Patch[], vertices: number, other?: OtherWalk) {
+  const profile = other ? paired : single
   const count = new Uint8Array(vertices)
   const sums = new Float32Array(4 * vertices)
   const common = new Map<TextureSource, Join[]>()
@@ -72,8 +82,9 @@ export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
   for (const { vertices: ids, texture } of groups) {
     if (!texture) continue
     const { source, xy } = texture
-    const f = scan.frames[source.frame]
-    const { rgba } = await observations(scan, f)
+    const recording = photoScan(scan, source, other)
+    const f = recording.frames[source.frame]
+    const { rgba } = await observations(recording, f)
     const joints: Join[] = []
     for (let i = 0; i < ids.length; i++) {
       const v = ids[i]
@@ -86,6 +97,7 @@ export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
         f.height,
         Math.round((x * f.width) / f.imageWidth),
         Math.round((y * f.height) / f.imageHeight),
+        profile.contrast,
       )
       if (!rgb) continue
       joints.push({ x, y, rgb, vertex: v })
@@ -95,7 +107,7 @@ export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
     common.set(source, joints)
   }
   const result = new Map<TextureSource, Balance>()
-  for (const [source, joins] of common) result.set(source, field(source, joins, sums))
+  for (const [source, joins] of common) result.set(source, field(source, joins, sums, profile))
   return result
 }
 

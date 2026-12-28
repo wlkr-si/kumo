@@ -112,6 +112,9 @@ body[data-panel] main {
 #adjusted-key i {
   background: #969bff;
 }
+#other-key i {
+  background: #75c6ff;
+}
 #legend span:nth-child(2) i {
   background: #a6b0ad;
 }

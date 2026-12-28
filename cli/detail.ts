@@ -5,15 +5,24 @@ import { parseArgs } from 'node:util'
 import { inflateRawSync } from 'node:zlib'
 import { samePick } from '../core/size.ts'
 import { photo, type XYZ, type Scan } from '../core/capture.ts'
-import { checkSurfaces, surfacesFor } from '../core/detailview.ts'
+import { checkSurfaces, photoKey, surfacesFor } from '../core/detailview.ts'
 import { detailPicture, type PreviewPatch } from '../core/drawdetail.ts'
 import { Refusal } from '../core/select.ts'
 import type { Pixel } from '../core/upright.ts'
 import { requireCurrent, scanIdleMs } from './kept.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
-import { detailRequest, detailSurface, type DetailRequest, type DetailVertices } from '../core/detail.ts'
-import { patches } from '../core/detailmap.ts'
+import {
+  checkRoomPair,
+  detailAnchor,
+  detailRequest,
+  detailSurface,
+  type DetailRequest,
+  type DetailVertices,
+} from '../core/detail.ts'
+import { patches, photoScan } from '../core/detailmap.ts'
+import type { OtherWalk } from '../core/roompair.ts'
+import { compareScanFiles } from './home.ts'
 import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
 import { exposure } from '../core/texels.ts'
 import { encodeTexture } from './draw.ts'
@@ -33,6 +42,7 @@ export type DetailOptions = {
 }
 
 type Ready = {
+  companionScan?: WeakRef<Scan>
   info: DetailInfo
   groups: PreviewPatch[]
   geometry: DetailVertices
@@ -53,18 +63,19 @@ function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, o
   return detailPicture(info, geometry, groups, view, options.probes ?? [])
 }
 
-async function prepare(scan: Scan, opened: ScanFile['opened'], request: DetailRequest) {
-  const model = await detailSurface(scan, request)
-  const groups = patches(scan, model)
+async function prepare(scan: Scan, opened: ScanFile['opened'], request: DetailRequest, other?: OtherWalk) {
+  const model = await detailSurface(scan, request, other)
+  const groups = patches(scan, model, other)
   const info = await detailInfo(scan, opened.recordingId, model, groups)
-  const { positions, support, conflicts, adjusted } = model.geometry
-  return { info, groups, geometry: { positions, support, conflicts, adjusted } }
+  const { positions, support, conflicts, adjusted, companion, examples } = model.geometry
+  return { info, groups, geometry: { positions, support, conflicts, adjusted, companion, examples } }
 }
 
 export async function buildDetail(
   { scan, opened }: ScanFile,
   input: DetailRequest,
   options: DetailOptions = {},
+  other?: OtherWalk,
 ) {
   const request = detailRequest(input.pixel, input.scope, input.radiusMetres, input.tracking)
   checkSurfaces(request.scope, options.surfaces)
@@ -72,6 +83,8 @@ export async function buildDetail(
   const last = retain ? recent.get(scan) : undefined
   if (
     last &&
+    last.info.companion?.recordingId === other?.recordingId &&
+    last.companionScan?.deref() === other?.scan &&
     (last.info.scope ?? 'detail') === (request.scope ?? 'detail') &&
     last.info.tracking === (request.scope === 'room' ? (request.tracking ?? 'checked') : undefined) &&
     last.info.radiusMetres === request.radiusMetres &&
@@ -85,10 +98,10 @@ export async function buildDetail(
     }
     return { info: last.info, glb: last.glb, reused: true, ...preview.finish() }
   }
-  const { geometry, info, groups } = await prepare(scan, opened, request)
+  const { geometry, info, groups } = await prepare(scan, opened, request, other)
   const preview = previewOf({ info, geometry, groups }, options)
-  const balances = await exposure(scan, groups, geometry.positions.length / 3)
-  const photos = new Map<number, Uint8Array>()
+  const balances = await exposure(scan, groups, geometry.positions.length / 3, other)
+  const photos = new Map<string, Uint8Array>()
   const colours = new Map<number, Uint8Array>()
   let budget = retain ? 96 * 1024 * 1024 : 0
   await paintGroups(groups, async (index, { texture, indices }, submit) => {
@@ -96,7 +109,8 @@ export async function buildDetail(
     const { source } = texture
     const balance = balances.get(source)
     if (!balance) throw new Error(`Missing colour adjustment for frame ${source.frame}`)
-    const bytes = await photo(scan, scan.frames[source.frame])
+    const recording = photoScan(scan, source, other)
+    const bytes = await photo(recording, recording.frames[source.frame])
     const { jpeg, picture, packed } = await submit({
       bytes,
       texture,
@@ -106,7 +120,7 @@ export async function buildDetail(
       visible: preview.uses(index),
     })
     if (picture) preview.tint(index, picture)
-    photos.set(source.frame, jpeg)
+    photos.set(photoKey(info.recordingId, source), jpeg)
     if (packed) {
       budget -= packed.buffer.byteLength
       colours.set(index, packed)
@@ -119,13 +133,21 @@ export async function buildDetail(
       budget -= vertices.buffer.byteLength + indices.buffer.byteLength
       return { vertices, indices, nearbyIndices, texture: texture ? { source: texture.source } : null }
     })
-    if (budget >= glb.buffer.byteLength) recent.set(scan, { info, geometry, groups: parts, glb, colours })
+    if (budget >= glb.buffer.byteLength)
+      recent.set(scan, {
+        info,
+        geometry,
+        groups: parts,
+        glb,
+        colours,
+        companionScan: other && new WeakRef(other.scan),
+      })
   }
   return { info, glb, reused: false, ...preview.finish() }
 }
 
 const help =
-  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--tracking checked|recorded] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
+  'Use ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--scope detail|room] [--with OTHER] [--tracking checked|recorded] [--surfaces nearby|all] [--radius METRES] [--picture NEW.png] [--page NEW.html] [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y] [--json].'
 function refuse(message: string): never {
   throw new Refusal('invalid_argument', message, 'request')
 }
@@ -136,7 +158,7 @@ async function pathFor(wanted: string | true, suffix: string, id: string, conten
   return (await cachedPage(`${id}-${hash}`)).replace(/\.html$/, suffix)
 }
 
-async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDetail>>) {
+async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDetail>>, other?: OtherWalk) {
   const template = await readFile(new URL('./detail.html', import.meta.url), 'utf8').catch(() => null)
   const slot = '<script id="detail-data" type="application/octet-stream"></script>'
   if (!template?.includes(slot))
@@ -149,8 +171,14 @@ async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDet
   const start = `<script id="initial" type="application/json">${inert({ eye, target, fov, surfaces })}</script>`
   const cut = template.indexOf(slot)
   const parts = [template.slice(0, cut), start, '\n', data('detail-data', glb)]
-  const frames = new Set([info.pixel.frame, ...info.sources.map((s) => s.frame)])
-  for (const frame of frames) parts.push('\n', data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
+  const included = new Set<string>()
+  for (const source of [info.anchor.photo, ...info.sources]) {
+    const key = photoKey(info.recordingId, source)
+    if (included.has(key)) continue
+    const recording = photoScan(scan, source, other)
+    parts.push('\n', data(`photo-${key}`, await photo(recording, recording.frames[source.frame])))
+    included.add(key)
+  }
   parts.push(template.slice(cut + slot.length))
   const page = Buffer.alloc(parts.reduce((size, part) => size + Buffer.byteLength(part), 0))
   let offset = 0
@@ -158,7 +186,12 @@ async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDet
   return page
 }
 
-export async function renderDetail(input: string, request: DetailRequest, options: DetailOptions) {
+export async function renderDetail(
+  input: string,
+  request: DetailRequest,
+  options: DetailOptions & { withRoom?: string },
+) {
+  if (options.withRoom !== undefined) checkRoomPair(request)
   if (!options.eye !== !options.target) refuse('Give eye and target together, or omit both.')
   if (options.probes && options.probes.length > 100) refuse('Choose at most 100 pixels to probe.')
   for (const [wanted, suffix] of [
@@ -172,13 +205,23 @@ export async function renderDetail(input: string, request: DetailRequest, option
       throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
     await requireOutputFolder(wanted)
   }
-  return withScan(input, async (file) => {
-    const result = await buildDetail(file, request, options)
+  async function render(file: ScanFile, second?: ScanFile) {
+    if (second) {
+      checkRoomPair(request, file.scan, second.scan)
+      await detailAnchor(file.scan, request.pixel)
+    }
+    const compared = second ? await compareScanFiles(second, file, 'any') : null
+    const other =
+      second && compared
+        ? { scan: second.scan, recordingId: second.opened.recordingId, found: compared.found }
+        : undefined
+    const result = await buildDetail(file, request, options, other)
     const { info, glb, pixels, view, reused } = result
-    const html = options.page ? await detailHTML(file.scan, result) : undefined
+    const html = options.page ? await detailHTML(file.scan, result, other) : undefined
     const pngBytes = options.picture ? png(pixels) : undefined
     const image = options.inline ? await encodeTexture(pixels, 'preview') : undefined
     await requireCurrent(file)
+    if (second) await requireCurrent(second)
     type Written = { path: string; bytes: number }
     let model: Written | undefined
     let page: (Written & { containsOriginalPhotos: boolean }) | undefined
@@ -198,8 +241,14 @@ export async function renderDetail(input: string, request: DetailRequest, option
       await place(pngBytes, path, false)
       picture = { path, bytes: pngBytes.byteLength }
     }
-    return { result: { ...info, view, model, page, cost: { reused }, preview: picture }, image }
-  })
+    const cost = { reused, ...(compared ? { alignmentReused: compared.reused } : {}) }
+    return { result: { ...info, view, model, page, cost, preview: picture }, image }
+  }
+  return withScan(input, (file) =>
+    options.withRoom === undefined
+      ? render(file)
+      : withScan(options.withRoom, (second) => render(file, second)),
+  )
 }
 
 function numbers(raw: string, count: number) {
@@ -223,6 +272,7 @@ function parse(argv: string[]) {
       options: {
         pixel: text,
         scope: text,
+        with: text,
         tracking: text,
         surfaces: text,
         radius: text,
@@ -253,6 +303,7 @@ export async function detail(argv: string[]) {
   )
   const { result } = await renderDetail(input, request, {
     model,
+    withRoom: v.with,
     surfaces: v.surfaces,
     page: v.page,
     picture: v.picture,
