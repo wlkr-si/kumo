@@ -98,6 +98,20 @@ At the ring, `shown.sample.measured` identifies the reserved depth reading. `sho
 
 To check a questionable spot, pass `shown.sample.measured.buildDetail` to `build_detail`. This [close-up](detail.md#check-the-same-point-in-a-close-up) leaves the marked frame out. Compare its `anchor.patch.counts` with `shown.sample.patch.counts` on the same depth grid, including gaps. Keep the home result alongside it. Either model can fit the recording better at a given point.
 
+### Compare a close-up at the mark
+
+Use `--close-up` or pass `closeUp: true` to `check_home_model`. The extra check covers the one ring in `shown`, even when you sample several views. The picture shows the saved home, a close-up reconstructed from other frames, and the unused camera photo. All three show the same crop. The numbers under each model cover only the patch around the ring. The home totals, source links and outline warnings stay in the result.
+
+```sh
+./kumo model-check home.glb --at Workstation --pixel 420,620 --close-up --picture mark.png --json
+```
+
+- Read `closeUp.status` first. If it is `unavailable`, read `closeUp.reason`. You still get the home check and its usual depth map. Choose another point if the mark has no reliable depth or too few nearby views.
+- For `compared`, read `closeUp.point`. It gives the three depths along the camera axis and a short summary. `within3cm` is `both`, `homeOnly`, `detailOnly` or `neither` according to which models match the measured depth. A gap is a miss. The separation between models is null if either surface is missing.
+- `modelsAgree` means the model depths differ by at most 3 cm. `sharedMiss` means they agree and both miss the camera reading by more than 3 cm. `largeSharedMiss` means both miss by more than 8 cm while still agreeing. Consider another angle and measure the clearance independently.
+- `closeUp.joint` counts these outcomes on the same patch. Only the four counts in `joint.within3cm` add up to `checked`. The three agreement counts overlap those four. Compare `shown.sample.patch.counts` and `closeUp.patch.counts` for gaps and the direction of errors. Both patches exclude the same unreliable readings.
+- To inspect the close-up in 3D, use `shown.sample.measured.buildDetail` with `build_detail`. Its `id` should match `closeUp.detailId`. A comparison alone does not save a second GLB.
+
 ### Does the ring sit on an outline?
 
 Check `shown.sample.atDepthEdge` and `atModelEdge` separately. The camera can stay on a tabletop while the model shows the floor beyond it. Inspect `neighbours` for the adjacent grid samples above, below, left and right. Each includes its upright `photoPixel`, both depths in metres when available, and the jumps relative to the ring. To move the ring, use that pixel and the same reserved frame.
@@ -118,6 +132,7 @@ For a reproducible example, [build the Mac tools](build.md) and generate a longe
 .build/fixture office-walk walk.kumo
 ./kumo model walk.kumo walk.glb --json
 ./kumo model-check walk.glb walk.kumo --all --picture check.png --json
+./kumo model-check walk.glb walk.kumo --close-up --picture mark.png --json
 ```
 
 ## Drive it from an agent

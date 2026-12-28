@@ -946,7 +946,7 @@ function createServer() {
     'check_home_model',
     {
       description:
-        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. At the ring, shown.sample.neighbours compares adjacent depths. A possibleOutline warns when the camera and model may hit different surfaces. Pass shown.sample.measured.buildDetail to build_detail to check this same patch using nearby frames. The reuse field reports saved recording hashes and camera corrections used. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
+        'Compare a saved home GLB with reserved depth in the original recordings. Omit rooms to find the originals by ID. Returns one recorded photo, the model from that camera and a difference map, with separate counts for gaps and missing readings. At the ring, shown.sample.neighbours compares adjacent depths. A possibleOutline warns about different surfaces. Set closeUp to compare the shown point and patch with a local reconstruction in the same picture. Check closeUp.point.sharedMiss when both models agree but miss the sensor. A missing close-up keeps the home check and explains why. Pass shown.sample.measured.buildDetail to build_detail for the private 3D file. The reuse field reports saved recording hashes and camera corrections used. Uses up to 12 reserved frames per recording by default. This checks agreement with the scans. Use independent measurements for fit.',
       annotations,
       inputSchema: z.strictObject({
         modelId: z.string(),
@@ -954,12 +954,13 @@ function createServer() {
         at: z.union([z.string().min(1), z.strictObject(modelFrame)]).optional().describe('A label to check a nearby reserved view, or an exact reserved recordingId and frame.'),
         pixel: z.tuple([z.int(), z.int()]).optional().describe('An upright original pixel [x,y] in the selected reserved photo. Requires at.'),
         all: z.boolean().optional().describe('Check every reserved camera. Omit at.'),
+        closeUp: z.boolean().optional().describe('Also compare a close-up at the one marked point in shown.'),
       }),
     },
-    ({ modelId, rooms, at, all, pixel }) =>
+    ({ modelId, rooms, at, all, pixel, closeUp }) =>
       attempt(async () => {
         const paths = rooms && (await Promise.all(rooms.map(scanOf)))
-        const { jpeg, result } = await renderCheck({ modelId }, paths, { at, all, pixel })
+        const { jpeg, result } = await renderCheck({ modelId }, paths, { at, all, pixel, closeUp })
         return show('model-check', 'drawn', jpeg, result)
       }),
   )
