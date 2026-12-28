@@ -32,14 +32,70 @@ function sample(rgba: Uint8Array, w: number, h: number, x: number, y: number, co
 const single = { contrast: 24, limit: 39, spread: 5.12, outlier: 65, prior: 0.25 }
 const paired = { contrast: 60, limit: 70, spread: 3.5, outlier: 104, prior: 0.12 }
 
+function atJoint(rgba: Uint8Array, w: number, h: number, x: number, y: number) {
+  if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return
+  const a = Math.floor(x),
+    b = Math.floor(y),
+    u = x - a,
+    v = y - b
+  const i = 4 * (a + b * w),
+    j = i + 4 * w
+  const rgb: RGB = [0, 0, 0]
+  for (let k = 0; k < 3; k++) {
+    const p = rgba[i + k],
+      q = rgba[i + 4 + k],
+      r = rgba[j + k],
+      s = rgba[j + 4 + k]
+    if (Math.max(p, q, r, s) - Math.min(p, q, r, s) > 120) return
+    rgb[k] = (p * (1 - u) + q * u) * (1 - v) + (r * (1 - u) + s * u) * v
+  }
+  return rgb
+}
+
+function offset({ cols, rows, rgb }: Balance, s: TextureSource, x: number, y: number, k: number) {
+  const u = Math.max(0, ((x + 0.5) * cols) / s.imageWidth - 0.5)
+  const v = Math.max(0, ((y + 0.5) * rows) / s.imageHeight - 0.5)
+  const a = Math.floor(u),
+    b = Math.floor(v),
+    r = Math.min(cols - 1, a + 1),
+    d = Math.min(rows - 1, b + 1),
+    f = u - a,
+    g = v - b
+  return (
+    (1 - g) * ((1 - f) * rgb[3 * (a + b * cols) + k] + f * rgb[3 * (r + b * cols) + k]) +
+    g * ((1 - f) * rgb[3 * (a + d * cols) + k] + f * rgb[3 * (r + d * cols) + k])
+  )
+}
+
+function localBalance(coarse: Balance, s: TextureSource, joins: Join[], sums: Float32Array) {
+  const fine = field(s, joins, sums, { limit: 48, spread: 1.5, outlier: 75, prior: 0.23 }, 24)
+  const { rows, cols, rgb } = fine
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++)
+      for (let k = 0; k < 3; k++) {
+        const i = 3 * (x + cols * y) + k
+        const base = offset(
+          coarse,
+          s,
+          ((x + 0.5) * s.imageWidth) / cols - 0.5,
+          ((y + 0.5) * s.imageHeight) / rows - 0.5,
+          k,
+        )
+        rgb[i] = Math.max(-76, Math.min(76, rgb[i] + base))
+      }
+  return fine
+}
+
 function field(
   { imageWidth: w, imageHeight: h }: TextureSource,
   joins: Join[],
   sums: Float32Array,
-  { limit, spread, outlier, prior }: typeof single,
+  { limit, spread, outlier, prior }: Omit<typeof single, 'contrast'>,
+  cell = 64,
+  gain = 1,
 ): Balance {
-  const cols = Math.ceil(w / 64),
-    rows = Math.ceil(h / 64)
+  const cols = Math.ceil(w / cell),
+    rows = Math.ceil(h / cell)
   const bins = new Float32Array(cols * rows * 4)
   for (const { x, y, rgb, vertex } of joins) {
     const j = vertex * 4,
@@ -56,20 +112,23 @@ function field(
     bins[i + 3]++
   }
   const rgb = new Float32Array(cols * rows * 3)
-  for (let y = 0; y < rows; y++)
-    for (let x = 0; x < cols; x++) {
-      const i = 3 * (x + cols * y)
-      let weight = prior
-      for (let v = Math.max(0, y - 5); v <= Math.min(rows - 1, y + 5); v++)
-        for (let u = Math.max(0, x - 5); u <= Math.min(cols - 1, x + 5); u++) {
-          const j = 4 * (u + cols * v)
-          if (!bins[j + 3]) continue
-          const f = Math.exp(-((u - x) ** 2 + (v - y) ** 2) / spread)
-          weight += f * bins[j + 3]
-          for (let k = 0; k < 3; k++) rgb[i + k] += f * bins[j + k]
+  const weights = new Float64Array(cols * rows).fill(prior)
+  const falloff = Float64Array.from({ length: 51 }, (_, i) => Math.exp(-i / spread))
+  for (let v = 0; v < rows; v++)
+    for (let u = 0; u < cols; u++) {
+      const j = 4 * (u + cols * v)
+      if (!bins[j + 3]) continue
+      for (let y = Math.max(0, v - 5); y <= Math.min(rows - 1, v + 5); y++)
+        for (let x = Math.max(0, u - 5); x <= Math.min(cols - 1, u + 5); x++) {
+          const i = x + cols * y
+          const f = falloff[(u - x) ** 2 + (v - y) ** 2]
+          weights[i] += f * bins[j + 3]
+          for (let k = 0; k < 3; k++) rgb[3 * i + k] += f * bins[j + k]
         }
-      for (let k = 0; k < 3; k++) rgb[i + k] = Math.min(limit, Math.max(-limit, rgb[i + k] / weight))
     }
+  for (let i = 0; i < weights.length; i++)
+    for (let j = 3 * i; j < 3 * i + 3; j++)
+      rgb[j] = Math.min(limit, Math.max(-limit, (gain * rgb[j]) / weights[i]))
   return { rows, cols, rgb }
 }
 
@@ -82,24 +141,38 @@ export async function balancePhotos(
   vertices: number,
   recordingFor: (source: TextureSource) => Scan,
   multiple: boolean,
+  model?: ReadonlyMap<TextureSource, Uint8Array>,
 ) {
   const profile = multiple ? paired : single
-  const count = new Uint8Array(vertices)
+  const count = new Uint16Array(vertices)
   const sums = new Float32Array(4 * vertices)
   const common = new Map<TextureSource, Join[]>()
+  const local = new Map<TextureSource, Join[]>()
   for (const group of groups) if (group.texture) for (const v of group.vertices) count[v]++
   for (const { vertices: ids, texture } of groups) {
     if (!texture) continue
     const { source, xy } = texture
     const recording = recordingFor(source)
     const f = recording.frames[source.frame]
-    const { rgba } = await observations(recording, f)
-    const joints: Join[] = []
+    const rgba = model?.get(source) ?? (await observations(recording, f)).rgba
+    const joints: Join[] = [],
+      nearby: Join[] = []
+    if (model) local.set(source, nearby)
     for (let i = 0; i < ids.length; i++) {
       const v = ids[i]
       if (count[v] < 2) continue
       const x = xy[2 * i],
         y = xy[2 * i + 1]
+      if (model) {
+        const rgb = atJoint(
+          rgba,
+          f.width,
+          f.height,
+          ((x + 0.5) * f.width) / f.imageWidth - 0.5,
+          ((y + 0.5) * f.height) / f.imageHeight - 0.5,
+        )
+        if (rgb) nearby.push({ x, y, rgb, vertex: v })
+      }
       const rgb = sample(
         rgba,
         f.width,
@@ -116,7 +189,25 @@ export async function balancePhotos(
     common.set(source, joints)
   }
   const result = new Map<TextureSource, Balance>()
-  for (const [source, joins] of common) result.set(source, field(source, joins, sums, profile))
+  for (const [source, joins] of common)
+    result.set(
+      source,
+      model ? field(source, joins, sums, profile, 96, 1.12) : field(source, joins, sums, profile),
+    )
+  if (!model) return result
+  sums.fill(0)
+  for (const [source, joins] of local) {
+    const balance = result.get(source) as Balance
+    for (const { x, y, rgb, vertex } of joins) {
+      for (let k = 0; k < 3; k++) {
+        rgb[k] += offset(balance, source, x, y, k)
+        sums[4 * vertex + k] += rgb[k]
+      }
+      sums[4 * vertex + 3]++
+    }
+  }
+  for (const [source, joins] of local)
+    result.set(source, localBalance(result.get(source) as Balance, source, joins, sums))
   return result
 }
 

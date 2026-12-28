@@ -46,11 +46,18 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     repeated = 0,
     disputed = 0,
     unpainted = 0,
-    photos = 0
+    photos = 0,
+    supplementalPhotos = 0,
+    recoveredTriangles = 0
   const box: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
   for (const { vertices: vs, indices, texture } of groups) {
-    if (texture) photos++
-    else unpainted += indices.length / 3
+    if (texture) {
+      photos++
+      if (texture.source.supplemental) {
+        supplementalPhotos++
+        recoveredTriangles += indices.length / 3
+      }
+    } else unpainted += indices.length / 3
     for (const v of vs) {
       if (visited[v]) continue
       visited[v] = 1
@@ -70,7 +77,8 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     'Edges are cut back where repeated depth loses support. New vertices are checked against the original depth frames.',
     'Support counts depth samples near each vertex. A conflict means the camera saw farther through it. Movement and tracking errors can cause conflicts.',
     'Only colour can use weaker depth or a depth match within 1.5 pixels. Neither adds depth evidence.',
-    'Photo patches are cropped, colour balanced and sometimes reduced. Pixel references still point to the original images.',
+    'Photos are cropped, balanced across seams and reduced according to detail. Pixel references point to the originals.',
+    'Supplemental photos cover triangles that had no initial colour match. They add no depth evidence.',
     'Floor and overhead layers meet 2.1 m above each floor. This cut is for looking inside.',
   ]
   if (sources.some((s) => s.partial))
@@ -96,6 +104,8 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
       photos,
       texels,
       unpainted,
+      supplementalPhotos,
+      recoveredTriangles,
       repeatedVertices: repeated,
       verticesWithConflict: disputed,
       discardedTriangles: geometry.removed,

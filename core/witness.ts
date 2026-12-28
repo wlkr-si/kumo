@@ -6,6 +6,9 @@ import { trim } from './trim.ts'
 import { surfaceTolerance } from './volume.ts'
 import type { DepthFrame } from './walkframes.ts'
 
+export const primaryPhotos = 300
+export const extraPhotos = 48
+
 type Mesh = ReturnType<typeof fuse>
 type View = DepthFrame & { priority: number; weak?: Float32Array }
 type Cell = { x: number; y: number; z: number; ids: number[] }
@@ -261,7 +264,7 @@ export function witness(mesh: Mesh, frames: View[]) {
     row.values = values.subarray(0, used)
     row.faces = faces.subarray(0, used)
   }
-  const images = choose(choices, 300, 225, size, 0.018)
+  const images = choose(choices, primaryPhotos, 225, size, 0.018)
   return {
     positions: p,
     indices: t.subarray(0, end),
@@ -295,14 +298,13 @@ function nearbyColour(f: View, u: number, v: number, range: number, tolerance: n
   return weight
 }
 
-export function labelPhotos(mesh: ReturnType<typeof witness>, frames: View[]) {
-  const { positions: p, images, step } = mesh
+export function photoRater(mesh: Pick<Mesh, 'positions' | 'indices' | 'step'>) {
+  const { positions: p, step } = mesh
   const bins = regions(p)
   const indices = new Uint32Array(p.length / 3),
     values = new Float32Array(indices.length)
   const { rate, label } = painter(mesh)
-  const choices = images.map((id) => {
-    const f = frames[id]
+  function candidate(f: View) {
     let count = 0
     project(
       p,
@@ -324,6 +326,6 @@ export function labelPhotos(mesh: ReturnType<typeof witness>, frames: View[]) {
       true,
     )
     return rate(f, { indices: indices.subarray(0, count), values: values.subarray(0, count) }, f.priority)
-  })
-  return label(choices)
+  }
+  return { candidate, label }
 }

@@ -55,6 +55,16 @@ Read `view.probes[].point`. A null point means the ray missed the displayed surf
 
 Kumo samples up to 4,096 depth frames across the recordings and applies [camera corrections](home.md#compare-a-walk-with-and-without-camera-corrections) where supported. It combines depth on a 3.2 cm grid and trims the surface where support runs out. Grid spacing alone cannot tell you the measurement accuracy. Check narrow edges and occlusions against the source pictures. Use [independent measurements for fit](fit.md).
 
+### Where the colour came from
+
+The builder selects up to 300 camera frames from the reconstruction. It samples triangles without colour, looks for those parts in other frames and checks each proposed triangle again at all three corners. It can use up to 48 extra photos on these triangles. The search leaves the reserved frames alone. It never extends the surface or adds depth support.
+
+To see which camera supplied a recovered patch, click the surface and choose **Colour**. The caption says **Extra photo for colour**. With a probe, read `texture.supplemental`, then follow `texture.lookCloser` back to the original frame. Look at the depth evidence separately. An apparent wire might lie on a much coarser surface, especially at an edge or where an object moved between visits.
+
+The builder favours detailed parts of the photos within a 96 million pixel budget. It moves joins between neighbouring triangles towards places where the two photos agree and balances brightness and colour on each side. It can use a weaker depth reading or a match within 1.5 depth pixels to colour a corner. These checks can still miss thin objects and reflections.
+
+In the JSON, `surface.supplementalPhotos` counts the extra photos in the export, `surface.recoveredTriangles` counts the triangles that got colour this way and `surface.unpainted` counts the ones that stayed grey. Earlier GLBs still open. They omit the two new counts. Update Kumo to read models with more than 300 photos.
+
 ## Check the model against reserved views
 
 Ask “Where does the model disagree with the camera near the desk?” Keep the original recordings available. Kumo projects the **saved triangles** into views held out from surface reconstruction, texture selection and camera fitting. It checks the input hashes, replays the camera corrections and verifies the contributing cameras against the GLB.

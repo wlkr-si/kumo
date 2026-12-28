@@ -13,7 +13,7 @@ import { paintGroups } from './paint.ts'
 import { apart } from './side.ts'
 
 export async function modelTextures(
-  { geometry, groups, recordings }: ModelSurface,
+  { geometry, groups, recordings, colours }: ModelSurface,
   scans: Map<string, Scan>,
 ) {
   function scanFor(source: TextureSource) {
@@ -21,7 +21,13 @@ export async function modelTextures(
     if (!scan) throw changed()
     return scan
   }
-  const balances = await balancePhotos(groups, geometry.support.length, scanFor, recordings.length > 1)
+  const balances = await balancePhotos(
+    groups,
+    geometry.support.length,
+    scanFor,
+    recordings.length > 1,
+    colours,
+  )
   const photos = new Map<string, Uint8Array>()
   await paintGroups(groups, async (_, { texture, indices }, submit) => {
     if (!texture) return

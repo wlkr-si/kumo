@@ -1,22 +1,22 @@
 import { relativePhotoSize, type Scan } from './capture.ts'
-import { coordinates, groupPatches, type Patch } from './detailmap.ts'
+import { coordinates, groupPatches, type TextureSource } from './detailmap.ts'
 import { fuse } from './fusion.ts'
 import type { Home } from './home.ts'
 import { homeIndex } from './homeview.ts'
+import { budgetTextures, labelPhotos } from './modelphotos.ts'
 import { multiply } from './places.ts'
 import { Refusal } from './recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from './refinement.ts'
 import { reframe } from './reframe.ts'
 import { uprightTurn } from './upright.ts'
-import { cameraPose, type DepthFrame, depthFrame, isPose, walkSelection } from './walkframes.ts'
-import { labelPhotos, witness } from './witness.ts'
+import { cameraPose, type ColourFrame, depthFrame, isPose, walkSelection } from './walkframes.ts'
+import { witness } from './witness.ts'
 
-type View = DepthFrame & {
+type View = ColourFrame & {
   recordingId: string
   time: number
   stride: number
   priority: number
-  weak?: Float32Array
 }
 
 export function spreadFrames(available: number[], limit: number) {
@@ -27,7 +27,8 @@ export function spreadFrames(available: number[], limit: number) {
   )
 }
 
-export const modelStride = (f: { width: number; height: number }) => Math.ceil(Math.max(f.width, f.height) / 256)
+export const modelStride = (f: { width: number; height: number }) =>
+  Math.ceil(Math.max(f.width, f.height) / 256)
 
 export function modelFrames(scan: Scan) {
   const { indices, extra } = walkSelection(scan)
@@ -125,59 +126,39 @@ async function prepare(home: Home, scans: Map<string, Scan>) {
   return { recordings, floors: groups[0].floors, refinement: describeRefinement(correction), frames }
 }
 
-function budgetTextures(groups: Patch[], pixels: number) {
-  const budget = 96_000_000
-  while (pixels > budget) {
-    let cost = Infinity
-    let lower: (() => void) | undefined
-    for (const { indices, texture } of groups) {
-      if (!texture) continue
-      const s = texture.source
-      const before = s.reduced ?? s
-      const step = (s.reduced?.step ?? 1) + 1
-      const width = Math.ceil(s.width / step),
-        height = Math.ceil(s.height / step)
-      const saved = before.width * before.height - width * height
-      const penalty = (indices.length * Math.log(step / (step - 1))) / saved
-      if (penalty < cost) {
-        cost = penalty
-        lower = () => {
-          s.reduced = { width, height, step }
-          pixels -= saved
-        }
-      }
-    }
-    if (!lower)
-      throw new Refusal(
-        'large_textures',
-        'The pictures are too large. Choose fewer recordings.',
-        'unavailable',
-      )
-    lower()
-  }
-  return pixels
-}
-
 export async function modelSurface(home: Home, scans: Map<string, Scan>) {
   const { frames, ...placement } = await prepare(home, scans)
   const geometry = witness(fuse(frames), frames)
   const scanFor = (id: string) => scans.get(id) as Scan
-  const selected = geometry.images.map((i) => frames[i])
-  for (const f of selected) {
+  const { labels, primary } = await labelPhotos(geometry, frames, async (i) => {
+    const f = frames[i]
     const data = await depthFrame(scanFor(f.recordingId), f.index, {
       held: false,
-      colour: false,
       step: f.stride,
       retainWeak: true,
     })
     f.weak = data.weak
-  }
-  const labels = labelPhotos(geometry, frames)
-  const { groups, pixels } = groupPatches(geometry, labels, selected.length, (ids, i) => {
-    const f = selected[i]
-    return coordinates(scanFor(f.recordingId), geometry.positions, ids, f.index, f.pose, f.recordingId)
+    f.rgba = data.rgba
   })
-  const texels = budgetTextures(groups, pixels)
+  const photos = new Map<TextureSource, ColourFrame>()
+  const colours = new Map<TextureSource, Uint8Array>()
+  const { groups, pixels } = groupPatches(geometry, labels, geometry.images.length, (ids, i) => {
+    const f = frames[geometry.images[i]]
+    const texture = coordinates(
+      scanFor(f.recordingId),
+      geometry.positions,
+      ids,
+      f.index,
+      f.pose,
+      f.recordingId,
+    )
+    const source: TextureSource = texture.source
+    if (i >= primary) source.supplemental = true
+    photos.set(source, f)
+    if (f.stride === 1) colours.set(source, f.rgba)
+    return texture
+  })
+  const texels = budgetTextures(groups, pixels, photos)
   const cameras = frames.map(({ recordingId, index: frame, time, stride, pose, lens, width, height }) => {
     const scan = scanFor(recordingId),
       f = scan.frames[frame]
@@ -198,7 +179,7 @@ export async function modelSurface(home: Home, scans: Map<string, Scan>) {
       depthHeight: f.height,
     }
   })
-  return { ...placement, cameras, geometry, groups, texels }
+  return { ...placement, cameras, geometry, groups, texels, colours }
 }
 
 export type ModelSurface = Awaited<ReturnType<typeof modelSurface>>

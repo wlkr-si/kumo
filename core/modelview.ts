@@ -215,6 +215,7 @@ export function modelPoint(
     photo && photoSource && photo.recordingId
       ? {
           ...photo,
+          ...(photoSource.supplemental ? { supplemental: true } : {}),
           lookCloser: {
             room: photo.recordingId,
             frame: photo.frame,
