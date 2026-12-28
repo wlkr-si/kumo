@@ -4,6 +4,7 @@ import {
   evidenceColour,
   includesLayer,
   type ModelCamera,
+  type ModelHit,
   type ModelSelection,
   modelLens,
   modelPoint,
@@ -92,6 +93,25 @@ export async function sceneFor(
   ray.near = camera.near
   ray.far = camera.far
   let pin: T.Vector3 | undefined
+  let framed = false
+  const tools = canvas.parentElement?.querySelector('.tools')
+  const controls = canvas.parentElement?.querySelector('.controls')
+  let adjusting = false
+  function keepInFrame() {
+    if (!framed || !pin) return
+    const stage = canvas.getBoundingClientRect()
+    const top = tools?.getBoundingClientRect().bottom ?? stage.top
+    const bottom = controls?.getBoundingClientRect().top ?? stage.bottom
+    const s = pin.clone().project(camera)
+    const y = stage.top + ((1 - s.y) * stage.height) / 2
+    if ((1 - Math.abs(s.x)) * stage.width >= 48 && y >= top + 24 && y <= bottom - 24) return
+    const reach = camera.position.distanceTo(orbit.target)
+    orbit.target.copy(pin).sub(camera.position).setLength(reach).add(camera.position)
+    adjusting = true
+    orbit.update()
+    adjusting = false
+    camera.updateMatrixWorld()
+  }
   const draw = () => {
     light.position
       .copy(camera.position)
@@ -130,9 +150,10 @@ export async function sceneFor(
     renderer.setSize(w, h, false)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
+    keepInFrame()
     redraw()
   }
-  function setCamera(view: ModelCamera) {
+  function setCamera(view: ModelCamera, point?: ModelHit | null) {
     modelProjection(view)
     camera.position.fromArray(view.eye)
     orbit.target.fromArray(view.target)
@@ -140,6 +161,10 @@ export async function sceneFor(
     camera.updateProjectionMatrix()
     orbit.update()
     camera.updateMatrixWorld()
+    if (point) {
+      pin = new T.Vector3(...point.position)
+      framed = true
+    }
     redraw()
   }
   function select(choice: ModelSelection) {
@@ -150,6 +175,7 @@ export async function sceneFor(
       mesh.material = choice.look === 'shape' ? shape : choice.look === 'support' ? support : photo
       visible.push(mesh)
     }
+    keepInFrame()
     redraw()
   }
   function pick(x: number, y: number) {
@@ -165,6 +191,7 @@ export async function sceneFor(
     const hit = ray.intersectObjects(visible, false)[0]
     const piece = hit && pieces.get(hit.object)
     if (!piece || hit.faceIndex == null) return null
+    framed = false
     pin = hit.point
     redraw()
     return modelPoint(info, piece.patch, piece.part, hit.faceIndex, pin.toArray())
@@ -206,10 +233,17 @@ export async function sceneFor(
   return {
     select,
     setCamera,
-    onCameraChange: (changed: () => void) => orbit.addEventListener('change', changed),
+    onCameraChange: (changed: () => void) =>
+      orbit.addEventListener('change', () => {
+        if (adjusting) return
+        framed = false
+        changed()
+      }),
     pick,
     keyboard,
     clear: () => {
+      mark.hidden = true
+      framed = false
       pin = undefined
       redraw()
     },

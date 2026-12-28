@@ -1,3 +1,4 @@
+import { linkedViewpoints, openModelLink } from '../core/modellink.ts'
 import {
   fromFrame,
   type ModelCamera,
@@ -7,7 +8,6 @@ import {
   modelView,
   sceneSummary,
   selectModel,
-  viewpoints,
 } from '../core/modelview.ts'
 import { readModel } from '../core/readmodel.ts'
 import { Refusal } from '../core/select.ts'
@@ -29,7 +29,7 @@ async function start() {
   el('model-data').remove()
   const model = readModel(new Uint8Array(await file.arrayBuffer()))
   const { info } = model
-  const stops = viewpoints(model)
+  const stops = linkedViewpoints(model)
   const views = info.sources.length
   const levels = info.floors.length
   text('place', `${levels} floor${levels === 1 ? '' : 's'} · ${views} recording${views === 1 ? '' : 's'}`)
@@ -53,6 +53,7 @@ async function start() {
   let choice = selectModel(info, initial)
   let active: ModelFrame | undefined
   let top = false
+  let linkError: Refusal['issue'] | undefined
   const evidence = panel(info, previews, stops, visit)
   function snapshot() {
     return structuredClone({
@@ -63,6 +64,7 @@ async function start() {
       camera: scene.snapshot(),
       point: evidence.current(),
       evidence: evidence.kind(),
+      linkError,
       previews,
     })
   }
@@ -76,6 +78,8 @@ async function start() {
     scene.select(choice)
   }
   function clear() {
+    linkError = undefined
+    el('link-error').hidden = true
     scene.clear()
     evidence.clear()
     return snapshot()
@@ -94,15 +98,35 @@ async function start() {
     controls()
     return snapshot()
   }
-  function visit(at: ModelFrame | string) {
-    const view = fromFrame(info, at, choice.look)
+  function present(view: ModelView, point?: ReturnType<typeof openModelLink>['point']) {
     clear()
-    scene.setCamera(view)
-    active = view.at
     choice = selectModel(info, view)
     top = false
+    scene.setCamera(view, point)
+    active = view.at
     controls()
+  }
+  function visit(at: ModelFrame | string) {
+    present(fromFrame(info, at, choice.look))
     return snapshot()
+  }
+  async function open(fragment: string) {
+    if (fragment === '') return reset()
+    try {
+      const { view, point } = openModelLink(model, fragment)
+      present(view, point)
+      if (point) await evidence.select(point)
+      el('inside').parentElement?.scrollTo(0, 0)
+      return snapshot()
+    } catch (error) {
+      clear()
+      if (!(error instanceof Refusal)) throw error
+      linkError = error.issue
+      text('link-error', error.message)
+      el('link-error').hidden = false
+      el('inside').parentElement?.scrollTo(0, 0)
+      throw error
+    }
   }
   function select(changes: Partial<ModelSelection>) {
     if (!changes || Object.keys(changes).some((k) => !['floor', 'cut', 'look'].includes(k)))
@@ -156,6 +180,8 @@ async function start() {
   async function pick(x: number, y: number) {
     const p = scene.pick(x, y)
     if (p) {
+      linkError = undefined
+      el('link-error').hidden = true
       await evidence.select(p)
       el('probe').parentElement?.scrollTo(0, 0)
     } else clear()
@@ -217,7 +243,10 @@ async function start() {
     else if (!scene.keyboard(e.key)) return
     e.preventDefault()
   })
+  const follow = safely(open)
   reset()
+  window.addEventListener('hashchange', () => void follow(location.hash))
+  if (location.hash) await follow(location.hash)
   scene.flush()
   el('stage').setAttribute('aria-busy', 'false')
   loading.hidden = true
@@ -225,6 +254,7 @@ async function start() {
     kumo: {
       list: () => structuredClone({ ...sceneSummary(info), viewpoints: stops, previews }),
       snapshot,
+      open: follow,
       select: safely(select),
       pick: safely(pick),
       setCamera: safely(setCamera),
