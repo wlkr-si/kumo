@@ -1,7 +1,8 @@
 import type { Scan, XYZ } from './capture.ts'
+import { lookAt, overview, project } from './camera.ts'
 import type { DetailSurface } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
-import { bounds } from './geometry.ts'
+import { bounds, type Box } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
 import { visibleTriangles } from './render.ts'
 import { uprightTurn } from './upright.ts'
@@ -74,11 +75,69 @@ function atSelection(scan: Scan, { anchor, geometry }: DetailSurface) {
   return { photo, check: { status, toleranceMetres, depthMetres: found, differenceMetres } }
 }
 
+function roomContext(scan: Scan, { centre, anchor, frames, geometry }: DetailSurface, kept: Uint8Array) {
+  const { positions: p, support, indices, step } = geometry
+  const box: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+  const outline: XYZ[] = []
+  const stride = Math.max(1, Math.ceil(kept.length / 4096))
+  let count = 0
+  for (let i = 0; i < kept.length; i++) {
+    if (!kept[i]) continue
+    for (let j = 0; j < 3; j++) {
+      box[j] = Math.min(box[j], p[3 * i + j])
+      box[j + 3] = Math.max(box[j + 3], p[3 * i + j])
+    }
+    if (count++ % stride === 0) outline.push([p[3 * i], p[3 * i + 1], p[3 * i + 2]])
+  }
+  const focus = { eye: centre, target: anchor.world, fov: 55 }
+  const context = {
+    bounds: box,
+    firstTime: scan.frames[frames[0].index].time,
+    lastTime: scan.frames[frames[frames.length - 1].index].time,
+    focus,
+  }
+  const lens = { width: 160, height: 128, fov: 45 }
+  const azimuth = (Math.atan2(centre[0] - anchor.world[0], centre[2] - anchor.world[2]) * 180) / Math.PI
+  let best = 0
+  let camera = focus
+  for (const [turn, elevation] of [
+    [0, 38],
+    [35, 36],
+    [-35, 36],
+    [20, 54],
+    [-20, 54],
+  ]) {
+    const { eye, target } = overview(box, outline, lens, azimuth + turn, elevation)
+    const view = lookAt(eye, target, lens)
+    const { depth, source } = visibleTriangles(view, geometry)
+    const selected = project(view, anchor.world)
+    let score = 0
+    for (const face of source) if (face >= 0) score += support[indices[3 * face]] >= 2 ? 1 : 0.5
+    if (selected?.inside) {
+      const i = Math.round(selected.x) + Math.round(selected.y) * lens.width
+      if (Math.abs(depth[i] - selected.depth) < Math.max(0.06, step * 3)) score *= 1.5
+    }
+    if (score > best) {
+      best = score
+      camera = { eye, target, fov: lens.fov }
+    }
+  }
+  return { camera, context }
+}
+
 export async function detailInfo(scan: Scan, recordingId: string, model: DetailSurface, groups: Patch[]) {
   const { anchor, centre, radius, geometry, frames, conflicts } = model
   const { frame, x, y, time, depth, level, edge, weak } = anchor
   const pixel = { frame, x, y }
-  const key = { kind: 'detail' as const, version: 2, recordingId, pixel, radiusMetres: radius }
+  const room = model.scope === 'room'
+  const key = {
+    kind: 'detail' as const,
+    version: 2,
+    recordingId,
+    pixel,
+    radiusMetres: radius,
+    ...(room ? { scope: 'room' as const } : {}),
+  }
   const id = `detail-${(await sha256(JSON.stringify(key))).slice(0, 24)}`
   const sources: (TextureSource & { triangles: number })[] = []
   const repeat = new Uint8Array(geometry.support.length)
@@ -102,6 +161,10 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     'Surfaces are reconstructed. A line in a photo may have no separate depth. Use the recording to measure.',
     'Photo colours are adjusted near seams. Dark gaps have no surface. Grey surfaces lack a matching picture.',
   ]
+  if (room)
+    notes.push(
+      'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
+    )
   if (conflicts.length)
     notes.push('Nearby views disagree about what was in the way. The model stops before those frames.')
   if (check.status === 'missing')
@@ -112,7 +175,12 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     notes.push(
       `The first surface at the selected pixel is ${Math.round(100 * Math.abs(check.differenceMetres))} cm ${check.status} than the recorded depth. Check the original and choose a different view.`,
     )
-  if (weak || edge) notes.push('The centre is near a depth change. Check the source picture.')
+  if (weak || edge)
+    notes.push(
+      room
+        ? 'The selection is near a depth change. Check the source picture.'
+        : 'The centre is near a depth change. Check the source picture.',
+    )
   if (!scan.end || scan.tailIssue) notes.push('Only complete frames before the interruption were available.')
   return {
     ...key,
@@ -120,7 +188,15 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
     time,
     centre,
     synthetic: scan.info.source === 'synthetic',
-    anchor: { photo, depthMetres: depth, level, edge, weak, check },
+    anchor: {
+      photo,
+      depthMetres: depth,
+      level,
+      edge,
+      weak,
+      check,
+      ...(room ? { position: anchor.world } : {}),
+    },
     units: 'metres',
     coordinates: 'recording',
     up: 'Y',
@@ -137,7 +213,9 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       discardedTriangles: geometry.removed,
     },
     sources,
-    camera: detailCamera(centre, cameraPose(scan.frames[frame].pose), radius),
+    ...(room
+      ? roomContext(scan, model, repeat)
+      : { camera: detailCamera(centre, cameraPose(scan.frames[frame].pose), radius) }),
     notes,
   }
 }

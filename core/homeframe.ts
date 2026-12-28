@@ -1,4 +1,5 @@
 import { transform, type XYZ } from './capture.ts'
+import { roomRadius } from './detail.ts'
 import { bounds } from './geometry.ts'
 import { depthUnits, pointBytes, type PointFrame } from './homepoints.ts'
 import { floorIndex, type HomePage, type HomePoint, type HomeSelection } from './homeview.ts'
@@ -193,6 +194,7 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
     const zoom = closeCrop(size, original, focal / depthMetres)
     const sampleId = `${recordingId}/depth/${at}`
     const subject = { room: recordingId, pixel: { frame: at, x: original[0], y: original[1] } }
+    const distance = depthMetres * Math.hypot(1, (u - cx) / fx, (cy - v) / fy)
     const other = area && (area.from.recordingId === recordingId ? area.to : area.from)
     return {
       id: `${sampleId}/${pixel.join(',')}`,
@@ -210,6 +212,15 @@ export function homeFrame(page: HomePage, data: Map<string, Uint8Array>, choice:
       lookCloser: { room: recordingId, frame: at, zoom },
       findAngles: other ? { ...subject, inRoom: other.recordingId } : subject,
       buildDetail: { ...subject, page: true },
+      buildRoom:
+        distance <= roomRadius.maximum
+          ? {
+              ...subject,
+              page: true,
+              scope: 'room',
+              ...(distance > roomRadius.usual ? { radiusMetres: roomRadius.maximum } : {}),
+            }
+          : null,
       position: [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]],
     }
   }

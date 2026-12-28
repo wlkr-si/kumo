@@ -5,7 +5,20 @@ import { pickEnd, type PickAt } from './size.ts'
 import { cameraPose, type ColourFrame, depthFrame, isPose, motionBreaks, worldPoint } from './walkframes.ts'
 import { reconstruct } from './volume.ts'
 
-export type DetailRequest = { pixel: PickAt; radiusMetres: number }
+export const detailScopes = ['detail', 'room'] as const
+export const roomRadius = { usual: 3, maximum: 4.5 } as const
+type Scope = (typeof detailScopes)[number]
+export type DetailRequest = { pixel: PickAt; radiusMetres: number; scope?: Scope }
+
+export function detailRequest(pixel: PickAt, scope = 'detail', radius?: number): DetailRequest {
+  if (scope !== 'detail' && scope !== 'room')
+    throw new Refusal(
+      'bad_scope',
+      'Choose detail for a close-up or room for the area around the camera.',
+      'request',
+    )
+  return { pixel, scope, radiusMetres: radius ?? (scope === 'room' ? roomRadius.usual : 1.5) }
+}
 
 export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
   const eyes = cameraPath(scan)
@@ -19,9 +32,21 @@ export function connectedFrames(scan: Scan, at: number, seconds = Infinity) {
   return { first, last }
 }
 
-export function detailWindow(scan: Scan, at: number) {
-  const { first, last } = connectedFrames(scan, at, 20)
-  const count = Math.min(224, last - first + 1)
+export function detailWindow(scan: Scan, at: number, scope: Scope = 'detail') {
+  const room = scope === 'room'
+  let { first, last } = connectedFrames(scan, at, room ? 120 : 20)
+  if (room) {
+    const start = cameraPose(scan.frames[at].pose)
+    const nearby = (i: number) => {
+      const p = cameraPose(scan.frames[i].pose)
+      return Math.hypot(p[12] - start[12], p[13] - start[13], p[14] - start[14]) <= 4.5
+    }
+    const limits = { first, last }
+    first = last = at
+    while (first > limits.first && nearby(first - 1)) first--
+    while (last < limits.last && nearby(last + 1)) last++
+  }
+  const count = Math.min(room ? 448 : 224, last - first + 1)
   const indices = new Set([at])
   for (let i = 0; i < count; i++)
     indices.add(first + Math.floor((i * (last - first)) / Math.max(1, count - 1)))
@@ -124,18 +149,28 @@ export async function detailAnchor(scan: Scan, pixel: PickAt) {
   return anchor
 }
 
-async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailRequest) {
-  if (!(radius >= 0.2 && radius <= 3))
-    throw new Refusal('bad_radius', 'Choose a radius from 0.2 to 3 metres.', 'request')
+async function detailFrames(scan: Scan, { pixel, radiusMetres: radius, scope = 'detail' }: DetailRequest) {
+  const maximum = scope === 'room' ? roomRadius.maximum : 3
+  if (!(radius >= 0.2 && radius <= maximum))
+    throw new Refusal('bad_radius', `Choose a radius from 0.2 to ${maximum} metres.`, 'request')
   const anchor = await detailAnchor(scan, pixel)
   const at = pixel.frame
   const f = scan.frames[at]
-  const centre = anchor.world
+  const centre = scope === 'room' ? (cameraPose(f.pose).slice(12, 15) as XYZ) : anchor.world
+  const distance = Math.hypot(...anchor.world.map((v, i) => v - centre[i]))
+  if (distance > radius)
+    throw new Refusal(
+      'outside_room',
+      distance <= maximum
+        ? `The selected point is ${Math.ceil(distance * 100) / 100} m from the camera. Increase the radius up to ${maximum} m or choose detail scope.`
+        : 'The selected point is beyond the widest room view. Choose a closer point or use detail scope.',
+      'request',
+    )
   const projected =
     (radius / anchor.depth) ** 2 * (f.intrinsics[0] / f.imageWidth) * (f.intrinsics[1] / f.imageHeight)
   const minimum = Math.max(0.001, Math.min(0.04, 0.5 * projected))
   const offered: ColourFrame[] = []
-  for (const index of detailWindow(scan, at)) {
+  for (const index of detailWindow(scan, at, scope)) {
     const frame = await depthFrame(scan, index, { held: false, colour: false, retainWeak: true })
     frame.pose = cameraPose(frame.pose)
     if (index === at || coverage(frame, centre, radius) > minimum) offered.push(frame)
@@ -147,22 +182,38 @@ async function detailFrames(scan: Scan, { pixel, radiusMetres: radius }: DetailR
       'The selection needs depth from more nearby frames. Try another part of this recording.',
       'unavailable',
     )
+  const limit = scope === 'room' ? 224 : 112
   const chosen =
-    frames.length <= 112
+    frames.length <= limit
       ? frames
       : frames.filter(
           (r, i) =>
             r.index === at ||
-            Math.floor(((i + 1) * 111) / frames.length) > Math.floor((i * 111) / frames.length),
+            Math.floor(((i + 1) * (limit - 1)) / frames.length) >
+              Math.floor((i * (limit - 1)) / frames.length),
         )
-  return { anchor, centre, radius, frames: chosen, conflicts, otherVisits: otherVisits(scan, chosen, at) }
+  return {
+    anchor,
+    centre,
+    radius,
+    scope,
+    frames: chosen,
+    conflicts,
+    otherVisits: otherVisits(scan, chosen, at),
+  }
 }
 
 export type DetailSurface = Awaited<ReturnType<typeof detailSurface>>
 
 export async function detailSurface(scan: Scan, request: DetailRequest) {
   const region = await detailFrames(scan, request)
-  const geometry = reconstruct(region.centre, region.radius, region.frames, region.otherVisits)
+  const geometry = reconstruct(
+    region.centre,
+    region.radius,
+    region.frames,
+    region.otherVisits,
+    region.scope === 'room' ? 32 : 22,
+  )
   if (geometry.indices.length < 90)
     throw new Refusal(
       'missing_surface',

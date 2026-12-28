@@ -143,10 +143,10 @@ function assign(surface: Surface, selected: Uint8Array[]) {
   return label
 }
 
-export function paint({ frames, geometry, anchor }: Model) {
+export function paint({ frames, geometry, anchor, scope }: Model) {
   const faces = triangles(geometry)
   const all = frames.map((f) => scores(geometry, faces, f, f.index === anchor.frame ? 1.25 : 1))
-  const chosen = choose(all, 16)
+  const chosen = choose(all, scope === 'room' ? 24 : 16)
   const labels = assign(
     geometry,
     chosen.map((i) => all[i]),

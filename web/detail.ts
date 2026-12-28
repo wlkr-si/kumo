@@ -37,6 +37,7 @@ async function start() {
   const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '')
   const info = gltf.parser.json.extras.kumo as DetailInfo
   const originalFrame = info.anchor.photo
+  const context = 'context' in info ? info.context : null
   const choices = [originalFrame, ...info.sources.filter((s) => s.frame !== originalFrame.frame)].sort(
     (a, b) => a.frame - b.frame,
   )
@@ -98,6 +99,7 @@ async function start() {
   }
   const snapshot = () => ({
     id: info.id,
+    scope: info.scope ?? 'detail',
     look,
     frame: frame.frame,
     point: structuredClone(point),
@@ -293,6 +295,15 @@ async function start() {
     await photo()
     return snapshot()
   }
+  async function focus() {
+    if (!context) return fail('not_room', 'Open a room model to face the starting point.')
+    point = null
+    frame = originalFrame
+    await select({ look: look === 'photo' ? 'colour' : look })
+    change(context.focus)
+    await photo()
+    return snapshot()
+  }
   async function pick(x: number, y: number) {
     if (look === 'photo') return fail('photo_view', 'Choose a point in the model, shape or support view.')
     const w = canvas.clientWidth,
@@ -334,6 +345,7 @@ async function start() {
   get('zoom').onclick = toggle
   get('large').onclick = () => fullSize(!get('large').hasAttribute('data-enlarged'))
   get('reset').onclick = reset
+  get('focus').onclick = focus
   get('clear').onclick = clear
   get('download').onclick = save
   get<HTMLButtonElement>('download').disabled = false
@@ -402,6 +414,17 @@ async function start() {
           : ''
   if (caution) text('centre-note', `${caution} Check the original photo.`)
   text('place', `Frame ${info.pixel.frame} · ${stamp(info.time)}`)
+  if (context) {
+    document.title = 'Room view · kumo'
+    text('name', 'Room view')
+    text('radius-name', 'Camera radius')
+    text(
+      'span',
+      `Partial view from ${stamp(context.firstTime)} to ${stamp(context.lastTime)}. Gaps do not establish clearance.`,
+    )
+    get('span').hidden = false
+    get('focus').hidden = false
+  }
   get('source').hidden = !info.synthetic
   text('radius', `${info.radiusMetres} m`)
   text('frames', String(info.frames.length))
@@ -421,6 +444,7 @@ async function start() {
       pick,
       clear,
       reset,
+      focus,
       setCamera: change,
       save,
     },

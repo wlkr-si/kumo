@@ -56,6 +56,7 @@
             <span id="expand" aria-hidden="true">Expand</span>
           </button>
           <select id="frame-list" aria-label="Source frame"></select>
+          <button type="button" id="focus" hidden>Face the starting point</button>
           <p id="centre-note" hidden></p>
           <div id="point" aria-live="polite" hidden>
             <dl>
@@ -69,11 +70,12 @@
         <div class="evidence-block">
           <h2>Reconstruction</h2>
           <dl>
-            <dt>Radius</dt><dd id="radius"></dd>
+            <dt id="radius-name">Radius</dt><dd id="radius"></dd>
             <dt>Depth frames</dt><dd id="frames"></dd>
             <dt>Photos</dt><dd id="photos"></dd>
             <dt>Triangles</dt><dd id="triangles"></dd>
           </dl>
+          <p id="span" hidden></p>
           <p id="cutoff" hidden>Other frames show a different surface here. Kumo kept the part of the recording around your selection.</p>
           <p>Grey areas lack a matching photo. Gaps have no surface. Check thin details in the original photo.</p>
         </div>

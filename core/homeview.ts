@@ -201,6 +201,7 @@ export type HomePoint = {
   lookCloser: { room: string; frame: number; zoom: number[] }
   findAngles: { room: string; pixel: PickAt; inRoom?: string }
   buildDetail: { room: string; pixel: PickAt; page: true }
+  buildRoom: { room: string; pixel: PickAt; page: true; scope: 'room'; radiusMetres?: number } | null
   recordingId: string
   frame: number
   time: number
