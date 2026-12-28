@@ -12,6 +12,7 @@ import type { Pixel } from '../core/upright.ts'
 import { comparisonPath, outputComparison } from './comparison.ts'
 import { readPixels } from './draw.ts'
 import { type ScanFile, withScan } from './files.ts'
+import { keepTracks, readTracks } from './homecache.ts'
 import { requireCurrent } from './kept.ts'
 import { finishPicture, loadSavedModel, type SavedModel } from './model.ts'
 import { identifyModelSource } from './modelbuild.ts'
@@ -44,11 +45,18 @@ async function originalFiles(info: ModelInfo, rooms?: string[]) {
 }
 
 async function verify(info: ModelInfo, files: ScanFile[]) {
+  let reused = 0
   const parallel = files.length > 1 && availableParallelism() >= 4 && process.availableMemory() >= 4 * 2 ** 30
   const width = parallel ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1
   for (let i = 0; i < files.length; i += width) {
     const batch = files.slice(i, i + width)
-    const hashes = await Promise.allSettled(batch.map((f) => identifyModelSource(f, parallel)))
+    const hashes = await Promise.allSettled(
+      batch.map((f) =>
+        identifyModelSource(f, parallel, () => {
+          reused++
+        }),
+      ),
+    )
     for (const [j, read] of hashes.entries()) {
       if (read.status === 'rejected') throw read.reason
       const { recordingId } = batch[j].opened
@@ -61,6 +69,7 @@ async function verify(info: ModelInfo, files: ScanFile[]) {
         )
     }
   }
+  return reused
 }
 
 export async function renderCheck(
@@ -76,9 +85,11 @@ export async function renderCheck(
   const files = new Map<string, ScanFile>()
   async function run() {
     const opened = [...files.values()]
-    await verify(model.info, opened)
+    const recordingHashes = await verify(model.info, opened)
+    const previous = model.info.refinement?.applied ? await readTracks(modelSha256) : undefined
     const scans = new Map(opened.map((f) => [f.opened.recordingId, f.scan]))
-    const check = await checkSurface(model, scans, request)
+    const check = await checkSurface(model, scans, request, previous)
+    const reuse = { recordingHashes, cameraCorrections: check.tracks === previous }
     const { result, scan } = check
     const { frame, recordingId } = result.shown
     async function picture() {
@@ -94,8 +105,9 @@ export async function renderCheck(
     }
     const comparison = out === false ? null : await picture()
     await Promise.all(opened.map(requireCurrent))
+    if (!reuse.cameraCorrections) await keepTracks(modelSha256, check.tracks)
     const jpeg = await outputComparison(comparison, out)
-    return { jpeg, result: { ...result, recordingId, modelSha256, path: out || undefined } }
+    return { jpeg, result: { ...result, reuse, recordingId, modelSha256, path: out || undefined } }
   }
   function next(i: number): ReturnType<typeof run> {
     if (i === paths.length) return run()

@@ -8,6 +8,7 @@ import type { Compared, HomePlan } from '../core/home.ts'
 import type { landmarks } from '../core/landmark.ts'
 import { recordingMark } from '../core/places.ts'
 import type { PreparedPlan } from '../core/plan.ts'
+import type { CameraTrack } from '../core/reframe.ts'
 import { type RoomCloud, roomCloud, sharedCloud } from '../core/view.ts'
 import type { ScanFile } from './files.ts'
 import { requireCurrent } from './kept.ts'
@@ -149,13 +150,16 @@ export function cachedPoints(file: ScanFile, build = () => roomCloud(file.scan, 
   })
 }
 
-export async function walkDigest(stamp: string, calculate: () => Promise<string>) {
+export async function walkDigest(stamp: string, calculate: () => Promise<string>, onReuse?: () => void) {
   const key = await cacheKey('walk', stamp)
   try {
     const data = await read('walk-sums', key)
     if (data?.length === 64) {
       const digest = data.subarray(32)
-      if (checksum(key, digest).equals(data.subarray(0, 32))) return digest.toString('hex')
+      if (checksum(key, digest).equals(data.subarray(0, 32))) {
+        onReuse?.()
+        return digest.toString('hex')
+      }
     }
   } catch {}
   const hex = await calculate()
@@ -188,6 +192,17 @@ export function keepComparison(key: string, value: Compared) {
 
 export function readComparison(key: string): Promise<unknown> {
   return readRecord('alignments', key)
+}
+
+const trackKey = (modelSha256: string) => cacheKey('model-tracks', process.version, modelSha256)
+
+export async function readTracks(modelSha256: string): Promise<CameraTrack[] | undefined> {
+  const saved = await readRecord('model-refs', await trackKey(modelSha256))
+  if (Array.isArray(saved?.tracks)) return saved.tracks
+}
+
+export async function keepTracks(modelSha256: string, tracks: CameraTrack[]) {
+  if (tracks.length) await keepRecord('model-refs', await trackKey(modelSha256), { tracks })
 }
 
 export function rememberExport(key: string, path: string, bytes: number, sha256: string) {

@@ -5,7 +5,7 @@ import { type ModelFrame, recordingCamera, resolveFrame } from './modelstops.ts'
 import { multiply, rotationError } from './places.ts'
 import { Refusal } from './recording.ts'
 import { refine, sampleTrack } from './refinement.ts'
-import { reframe } from './reframe.ts'
+import { type CameraTrack, reframe } from './reframe.ts'
 import type { Pixel } from './upright.ts'
 import { cameraPose, depthFrame } from './walkframes.ts'
 
@@ -121,7 +121,12 @@ function select(views: ReservedView[], info: ModelInfo, at: ModelFrame | string)
   return { views: [best.view], near: { label: at, ...id, offset: best.d } }
 }
 
-export async function reservedViews(info: ModelInfo, scans: Map<string, Scan>, request: CheckRequest) {
+export async function reservedViews(
+  info: ModelInfo,
+  scans: Map<string, Scan>,
+  request: CheckRequest,
+  saved?: CameraTrack[],
+) {
   if (request.pixel && request.at === undefined)
     throw new Refusal(
       'invalid_argument',
@@ -145,22 +150,43 @@ export async function reservedViews(info: ModelInfo, scans: Map<string, Scan>, r
       'No independent views were set aside in this model. Use a longer walk with more than 241 tracked frames.',
       'unavailable',
     )
-  const tracks = await corrections(info, walks)
-  const views = walks.flatMap(({ scan, source, used }) => {
-    const { recordingId, transform, reserved } = source
-    const track = tracks.find((t) => t.recordingId === recordingId)
-    const poseAt = (i: number) => {
-      const frame = scan.frames[i]
-      const pose = multiply(transform, cameraPose(frame.pose))
-      return track ? reframe(track, i, frame.time, pose) : pose
-    }
-    for (const c of used) {
-      const pose = poseAt(c.frame)
-      requireMatch(pose.every((x, i) => Math.abs(x - c.pose[i]) <= 1e-6))
-    }
-    const chosen = request.all || request.at !== undefined ? reserved : spreadFrames(reserved, 12)
-    return chosen.map((frame) => ({ recordingId, frame, time: scan.frames[frame].time, pose: poseAt(frame) }))
-  })
-  if (request.at !== undefined) return { available, ...select(views, info, request.at) }
-  return { available, views, near: undefined }
+  const replay = (tracks: CameraTrack[]) =>
+    walks.flatMap(({ scan, source, used }) => {
+      const { recordingId, transform, reserved } = source
+      const track = tracks.find((t) => t.recordingId === recordingId)
+      const poseAt = (i: number) => {
+        const frame = scan.frames[i]
+        const pose = multiply(transform, cameraPose(frame.pose))
+        return track ? reframe(track, i, frame.time, pose) : pose
+      }
+      for (const c of used) {
+        const pose = poseAt(c.frame)
+        requireMatch(pose.every((x, i) => Math.abs(x - c.pose[i]) <= 1e-6))
+      }
+      const chosen = request.all || request.at !== undefined ? reserved : spreadFrames(reserved, 12)
+      return chosen.map((frame) => ({
+        recordingId,
+        frame,
+        time: scan.frames[frame].time,
+        pose: poseAt(frame),
+      }))
+    })
+  let views: ReservedView[] | undefined
+  let tracks = saved
+  if (
+    tracks &&
+    info.refinement?.applied &&
+    tracks.length === walks.length &&
+    tracks.every((t, i) => t?.recordingId === walks[i].source.recordingId)
+  ) {
+    try {
+      views = replay(tracks)
+    } catch {}
+  }
+  if (!views || !tracks) {
+    tracks = await corrections(info, walks)
+    views = replay(tracks)
+  }
+  if (request.at !== undefined) return { available, tracks, ...select(views, info, request.at) }
+  return { available, tracks, views, near: undefined }
 }

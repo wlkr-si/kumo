@@ -128,7 +128,13 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
     const track = tracks.get(frame.recordingId)
     if (track) frame.pose = reframe(track, frame.index, frame.time, frame.pose)
   }
-  return { recordings, floors: groups[0].floors, refinement: describeRefinement(correction), frames }
+  return {
+    recordings,
+    floors: groups[0].floors,
+    refinement: describeRefinement(correction),
+    frames,
+    tracks: correction.tracks,
+  }
 }
 
 export type SurfaceWorkers = Readers & Integrators

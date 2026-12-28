@@ -24,7 +24,9 @@ The next `model` or `build_home_model` request can use the previous export, incl
 
 Kumo checks the recording contents, placements, build and saved bytes. A missing or edited file can be rebuilt from the originals. New CLI outputs still need unused paths. To inspect an earlier version without consulting the current recordings, use `model-view`.
 
-The local cache keeps up to 24 small references for up to 90 days under `model-refs` in `KUMO_HOME` or `~/Library/Caches/Kumo`. Each contains an output path, length and checksums. The cache adds no copies of the models or pages. Removing a reference leaves your exports alone.
+Kumo keeps up to 24 records per cache for 90 days in `KUMO_HOME` or `~/Library/Caches/Kumo`. The `model-refs` cache holds export references and the camera corrections used to build or check a particular GLB. It keeps no extra copies of models or photos. Removing a reference leaves your exports alone.
+
+The `walk-sums` cache can reuse a recording's SHA-256 when its device, file number, byte length, modification time and change time all match. A changed file is hashed again. Kumo checks that the files are still current before returning the result. A new build uses new cache keys.
 
 ## Return to the same spot
 
@@ -83,6 +85,8 @@ Use a viewpoint actually saved in your GLB and an upright photo pixel in bounds.
 - The default samples up to 12 reserved frames per recording. `--all` checks every reserved frame. The picture shows one example, favouring views with more large differences and gaps. The header totals cover the entire selection. The legend covers the frame shown.
 - `--at LABEL` selects a nearby reserved camera from the same recording within 2 seconds, 50 cm and 25 degrees. Read `shown.near.offset` for the actual difference. To repeat a check exactly, use `--at RECORDING_ID,FRAME` from `shown` or a source's `checkedFrames`. A contributing frame cannot check itself.
 - `--pixel X,Y` with `--at` moves the ring to the nearest sampled depth pixel in **that reserved photo**. Coordinates start at the top left of the full upright photo. See `shown.sample.photoSize` and `photoPixel`. Without a pixel, the ring highlights one location in a cluster of differences when available.
+
+The JSON reports how many saved recording hashes were used in `reuse.recordingHashes` and whether `reuse.cameraCorrections` was used. Kumo checks the exact GLB bytes, matches every original recording and replays the corrections against its contributing camera poses. Missing or damaged cache entries cause a fresh calculation. Each check still reads the selected depth from the recording and renders the model again.
 
 Read `counts` for the selection and `shown.counts` for the single frame. The denominator is `checked`, the number of readings between 0.15 m and 5 m with depth confidence 1 or 2. The grid samples up to 320 pixels on the long side. `noDepth` counts the excluded pixels. `within3cm`, `between3and8cm`, `nearerOver8cm`, `fartherOver8cm` and `missing` sum to `checked`. Direction describes the model relative to the recorded depth. A gap counts even if the rest of the surface agrees. Compare `edges` for the recording with `modelEdges` for the mesh. Both count checked samples next to a jump of more than 9 cm between two valid depths on that side. They can overlap. A missing reading or gap cannot cause a jump.
 
