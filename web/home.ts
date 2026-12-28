@@ -1,5 +1,14 @@
 import { unpackHomeSamples } from '../core/homepoints.ts'
-import { homeAngles, homeFrame, markerTolerance, roomAtPoint, roomCamera } from '../core/homeframe.ts'
+import {
+  cutMargin,
+  homeAngles,
+  homeFrame,
+  markerState,
+  obstruction,
+  peekRequest,
+  roomAtPoint,
+  roomCamera,
+} from '../core/homeframe.ts'
 import {
   cameraChange,
   type CloseUp,
@@ -28,7 +37,9 @@ const answer = <T extends { ok: true }>(value: T | ReturnType<typeof fail>) =>
     ? value
     : {
         error: {
-          kind: ['no_samples', 'no_sample', 'missing_preview', 'loading_preview'].includes(value.code)
+          kind: ['no_samples', 'no_sample', 'missing_preview', 'loading_preview', 'no_obstruction'].includes(
+            value.code,
+          )
             ? 'unavailable'
             : 'request',
           code: value.code,
@@ -96,14 +107,45 @@ async function open() {
   const panel = pointPanel(page, () => showSample(null))
   const pin = get('pin')
   let pending = 0
+  let front: ReturnType<typeof obstruction> = null
+  let surfaceId: string | null = null
+  let through = false
+  let requested = false
+  const peekButton = get<HTMLButtonElement>('peek')
+  const nearer = get<HTMLButtonElement>('nearer')
+  function setOpening(on: boolean) {
+    through = on
+    rendered = false
+    scene.openAt(on && point ? point.position : null, cutMargin)
+  }
+  function peek(on: boolean) {
+    const request = peekRequest(on, !!point, !!front || through)
+    if (!request.ok) return request
+    requested = false
+    if (through !== request.active) {
+      surfaceId = null
+      setOpening(request.active)
+      marker('moving')
+    }
+    return snapshot()
+  }
   function marker(kind: 'none' | 'outside' | 'moving' | 'covered' | 'gap' | 'visible', message = '') {
     pin.dataset.state = kind
     pin.hidden = kind === 'none' || kind === 'outside'
+    const radius = through ? scene.openingRadius : 0
+    pin.toggleAttribute('data-open', radius > 0)
+    pin.style.setProperty('--opening', `${radius * 2}px`)
+    get('foreground').hidden = !front && !through
+    press(peekButton, through)
+    peekButton.textContent = through ? 'Close cut' : 'Look through'
+    nearer.hidden = !front
     say('visibility', message)
   }
   function mark() {
     if (!point && pin.dataset.state === 'none') return
     clearTimeout(pending)
+    front = null
+    surfaceId = null
     if (!point) return marker('none')
     const { position } = point
     const screen = scene.segment(position, position)?.[0]
@@ -119,10 +161,27 @@ async function open() {
     pin.style.top = `${screen.y}px`
     marker('moving')
     pending = window.setTimeout(() => {
-      const gap = scene.surfaceGap(screen, position)
-      if (gap === null || gap < -markerTolerance) marker('gap', 'No visible surface at this point')
-      else if (gap > markerTolerance) marker('covered', 'Behind a nearer surface')
-      else marker('visible')
+      const original = scene.surfaceHit(screen, position, true)
+      front = obstruction(original, frame.observation)
+      if (requested) {
+        requested = false
+        if (front) {
+          setOpening(true)
+          return
+        }
+      }
+      const hit = through ? scene.surfaceHit(screen, position) : original
+      const shown = markerState(hit)
+      surfaceId = hit ? (frame.observation(hit.index)?.id ?? null) : null
+      const notes: string[] = []
+      if (through) notes.push('The circle hides nearer surfaces.')
+      if (front) {
+        const other = front.point
+        const name = other.recordingId === point?.recordingId ? '' : ` in ${source(other.recordingId).name}`
+        notes.push(`Frame ${other.frame}${name} appears ${cm(front.alongViewMetres)} nearer in this view.`)
+      }
+      if (shown === 'gap') notes.push('No visible surface at this point.')
+      marker(shown, notes.join(' '))
     }, 90)
   }
   scene.onFrame = () => {
@@ -266,6 +325,8 @@ async function open() {
   }
 
   function showSample(index: number | null, bring = true) {
+    requested = false
+    if (through) setOpening(false)
     point = index === null ? null : frame.observation(index)
     panel.show(point)
     mark()
@@ -294,6 +355,10 @@ async function open() {
       available: frame.available,
       point,
       marker: pin.dataset.state,
+      surfaceId,
+      obstruction: front,
+      peek: through,
+      radiusPixels: through ? scene.openingRadius : 0,
       preview: panel.status(),
       rendered,
     })
@@ -332,7 +397,14 @@ async function open() {
         'Give a finite azimuth, an elevation between 0 and 90, a positive distance or a target [x,y,z].',
       )
     rendered = false
+    requested = false
     scene.move(settings)
+    if (point) {
+      clearTimeout(pending)
+      front = null
+      surfaceId = null
+      marker('moving')
+    }
     return snapshot()
   }
   function reveal(id: string) {
@@ -345,8 +417,9 @@ async function open() {
   }
   function bookmark() {
     if (!location.hash.startsWith('#point=')) return
-    const id = new URLSearchParams(location.hash.slice(1)).get('point')
-    const result = reveal(id ?? '')
+    const params = new URLSearchParams(location.hash.slice(1))
+    const result = reveal(params.get('point') ?? '')
+    requested = result.ok && params.get('peek') === '1'
     if (!result.ok) status(result.message)
   }
   function reset(top = false) {
@@ -380,6 +453,10 @@ async function open() {
   get('leave').onclick = () => select({ view: null })
   get('colour').onclick = () => select({ look: 'colour' })
   get('tint').onclick = () => select({ look: 'source' })
+  peekButton.onclick = () => peek(!through)
+  nearer.onclick = () => {
+    if (front) locate(front.point.id)
+  }
   get('room-view').onclick = () => {
     if (point && location.hash === get<HTMLAnchorElement>('room-view').hash) bookmark()
   }
@@ -409,6 +486,7 @@ async function open() {
       pick: (x: number, y: number) => answer(pick(x, y)),
       locate: (id: string) => answer(locate(id)),
       reveal: (id: string) => answer(reveal(id)),
+      peek: (on: boolean) => answer(peek(on)),
       preview: () => answer(panel.picture()),
       clear: () => {
         showSample(null)
