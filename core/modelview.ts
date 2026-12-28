@@ -251,6 +251,7 @@ export function modelPoint(
     modelId: info.id,
     floor: layer.floor,
     overhead: layer.overhead,
+    foreground: triangle >= t.length / 3 - layer.foregroundTriangles,
     position,
     observations,
     texture,

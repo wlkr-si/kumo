@@ -142,7 +142,7 @@ function edge(frame: DepthFrame, u: number, v: number) {
   return Math.min(1, 0.5 + 4 * Math.min(x, 1 - x, y, 1 - y))
 }
 
-function example(data: Uint16Array, i: number, id: number, u: number, v: number, depth: number) {
+export function example(data: Uint16Array, i: number, id: number, u: number, v: number, depth: number) {
   data[4 * i] = id + 1
   data[4 * i + 1] = Math.floor(u + 0.5)
   data[4 * i + 2] = Math.floor(v + 0.5)
@@ -151,7 +151,7 @@ function example(data: Uint16Array, i: number, id: number, u: number, v: number,
 
 type Samples = ReturnType<typeof observations>
 
-function observations(n: number, shared: boolean) {
+export function observations(n: number, shared: boolean) {
   const counts = (size: number) =>
     shared ? new Uint16Array(new SharedArrayBuffer(2 * size)) : new Uint16Array(size)
   return {
@@ -302,7 +302,7 @@ export async function readings(mesh: Mesh, frames: View[], readers?: Readers) {
   return { ...samples, choices, stride, size }
 }
 
-function join(a: Uint16Array, b: Uint16Array) {
+export function join(a: Uint16Array, b: Uint16Array) {
   const data = new Uint16Array(a.length + b.length)
   data.set(a)
   data.set(b, a.length)

@@ -6,9 +6,11 @@ import { modelPoint } from './modelview.ts'
 import type { Model } from './readmodel.ts'
 import { type ProjectedBlock, visibleTriangles } from './render.ts'
 
-function bins({ positions, parts, layer }: ReturnType<typeof modelLayers>) {
+type Part = { section: { indices: Uint32Array }; start: number; offset: number }
+
+function bins(positions: Float32Array, parts: Part[], triangles: number) {
   const cells = new Map<number, number>()
-  const order = new Uint16Array(layer.length)
+  const order = new Uint16Array(triangles)
   const list: { key: number; start: number; end: number; lo: number[]; hi: number[] }[] = []
   for (const { section, start, offset } of parts) {
     const { indices } = section
@@ -51,7 +53,7 @@ function bins({ positions, parts, layer }: ReturnType<typeof modelLayers>) {
     cursor += b.end
     b.end = b.start
   }
-  const packed = new Uint32Array(layer.length * 3)
+  const packed = new Uint32Array(triangles * 3)
   const faces = new Uint32Array(order.length)
   for (const { section, start, offset } of parts) {
     const { indices } = section
@@ -107,15 +109,26 @@ function projectBlocks(camera: PerspectiveCamera, bins: Bin[]) {
   return blocks
 }
 
-export function depthRenderer(model: Model) {
-  const geometry = modelLayers(model, { floor: null, cut: false, look: 'shape' })
-  const { parts, where, layer } = geometry
-  const { mesh, sorted, faces } = bins(geometry)
+function renderer(positions: Float32Array, parts: Part[], triangles: number) {
+  const { mesh, sorted, faces } = bins(positions, parts, triangles)
   const normals = faceNormals(mesh)
+  const draw = (camera: PerspectiveCamera, ordered = false) =>
+    visibleTriangles(camera, mesh, normals, projectBlocks(camera, sorted), ordered ? faces : undefined)
+  return { draw, faces }
+}
+
+export function surfaceDepth(surface: { positions: Float32Array; indices: Uint32Array }) {
+  const parts = [{ section: surface, start: 0, offset: 0 }]
+  const { draw } = renderer(surface.positions, parts, surface.indices.length / 3)
+  return (camera: PerspectiveCamera) => draw(camera).depth
+}
+
+export function depthRenderer(model: Model) {
+  const { positions, parts, where, layer } = modelLayers(model, { floor: null, cut: false, look: 'shape' })
+  const { draw, faces } = renderer(positions, parts, layer.length)
   function render(camera: PerspectiveCamera) {
     const { width } = camera
-    const blocks = projectBlocks(camera, sorted)
-    const { depth, source } = visibleTriangles(camera, mesh, normals, blocks)
+    const { depth, source } = draw(camera)
     function point(at: number) {
       if (source[at] < 0) return null
       const face = faces[source[at]]
@@ -128,7 +141,7 @@ export function depthRenderer(model: Model) {
   function picture(camera: PerspectiveCamera) {
     return renderPatches(
       camera,
-      (c) => visibleTriangles(c, mesh, normals, projectBlocks(c, sorted), faces),
+      (c) => draw(c, true),
       layer,
       model.patches,
       {},

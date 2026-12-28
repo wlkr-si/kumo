@@ -133,7 +133,9 @@ export function panel(info: ModelInfo, previews: boolean, tour: ReturnType<typeo
           : 'Photo used for colour'
         : kind === 'conflicting'
           ? 'View that saw farther'
-          : 'Depth at a nearby vertex'
+          : chosen?.foreground
+            ? 'Corner of a depth patch'
+            : 'Depth at a nearby vertex'
     text('picture-kind', caption)
     const current = el('photo')
     current.hidden = true

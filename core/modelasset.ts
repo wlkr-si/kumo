@@ -79,6 +79,12 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     'Supplemental photos cover triangles that had no initial colour match. They add no depth evidence.',
     'Floor and overhead layers meet 2.1 m above each floor. This cut is for looking inside.',
   ]
+  if (!geometry.foregroundViews)
+    notes.push('Foreground repair exceeded the surface budget. Only the fused surface is included.')
+  if (geometry.foregroundTriangles)
+    notes.push(
+      'Foreground patches join nearby depth readings from one camera. Each corner also has support in another frame. The triangle between them is reconstructed.',
+    )
   if (sources.some((s) => s.partial))
     notes.push('One or more recordings ended early. Only complete frames were used.')
   if (refinement.applied)
@@ -112,6 +118,8 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
       verticesWithConflict: disputed,
       discardedTriangles: geometry.removed,
       clippedTriangles: geometry.clipped,
+      foregroundViews: geometry.foregroundViews,
+      foregroundTriangles: geometry.foregroundTriangles,
     },
     refinement,
     cameras,
