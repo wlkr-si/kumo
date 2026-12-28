@@ -10,12 +10,14 @@ import { multiply } from './places.ts'
 import { Refusal } from './recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from './refinement.ts'
 import { reframe } from './reframe.ts'
+import { fitShape, type ShapeWorkers } from './shape.ts'
 import { surfaceFit } from './surfacepose.ts'
 import { uprightTurn } from './upright.ts'
 import { cameraPose, depthFrame, isPose, walkSelection } from './walkframes.ts'
 import { type Readers, readings, witness } from './witness.ts'
 
 type View = PhotoFrame & {
+  highConfidence: Uint8Array
   recordingId: string
   time: number
   stride: number
@@ -96,7 +98,11 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
     for (const index of selected) {
       const f = scan.frames[index]
       const stride = modelStride(f)
+      const bytes = Math.ceil((Math.floor(f.width / stride) * Math.floor(f.height / stride)) / 8)
+      const highConfidence =
+        shared && chosen.has(index) ? new Uint8Array(new SharedArrayBuffer(bytes)) : new Uint8Array(bytes)
       const data = await depthFrame(scan, index, {
+        highConfidence,
         held: false,
         colour: false,
         step: stride,
@@ -105,7 +111,15 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
       if (aligned.has(index)) track.add(data)
       if (chosen.has(index) && data.depth.some(Boolean)) {
         const pose = multiply(transform, cameraPose(f.pose))
-        frames.push({ ...data, pose, recordingId, time: f.time, stride, priority: preference(scan, index) })
+        frames.push({
+          ...data,
+          highConfidence,
+          pose,
+          recordingId,
+          time: f.time,
+          stride,
+          priority: preference(scan, index),
+        })
       }
     }
     if (frames.length - start < 2)
@@ -147,7 +161,7 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
   }
 }
 
-export type SurfaceWorkers = Readers & Integrators & GapSearch
+export type SurfaceWorkers = Readers & Integrators & GapSearch & ShapeWorkers
 
 export async function modelSurface(
   home: Home,
@@ -169,7 +183,7 @@ export async function modelSurface(
       }
   }
   const team = shared && frames.length >= 600 ? workers : undefined
-  const mesh = await fuse(frames, team)
+  const mesh = await fitShape(await fuse(frames, team), frames, team)
   const surface = witness(mesh, frames, await readings(mesh, frames, team))
   const geometry = await foreground(surface, frames, team)
   const scanFor = (id: string) => scans.get(id) as Scan
@@ -222,7 +236,7 @@ export async function modelSurface(
       depthHeight: f.height,
     }
   })
-  return { ...placement, cameras, geometry, groups, texels, colours, stops }
+  return { ...placement, cameras, geometry, groups, texels, colours, stops, shapeFit: mesh.fit }
 }
 
 export type ModelSurface = Awaited<ReturnType<typeof modelSurface>>

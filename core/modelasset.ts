@@ -87,6 +87,10 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     )
   if (sources.some((s) => s.partial))
     notes.push('One or more recordings ended early. Only complete frames were used.')
+  if (model.shapeFit.movedVertices)
+    notes.push(
+      'Repeated depth measurements adjust surface corners before the support check. The movement limit in shapeFit is not an accuracy estimate.',
+    )
   if (refinement.applied)
     notes.push(
       'Camera corrections apply only to this reconstruction. Each depth example keeps its original recording position.',
@@ -118,6 +122,7 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
       verticesWithConflict: disputed,
       discardedTriangles: geometry.removed,
       clippedTriangles: geometry.clipped,
+      shapeFit: model.shapeFit,
       foregroundViews: geometry.foregroundViews,
       foregroundTriangles: geometry.foregroundTriangles,
     },

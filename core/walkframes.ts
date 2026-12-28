@@ -194,13 +194,22 @@ function smaller(frame: ColourFrame, columns: number): ColourFrame {
 export async function depthFrame(
   scan: Scan,
   index: number,
-  { held, step, colour = !held, retainWeak, shared, levels }: {
+  {
+    held,
+    step,
+    colour = !held,
+    retainWeak,
+    shared,
+    levels,
+    highConfidence,
+  }: {
     held: boolean
     step?: number
     colour?: boolean
     retainWeak?: boolean
     shared?: boolean
     levels?: Uint8Array
+    highConfidence?: Uint8Array
   },
 ): Promise<ColourFrame> {
   const f = scan.frames[index]
@@ -224,6 +233,7 @@ export async function depthFrame(
       const d = data.depth.getFloat32(4 * source, true)
       const confidence = data.confidence[source]
       if (levels) levels[at] = confidence
+      if (highConfidence && confidence === 2) highConfidence[at >> 3] |= 1 << (at & 7)
       if (d >= 0.15 && d <= 5 && (confidence === 1 || confidence === 2)) depth[at] = d
       else if (weak && confidence === 0 && d >= 0.15 && d <= 5) weak[at] = d
       if (colour && stride !== 1) for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
