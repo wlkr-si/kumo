@@ -82,15 +82,16 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   const room = model.scope === 'room'
   const key = {
     kind: 'detail' as const,
-    version: room ? 5 : 2,
+    version: room ? 6 : 2,
     recordingId,
     pixel,
     radiusMetres: radius,
-    ...(room ? { scope: 'room' as const } : {}),
+    ...(room ? { scope: 'room' as const, tracking: model.tracking } : {}),
   }
   const id = `detail-${(await sha256(JSON.stringify(key))).slice(0, 24)}`
   const sources: (TextureSource & { triangles: number })[] = []
   const repeat = new Uint8Array(geometry.support.length)
+  const support = geometry.adjusted ? { recordedOnly: 0, both: 0, adjustedOnly: 0 } : null
   let count = 0,
     repeated = 0,
     disputed = 0,
@@ -102,6 +103,12 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       if (repeat[v]) continue
       repeat[v] = 1
       count++
+      if (support && geometry.adjusted) {
+        const moved = geometry.adjusted[2 * v]
+        if (!moved) support.recordedOnly++
+        else if (moved === geometry.support[v]) support.adjustedOnly++
+        else support.both++
+      }
       if (geometry.support[v] >= 2) repeated++
       if (geometry.conflicts[v]) disputed++
     }
@@ -114,6 +121,15 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
   if (room)
     notes.push(
       'This is a partial view around the camera. The radius includes any visible parts of adjoining spaces. Gaps do not establish clearance.',
+    )
+  const change = model.correction
+  if (change?.status === 'applied')
+    notes.push(
+      `An inferred correction between frames ${change.from} and ${change.to} moves the ${change.adjusted} views in this model only. Use recorded tracking to stop at the break.`,
+    )
+  if (change?.status === 'unconfirmed')
+    notes.push(
+      `The model stops at a tracking break between frames ${change.from} and ${change.to}. A correction could not be confirmed for this area.`,
     )
   if (model.nearby)
     notes.push(
@@ -168,6 +184,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
       unpainted,
       repeatedVertices: repeated,
       verticesWithConflict: disputed,
+      ...(support ? { byPose: support } : {}),
       discardedTriangles: geometry.removed,
     },
     sources,
@@ -193,7 +210,7 @@ export function detailGLB(
   const textures: object[] = [],
     images: object[] = []
   let length = 0
-  function data(array: Float32Array | Uint32Array | Uint8Array, target?: number) {
+  function data(array: Float32Array | Uint32Array | Uint16Array | Uint8Array, target?: number) {
     const id = bufferViews.push({ buffer: 0, byteOffset: length, byteLength: array.byteLength, target }) - 1
     chunks.push(new Uint8Array(array.buffer, array.byteOffset, array.byteLength))
     length += array.byteLength
@@ -204,29 +221,35 @@ export function detailGLB(
     }
     return id
   }
-  function add(array: Float32Array | Uint32Array, lanes: 1 | 2 | 3) {
+  function add(array: Float32Array | Uint32Array | Uint16Array, lanes: 1 | 2 | 3) {
     const box = lanes === 3 ? bounds(array) : null
     return (
       accessors.push({
         bufferView: data(array, lanes === 1 ? 34963 : 34962),
-        componentType: lanes === 1 ? 5125 : 5126,
+        componentType: lanes === 1 ? 5125 : array instanceof Uint16Array ? 5123 : 5126,
         count: array.length / lanes,
         type: lanes === 1 ? 'SCALAR' : lanes === 2 ? 'VEC2' : 'VEC3',
         ...(box ? { min: box.slice(0, 3), max: box.slice(3) } : {}),
       }) - 1
     )
   }
-  const { positions, support, conflicts } = model.geometry
+  const { positions, support, conflicts, adjusted } = model.geometry
   for (const { vertices, indices, texture, nearbyIndices } of groups) {
     const p = new Float32Array(vertices.length * 3),
       counts = new Float32Array(vertices.length * 2)
+    const shifted = adjusted ? new Uint16Array(counts.length) : null
     for (let i = 0; i < vertices.length; i++) {
       const v = vertices[i]
       for (let k = 0; k < 3; k++) p[3 * i + k] = positions[3 * v + k]
       counts[2 * i] = support[v]
       counts[2 * i + 1] = conflicts[v]
+      if (shifted && adjusted) {
+        shifted[2 * i] = adjusted[2 * v]
+        shifted[2 * i + 1] = adjusted[2 * v + 1]
+      }
     }
     const attributes: Record<string, number> = { POSITION: add(p, 3), _KUMO_VIEWS: add(counts, 2) }
+    if (shifted) attributes._KUMO_ADJUSTED = add(shifted, 2)
     const pbr: Record<string, unknown> = { metallicFactor: 0, roughnessFactor: 1 }
     const name = texture ? `frame-${texture.source.frame}` : 'unpainted'
     if (texture) {

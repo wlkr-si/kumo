@@ -94,6 +94,12 @@ body[data-panel] main {
 }
 #legend {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px 16px;
+}
+#legend span {
+  display: inline-flex;
   gap: 7px;
   align-items: center;
 }
@@ -103,11 +109,13 @@ body[data-panel] main {
   background: var(--green);
   border-radius: 50%;
 }
-#legend i + i {
-  margin-left: 9px;
+#adjusted-key i {
+  background: #969bff;
+}
+#legend span:nth-child(2) i {
   background: #a6b0ad;
 }
-#legend i:last-of-type {
+#legend span:last-child i {
   background: var(--ember);
 }
 .evidence-block {

@@ -111,10 +111,11 @@ async function inspectStep(scan: Scan, to: number, predicted: XYZ) {
 export type ShiftEvidence = NonNullable<Awaited<ReturnType<typeof inspectStep>>>
 export type Step = ShiftEvidence['step']
 
-export async function checkSteps(scan: Scan) {
+export async function checkSteps(scan: Scan, only?: ReadonlySet<number>) {
   const breaks = motionBreaks(scan.frames)
   const candidates = breaks
     .flatMap((to, i) => {
+      if (only && !only.has(to)) return []
       if (breaks[i - 1] === to - 1 || breaks[i + 1] === to + 1) return []
       const predicted = unexpectedMovement(scan.frames, to)
       return predicted ? [{ to, predicted }] : []

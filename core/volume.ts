@@ -50,7 +50,7 @@ function integrate(
   step: number,
   sums: Float32Array,
   weights: Float32Array,
-  hits: Uint8Array,
+  hits: Uint16Array,
   contribution: number,
   blocks: number,
   room: boolean,
@@ -101,7 +101,7 @@ function integrate(
   }
 }
 
-function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Array, n: number) {
+function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint16Array, n: number) {
   const plane = n * n
   const strides = [1, n, plane]
   const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
@@ -184,7 +184,7 @@ function localViews(
   frames: ColourFrame[],
   step: number,
   distances: Float32Array,
-  hits: Uint8Array,
+  hits: Uint16Array,
   n: number,
 ) {
   const nearby = new Set<number>()
@@ -214,6 +214,7 @@ function observed(
   frames: ColourFrame[],
   nearby: Set<number> | null,
   startingFrame?: number,
+  shifted?: Set<number>,
 ) {
   const { positions: p, indices: t, step } = mesh
   const local = nearby
@@ -223,11 +224,13 @@ function observed(
         starting: new Uint8Array(p.length / 3),
       }
     : null
-  const seen = new Uint8Array(p.length / 3),
-    free = new Uint8Array(seen.length)
+  const seen = new Uint16Array(p.length / 3),
+    free = new Uint16Array(seen.length)
+  const adjusted = shifted ? new Uint8Array(2 * seen.length) : null
   for (const frame of frames) {
     const here = nearby?.has(frame.index) ? local : null
     const starting = frame.index === startingFrame
+    const moved = shifted?.has(frame.index) ? adjusted : null
     const {
       pose: m,
       lens: [fx, fy, cx, cy],
@@ -248,11 +251,15 @@ function observed(
       const tolerance = surfaceTolerance(step, range)
       if (Math.abs(gap) < tolerance) {
         seen[i / 3]++
+        if (moved) moved[2 * (i / 3)]++
         if (here) {
           here.vertices[i / 3] = 1
           if (starting) here.starting[i / 3] = 1
         }
-      } else if (gap > 1.35 * tolerance) free[i / 3]++
+      } else if (gap > 1.35 * tolerance) {
+        free[i / 3]++
+        if (moved) moved[2 * (i / 3) + 1]++
+      }
     }
   }
   const omit = new Uint8Array(seen.length)
@@ -277,6 +284,7 @@ function observed(
     ...mesh,
     indices: t.subarray(0, count),
     support: seen,
+    adjusted,
     local,
     conflicts: free,
     removed: (t.length - count) / 3,
@@ -289,6 +297,7 @@ export function reconstruct(
   frames: ColourFrame[],
   otherVisits: Map<number, number>,
   roomFrame?: number,
+  correction?: { frames: number[]; weight: number },
 ) {
   const room = roomFrame !== undefined
   const blocks = room ? 32 : 22
@@ -298,10 +307,23 @@ export function reconstruct(
   const corner = centre.map((x) => x - radius) as XYZ
   const sums = new Float32Array(total),
     weights = new Float32Array(total),
-    hits = new Uint8Array(total)
-  for (const frame of frames)
-    integrate(frame, corner, step, sums, weights, hits, otherVisits.get(frame.index) ?? 1, blocks, room)
+    hits = new Uint16Array(total)
+  const shifted = correction ? new Set(correction.frames) : undefined
+  for (const frame of frames) {
+    const weight = correction && shifted?.has(frame.index) ? correction.weight : 1
+    integrate(
+      frame,
+      corner,
+      step,
+      sums,
+      weights,
+      hits,
+      weight * (otherVisits.get(frame.index) ?? 1),
+      blocks,
+      room,
+    )
+  }
   for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
   const nearby = room ? localViews(centre, frames, step, sums, hits, n) : null
-  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame)
+  return observed(surface(corner, step, sums, hits, n), frames, nearby, roomFrame, shifted)
 }
