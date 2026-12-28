@@ -17,6 +17,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 - A recording can outlive the camera and the model that read it. Preserve originals and keep measured observations, reconstructions, inferences and proposed edits distinct. An answer should point back to its recording, time and region.
 - Check what the selected sample supports. Missing depth, scale, pose or clock alignment stays unknown. A sighting says when an object was visible. Use independent tape readings for fit.
 - Keep capture simple. Store and process locally. Use the generated office for public examples. Keep real camera images, video, scans, derivatives, private paths, credentials and signing material out of commits, issues and releases.
+- Build models for both people and agents. Let each inspect the same surface, distinguish photo detail from measured shape and follow a point back to its source. Compare exported models against withheld views and count gaps as well as disagreements.
 - When the owner supplies recordings for alignment, start with an empty local library. Check joins against views the matcher did not use and show where the recordings disagree. Keep that proof local. For a local comparison, show the same samples under both placements and report where agreement gets worse.
 - For performance work, time the full request from an empty library and again in a new process. Compare measurements, source references and refusals, and check a changed recording.
 - Put decisions and validation in the shared core. Expose each new action and its state programmatically with stable IDs, structured results, actionable failures and help. The viewer and agents use the same operations.
@@ -38,6 +39,7 @@ The owner records a place and asks a question. Agents handle inspection, alignme
 | What changed, stale plans and sensor readings | `core/changes.ts`, `core/backing.ts`, `core/standing.ts`, `core/spots.ts`, `core/readings.ts`, `core/drawchanges.ts`, `cli/changes.ts`, `cli/side.ts`, [changes guide](docs/changes.md) |
 | Several recordings as one home | `core/home.ts`, `core/drawhome.ts`, `cli/home.ts`, `cli/homecache.ts`, [home guide](docs/home.md) |
 | Checking a turn at a walked entrance | `core/home.ts`, `core/segment.ts`, [home guide](docs/home.md) |
+| Photo detail and depth support | `core/detail.ts`, `core/volume.ts`, `core/texture.ts`, `core/detailmodel.ts`, `cli/detail.ts`, `web/detail.ts`, [detail guide](docs/detail.md) |
 | Inspecting a home in 3D | `core/homeview.ts`, `core/homepoints.ts`, `core/homeframe.ts`, `cli/homepage.ts`, `web/home.ts`, [offline home](docs/home.md#inspect-a-3d-home-offline) |
 | Clients | `cli/main.ts`, `cli/open.ts`, `mcp/server.ts`, `web/main.ts`, `web/answers.ts`, `web/load.ts`, `core/view.ts`, `cli/view.ts`, `core/render.ts`, `cli/keep.ts`, `cli/moment.ts`, [ask guide](docs/ask.md) |
 | Website | `site/`, [how it is made](site/README.md) |

@@ -1,7 +1,7 @@
 import { readPlaceRecord } from '../core/places.ts'
 import { type RoomPage, unpackPoints } from '../core/view.ts'
 
-function decode(id: string) {
+export function decode(id: string) {
   const text = document.getElementById(id)?.textContent?.trim()
   if (!text) throw new Error('This page is incomplete. Run ./kumo open again.')
   const native = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64

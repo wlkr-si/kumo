@@ -1,0 +1,236 @@
+body[data-panel] main {
+  grid-template-columns: minmax(0, 1fr) clamp(308px, 25vw, 382px);
+}
+#stage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.tools {
+  position: static;
+  margin: 15px 16px 0;
+}
+#area {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+#model,
+#large {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+#model {
+  cursor: grab;
+}
+#model:active {
+  cursor: grabbing;
+}
+#large {
+  display: grid;
+  place-items: center;
+  padding: 9px 12px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+#large[data-enlarged] {
+  display: block;
+  cursor: zoom-out;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+}
+#original {
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+#large[data-enlarged] #original {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+}
+.marker {
+  pointer-events: none;
+  width: 15px;
+  height: 15px;
+  border: 2px solid #0d1b15;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px var(--green),
+    0 1px 6px #000a;
+  background: var(--green);
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+#detail-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--glass);
+  padding: 14px 20px;
+  border-radius: 12px;
+  margin: 0;
+}
+#detail-guide {
+  padding: 8px 10px 17px;
+  color: var(--faint);
+  font-size: 13px;
+  text-align: center;
+}
+#legend {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+}
+#legend i {
+  width: 9px;
+  height: 9px;
+  background: var(--green);
+  border-radius: 50%;
+}
+#legend i + i {
+  margin-left: 9px;
+  background: #a6b0ad;
+}
+#legend i:last-of-type {
+  background: var(--ember);
+}
+.evidence-block {
+  padding: 19px 20px;
+}
+.evidence-block + .evidence-block {
+  border-top: 1px solid var(--border);
+}
+.evidence-block h2 {
+  font:
+    550 16px Space,
+    sans-serif;
+  margin: 0;
+}
+.evidence-block p {
+  margin: 14px 0 0;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--faint);
+}
+#cutoff {
+  color: var(--ember);
+}
+#zoom {
+  position: relative;
+  margin: 14px 0 10px;
+  width: 100%;
+  background: #0b0d0c;
+  border: 1px solid var(--border);
+  height: clamp(170px, 32dvh, 404px);
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+#sample {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+#expand {
+  position: absolute;
+  bottom: 9px;
+  right: 9px;
+  font:
+    500 12px Space,
+    sans-serif;
+  background: var(--glass);
+  padding: 5px 9px;
+  border-radius: 5px;
+}
+#frame-list {
+  width: 100%;
+  padding: 0 11px;
+  font-variant-numeric: tabular-nums;
+}
+#clear {
+  padding: 0;
+  min-height: 22px;
+  background: transparent;
+  border: 0;
+  color: var(--green);
+}
+dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin: 16px 0;
+  align-items: baseline;
+  row-gap: 8px;
+  font-size: 14px;
+}
+dt {
+  color: var(--faint);
+}
+dd {
+  font: 13px var(--mono);
+  margin: 0;
+  text-align: right;
+}
+#coordinates {
+  font: 12px / 1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .tools {
+    margin: 9px 10px 0;
+    gap: 0;
+  }
+  .modes button {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+  #detail-guide {
+    padding: 7px 8px 10px;
+    font-size: 12px;
+  }
+  #stage {
+    height: max(315px, 54svh);
+    min-height: 0;
+  }
+  #zoom {
+    height: 36svh;
+  }
+  #download {
+    padding: 0 10px;
+  }
+  #source {
+    font-size: 10px;
+    padding: 4px;
+  }
+}
+@media (max-width: 380px) {
+  .modes button,
+  #reset {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .tools {
+    margin-inline: 7px;
+  }
+  #detail-guide {
+    font-size: 11px;
+  }
+  #place {
+    font-size: 10px;
+    overflow: hidden;
+  }
+}
+@media (max-width: 760px) and (max-height: 500px) {
+  #stage {
+    position: relative;
+    height: 86svh;
+  }
+}
+body[data-kind="detail"] .modes {
+  display: flex;
+}

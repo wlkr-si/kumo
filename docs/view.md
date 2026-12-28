@@ -6,6 +6,8 @@
 
 Kumo builds the room in full colour from above, with the ceiling out of the way, and opens it in your browser. `ROOM` is a name or ID from `./kumo rooms`, or a path to a scan. Drag to turn, scroll or pinch to zoom, and use the slider to lower the height that is shown. Walls that face away from you are left out, so you can see in from any side.
 
+For a close look at part of the recording, [build a textured model](detail.md). Select a point on the model to see the original photo and check which details have depth.
+
 ## Put an answer in the room
 
 Save a size answer, then open the room with it:
@@ -25,7 +27,7 @@ It is one offline file with the points, the answers and only the pictures behind
 
 The 3D view keeps the strongest surface where readings overlap. Use it to look, and use `size` to measure. **Measure** in the page gives a quick distance between two visible points without a range.
 
-To see every frame, the scanned surface or the depth signal, or to export, drop the original `.kumo` file on any Kumo page. A saved answer dropped on it appears in the room, once the scan has loaded.
+To see every frame, the scanned surface or the depth signal, or to export, drop the original `.kumo` file on the room page. A saved answer dropped on it appears in the room, once the scan has loaded.
 
 An export holds the whole scan, the same as `./kumo points` or `./kumo mesh`, even though the view hides the ceiling. Moving the height slider limits it, and the button then says how high it goes. A scan with only low confidence depth exports those points and says so.
 

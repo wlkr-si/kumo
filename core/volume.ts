@@ -1,0 +1,230 @@
+import type { XYZ } from './capture.ts'
+import { Refusal } from './recording.ts'
+import type { ColourFrame } from './walkframes.ts'
+
+const tile = 8
+const blocks = 22
+const n = tile * blocks
+const plane = n * n
+const total = n * plane
+
+function touched(f: ColourFrame, corner: XYZ, step: number) {
+  const {
+    pose: m,
+    lens: [fx, fy, cx, cy],
+    width: w,
+    height: h,
+    depth: d,
+  } = f
+  const marked = new Uint8Array(blocks ** 3),
+    seen = new Uint8Array(marked.length)
+  const tiles: number[] = []
+  const size = step * tile
+  const x0 = m[12] - corner[0],
+    y0 = m[13] - corner[1],
+    z0 = m[14] - corner[2]
+  for (let v = 0; v < h; v += 2)
+    for (let u = 0; u < w; u += 2) {
+      const depth = d[v * w + u]
+      if (!depth) continue
+      const a = ((u - cx) * depth) / fx,
+        b = ((cy - v) * depth) / fy
+      const i = Math.floor((x0 + m[0] * a + m[4] * b - m[8] * depth) / size)
+      const j = Math.floor((y0 + m[1] * a + m[5] * b - m[9] * depth) / size)
+      const k = Math.floor((z0 + m[2] * a + m[6] * b - m[10] * depth) / size)
+      if (i < 0 || i >= blocks || j < 0 || j >= blocks || k < 0 || k >= blocks) continue
+      const here = i + blocks * (j + blocks * k)
+      if (seen[here]) continue
+      seen[here] = 1
+      for (let z = Math.max(k - 1, 0); z <= Math.min(k + 1, blocks - 1); z++)
+        for (let y = Math.max(j - 1, 0); y <= Math.min(j + 1, blocks - 1); y++)
+          for (let x = Math.max(i - 1, 0); x <= Math.min(i + 1, blocks - 1); x++) {
+            const t = x + blocks * (y + blocks * z)
+            if (marked[t]) continue
+            marked[t] = 1
+            tiles.push(x * tile, y * tile, z * tile)
+          }
+    }
+  return tiles
+}
+
+function integrate(
+  f: ColourFrame,
+  corner: XYZ,
+  step: number,
+  sums: Float32Array,
+  weights: Float32Array,
+  hits: Uint8Array,
+) {
+  const {
+    pose: m,
+    lens: [fx, fy, cx, cy],
+    width: w,
+    height: h,
+    depth: d,
+  } = f
+  const tiles = touched(f, corner, step)
+  const bx = corner[0] - m[12],
+    by = corner[1] - m[13],
+    bz = corner[2] - m[14]
+  const band = Math.max(0.022, step * 2.5)
+  for (let t = 0; t < tiles.length; t += 3) {
+    const left = tiles[t],
+      top = tiles[t + 1],
+      front = tiles[t + 2]
+    for (let k = front; k < front + tile; k++) {
+      const z = bz + k * step
+      for (let j = top; j < top + tile; j++) {
+        const y = by + j * step
+        const x = bx + left * step
+        let a = m[0] * x + m[1] * y + m[2] * z
+        let b = m[4] * x + m[5] * y + m[6] * z
+        let depth = -(m[8] * x + m[9] * y + m[10] * z)
+        let id = k * plane + j * n + left
+        for (let i = 0; i < tile; i++, id++, a += step * m[0], b += step * m[4], depth -= step * m[8]) {
+          if (depth < 0.12) continue
+          const u = Math.floor(cx + (fx * a) / depth + 0.5),
+            v = Math.floor(cy - (fy * b) / depth + 0.5)
+          if (u < 0 || u >= w || v < 0 || v >= h) continue
+          const reading = d[u + w * v]
+          const diff = reading - depth
+          if (Math.abs(diff) > band) continue
+          const weight = 1 / (0.25 + depth * depth)
+          sums[id] += diff * weight
+          weights[id] += weight
+          hits[id]++
+        }
+      }
+    }
+  }
+}
+
+const strides = [1, n, plane]
+const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
+
+function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8Array) {
+  const grid = new Int32Array(total)
+  const points: number[] = [],
+    faces: number[] = []
+  const vals = new Float32Array(8)
+  const radius2 = ((n - 1) / 2) ** 2
+  for (let z = 0; z < n - 1; z++)
+    for (let y = 0; y < n - 1; y++) {
+      const span = radius2 - (z - n / 2 + 1) ** 2 - (y - n / 2 + 1) ** 2
+      if (span <= 0) continue
+      const start = Math.max(0, Math.ceil(n / 2 - 1 - Math.sqrt(span)))
+      for (let x = start; x < n - 1 - start; x++) {
+        const here = x + y * n + z * plane
+        let pos = 0,
+          neg = 0
+        for (let r = 0; r < 8; r++) {
+          const at = here + offsets[r]
+          if (hits[at] < 2) continue
+          vals[r] = sdf[at]
+          if (vals[r] < 0) neg |= 1 << r
+          else pos |= 1 << r
+        }
+        if (!neg || !pos) continue
+        let a = 0,
+          b = 0,
+          c = 0,
+          count = 0
+        for (let r = 0; r < 8; r++) {
+          if (!(neg & (1 << r))) continue
+          for (let k = 0; k < 3; k++) {
+            const s = r ^ (1 << k)
+            if (!(pos & (1 << s))) continue
+            const q = vals[r] / (vals[r] - vals[s])
+            a += (r & 1) + ((s & 1) - (r & 1)) * q
+            b += ((r >> 1) & 1) + (((s >> 1) & 1) - ((r >> 1) & 1)) * q
+            c += (r >> 2) + ((s >> 2) - (r >> 2)) * q
+            count++
+          }
+        }
+        if (!count) continue
+        const id = points.length / 3
+        grid[here] = id + 1
+        points.push(
+          corner[0] + step * (x + a / count),
+          corner[1] + step * (y + b / count),
+          corner[2] + step * (z + c / count),
+        )
+        if (faces.length > 3000000)
+          throw new Refusal(
+            'complex_surface',
+            'Too many overlapping surfaces. Try a smaller radius.',
+            'unavailable',
+          )
+        if (!x || !y || !z) continue
+        const other = neg & 1 ? pos : pos & 1 ? neg : 0
+        for (let k = 0; k < 3; k++) {
+          if (!(other & (1 << (1 << k)))) continue
+          const r = strides[(k + 1) % 3],
+            s = strides[(k + 2) % 3]
+          const p = grid[here - r] - 1,
+            q = grid[here - r - s] - 1,
+            t = grid[here - s] - 1
+          if (p < 0 || q < 0 || t < 0) continue
+          if (neg & 1) faces.push(id, p, q, id, q, t)
+          else faces.push(id, t, q, id, q, p)
+        }
+      }
+    }
+  return { positions: Float32Array.from(points), indices: Uint32Array.from(faces), step }
+}
+
+function observed(mesh: ReturnType<typeof surface>, frames: ColourFrame[]) {
+  const { positions: p, indices: t, step } = mesh
+  const seen = new Uint8Array(p.length / 3),
+    free = new Uint8Array(seen.length)
+  for (const frame of frames) {
+    const {
+      pose: m,
+      lens: [fx, fy, cx, cy],
+      width: w,
+      height: h,
+      depth: d,
+    } = frame
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i] - m[12],
+        y = p[i + 1] - m[13],
+        z = p[i + 2] - m[14]
+      const range = -(m[8] * x + m[9] * y + m[10] * z)
+      if (range < 0.15) continue
+      const u = Math.round(cx + (fx * (m[0] * x + m[1] * y + m[2] * z)) / range)
+      const v = Math.round(cy - (fy * (m[4] * x + m[5] * y + m[6] * z)) / range)
+      if (u < 0 || u >= w || v < 0 || v >= h) continue
+      const gap = d[u + v * w] - range
+      const tolerance = 0.013 + 0.6 * step + 0.012 * range
+      if (Math.abs(gap) < tolerance) seen[i / 3]++
+      else if (gap > 1.35 * tolerance) free[i / 3]++
+    }
+  }
+  const omit = new Uint8Array(seen.length)
+  for (let i = 0; i < seen.length; i++) if (seen[i] < 1 || free[i] > seen[i]) omit[i] = 1
+  let count = 0
+  for (let i = 0; i < t.length; i += 3)
+    if (omit[t[i]] + omit[t[i + 1]] + omit[t[i + 2]] < 2) {
+      t[count++] = t[i]
+      t[count++] = t[i + 1]
+      t[count++] = t[i + 2]
+    }
+  return {
+    ...mesh,
+    indices: t.subarray(0, count),
+    support: seen,
+    conflicts: free,
+    removed: (t.length - count) / 3,
+  }
+}
+
+export function reconstruct(centre: XYZ, radius: number, frames: ColourFrame[]) {
+  const step = (2 * radius) / (n - 1)
+  const corner = centre.map((x) => x - radius) as XYZ
+  const sums = new Float32Array(total),
+    weights = new Float32Array(total),
+    hits = new Uint8Array(total)
+  for (const frame of frames) integrate(frame, corner, step, sums, weights, hits)
+  for (let i = 0; i < total; i++) if (weights[i]) sums[i] /= weights[i]
+  return observed(surface(corner, step, sums, hits), frames)
+}

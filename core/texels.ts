@@ -1,0 +1,193 @@
+import { type Scan, observations } from './capture.ts'
+import type { Patch, TextureSource } from './detailmap.ts'
+import { Refusal } from './recording.ts'
+import type { Photograph, RGB } from './strand.ts'
+
+type Join = { x: number; y: number; rgb: RGB; vertex: number }
+type Balance = { cols: number; rows: number; rgb: Float32Array }
+
+function sample(rgba: Uint8Array, w: number, h: number, x: number, y: number) {
+  if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return
+  const avg: RGB = [0, 0, 0]
+  for (let k = 0; k < 3; k++) {
+    let lo = 255,
+      hi = 0,
+      sum = 0
+    for (let v = y - 1; v <= y + 1; v++)
+      for (let u = x - 1; u <= x + 1; u++) {
+        const c = rgba[4 * (u + w * v) + k]
+        lo = Math.min(lo, c)
+        hi = Math.max(hi, c)
+        sum += c
+      }
+    if (hi - lo >= 24) return
+    avg[k] = sum / 9
+  }
+  return avg
+}
+
+function field({ imageWidth: w, imageHeight: h }: TextureSource, joins: Join[], sums: Float32Array): Balance {
+  const cols = Math.ceil(w / 64),
+    rows = Math.ceil(h / 64)
+  const bins = new Float32Array(cols * rows * 4)
+  for (const { x, y, rgb, vertex } of joins) {
+    const j = vertex * 4,
+      count = sums[j + 3]
+    if (count < 2) continue
+    const a = sums[j] / count - rgb[0],
+      b = sums[j + 1] / count - rgb[1],
+      c = sums[j + 2] / count - rgb[2]
+    if (Math.max(Math.abs(a), Math.abs(b), Math.abs(c)) >= 65) continue
+    const i = 4 * (Math.floor((x * cols) / w) + cols * Math.floor((y * rows) / h))
+    bins[i] += a
+    bins[i + 1] += b
+    bins[i + 2] += c
+    bins[i + 3]++
+  }
+  const rgb = new Float32Array(cols * rows * 3)
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++) {
+      const i = 3 * (x + cols * y)
+      let weight = 0.25
+      for (let v = Math.max(0, y - 5); v <= Math.min(rows - 1, y + 5); v++)
+        for (let u = Math.max(0, x - 5); u <= Math.min(cols - 1, x + 5); u++) {
+          const j = 4 * (u + cols * v)
+          if (!bins[j + 3]) continue
+          const f = Math.exp(-((u - x) ** 2 + (v - y) ** 2) / 5.12)
+          weight += f * bins[j + 3]
+          for (let k = 0; k < 3; k++) rgb[i + k] += f * bins[j + k]
+        }
+      for (let k = 0; k < 3; k++) rgb[i + k] = Math.min(39, Math.max(-39, rgb[i + k] / weight))
+    }
+  return { rows, cols, rgb }
+}
+
+export async function exposure(scan: Scan, groups: Patch[], vertices: number) {
+  const count = new Uint8Array(vertices)
+  const sums = new Float32Array(4 * vertices)
+  const common = new Map<TextureSource, Join[]>()
+  for (const group of groups) if (group.texture) for (const v of group.vertices) count[v]++
+  for (const { vertices: ids, texture } of groups) {
+    if (!texture) continue
+    const { source, xy } = texture
+    const f = scan.frames[source.frame]
+    const { rgba } = await observations(scan, f)
+    const joints: Join[] = []
+    for (let i = 0; i < ids.length; i++) {
+      const v = ids[i]
+      if (count[v] < 2) continue
+      const x = xy[2 * i],
+        y = xy[2 * i + 1]
+      const rgb = sample(
+        rgba,
+        f.width,
+        f.height,
+        Math.round((x * f.width) / f.imageWidth),
+        Math.round((y * f.height) / f.imageHeight),
+      )
+      if (!rgb) continue
+      joints.push({ x, y, rgb, vertex: v })
+      for (let k = 0; k < 3; k++) sums[4 * v + k] += rgb[k]
+      sums[4 * v + 3]++
+    }
+    common.set(source, joints)
+  }
+  const result = new Map<TextureSource, Balance>()
+  for (const [source, joins] of common) result.set(source, field(source, joins, sums))
+  return result
+}
+
+function visible({ left, top, width: w, height: h }: TextureSource, xy: Float32Array, indices: Uint32Array) {
+  const mask = new Uint8Array(w * h)
+  for (let j = 0; j < indices.length; j += 3) {
+    const a = 2 * indices[j],
+      b = 2 * indices[j + 1],
+      c = 2 * indices[j + 2]
+    const x = xy[a] - left,
+      y = xy[a + 1] - top
+    const bx = xy[b] - left,
+      by = xy[b + 1] - top,
+      cx = xy[c] - left,
+      cy = xy[c + 1] - top
+    const area = (bx - x) * (cy - y) - (by - y) * (cx - x)
+    if (!area) continue
+    const low = Math.max(0, Math.ceil(Math.min(x, bx, cx))),
+      high = Math.min(w - 1, Math.floor(Math.max(x, bx, cx)))
+    const bottom = Math.min(h - 1, Math.floor(Math.max(y, by, cy)))
+    for (let v = Math.max(0, Math.ceil(Math.min(y, by, cy))); v <= bottom; v++)
+      for (let u = low; u <= high; u++) {
+        const s = ((u - x) * (cy - y) - (v - y) * (cx - x)) / area
+        const t = ((v - y) * (bx - x) - (u - x) * (by - y)) / area
+        if (s >= 0 && t >= 0 && s + t <= 1) mask[v * w + u] = 1
+      }
+  }
+  return mask
+}
+
+function extend(rgba: Uint8Array, mask: Uint8Array, w: number, h: number) {
+  const line = (start: number, step: number, items: number) => {
+    let prev = -1
+    for (let k = 0, i = start; k < items; k++, i += step) {
+      if (mask[i] === 1) {
+        prev = i
+        continue
+      }
+      if (prev < 0) continue
+      const distance = Math.abs((i - prev) / step)
+      if (distance > 5 || (mask[i] && mask[i] <= distance + 1)) continue
+      mask[i] = distance + 1
+      rgba.copyWithin(i * 4, prev * 4, prev * 4 + 4)
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    line(y * w, 1, w)
+    line((y + 1) * w - 1, -1, w)
+  }
+  for (let x = 0; x < w; x++) {
+    line(x, w, h)
+    line((h - 1) * w + x, -w, h)
+  }
+}
+
+export function texels(
+  picture: Photograph,
+  texture: NonNullable<Patch['texture']>,
+  indices: Uint32Array,
+  balance: Balance,
+) {
+  const { xy, source } = texture
+  const { imageWidth, imageHeight, width, height, left, top } = source
+  if (picture.width !== imageWidth || picture.height !== imageHeight)
+    throw new Refusal(
+      'image_size_mismatch',
+      'A photo has a different size from its calibration. Choose a different recording.',
+      'invalid',
+    )
+  const mask = visible(source, xy, indices)
+  const rgba = new Uint8Array(width * height * 4)
+  const { cols, rows, rgb } = balance
+  for (let y = 0; y < height; y++) {
+    const v = Math.max(0, ((y + top + 0.5) * rows) / imageHeight - 0.5)
+    const a = Math.floor(v),
+      b = Math.min(rows - 1, a + 1),
+      s = v - a
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      rgba[4 * i + 3] = 255
+      if (!mask[i]) continue
+      const u = Math.max(0, ((x + left + 0.5) * cols) / imageWidth - 0.5)
+      const l = Math.floor(u),
+        r = Math.min(cols - 1, l + 1),
+        t = u - l
+      const j = 3 * ((y + top) * imageWidth + x + left)
+      for (let k = 0; k < 3; k++) {
+        const topRow = rgb[3 * (a * cols + l) + k] * (1 - t) + rgb[3 * (a * cols + r) + k] * t
+        const bottomRow = rgb[3 * (b * cols + l) + k] * (1 - t) + rgb[3 * (b * cols + r) + k] * t
+        const value = picture.rgb[j + k] + topRow * (1 - s) + bottomRow * s
+        rgba[4 * i + k] = Math.max(0, Math.min(255, Math.round(value)))
+      }
+    }
+  }
+  extend(rgba, mask, width, height)
+  return { width, height, rgba }
+}

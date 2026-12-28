@@ -601,6 +601,26 @@ func encode(
 
 do {
   let input = FileHandle.standardInput.readDataToEndOfFile()
+  let args = CommandLine.arguments
+  if args.count == 4 && ["--texture", "--preview"].contains(args[1]) {
+    guard let w = Int(args[2]), let h = Int(args[3]),
+      w > 0, h > 0, w <= 20_000_000, h <= 20_000_000 / w, input.count == 4 * w * h,
+      let colors = CGColorSpace(name: CGColorSpace.sRGB),
+      let provider = CGDataProvider(data: input as CFData),
+      let image = CGImage(
+        width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * w,
+        space: colors, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    else { throw PictureFailure("Could not read the texture pixels.") }
+    for quality in [0.92, 0.78, 0.58, 0.38, 0.18, 0.08] {
+      let result = try jpeg(image, quality)
+      if args[1] == "--texture" || result.count <= mostBytes {
+        FileHandle.standardOutput.write(result)
+        exit(0)
+      }
+    }
+    throw PictureFailure("Could not fit the preview within the image limit.")
+  }
   let request = try JSONDecoder().decode(Request.self, from: input)
   if let photograph = request.photograph {
     FileHandle.standardOutput.write(try pixels(photograph))
