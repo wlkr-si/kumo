@@ -1,23 +1,23 @@
 import { createHash } from 'node:crypto'
-import { availableParallelism } from 'node:os'
 import { readFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { inflateRawSync } from 'node:zlib'
 import { samePick } from '../core/size.ts'
 import { photo, type XYZ, type Scan } from '../core/capture.ts'
 import { checkSurfaces, surfacesFor } from '../core/detailview.ts'
-import { detailPicture, type PreviewGeometry, type PreviewPatch } from '../core/drawdetail.ts'
+import { detailPicture, type PreviewPatch } from '../core/drawdetail.ts'
 import { Refusal } from '../core/select.ts'
 import type { Pixel } from '../core/upright.ts'
 import { requireCurrent, scanIdleMs } from './kept.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { png } from './view.ts'
-import { detailRequest, detailSurface, type DetailRequest } from '../core/detail.ts'
-import { patches, type Patch } from '../core/detailmap.ts'
+import { detailRequest, detailSurface, type DetailRequest, type DetailVertices } from '../core/detail.ts'
+import { patches } from '../core/detailmap.ts'
 import { detailInfo, detailGLB, type DetailInfo } from '../core/detailmodel.ts'
-import { exposure, texels } from '../core/texels.ts'
-import { encodeTexture, readPixels } from './draw.ts'
+import { exposure } from '../core/texels.ts'
+import { encodeTexture } from './draw.ts'
+import { paintGroups } from './paint.ts'
 import { exists, requireOutputFolder, type ScanFile, withScan } from './files.ts'
 
 export type DetailOptions = {
@@ -35,37 +35,11 @@ export type DetailOptions = {
 type Ready = {
   info: DetailInfo
   groups: PreviewPatch[]
-  geometry: PreviewGeometry
+  geometry: DetailVertices
   glb: Uint8Array
   colours: Map<number, Uint8Array>
 }
 const recent = new WeakMap<Scan, Ready>()
-
-async function paintGroups(groups: Patch[], paint: (index: number, patch: Patch) => Promise<void>) {
-  let pixels = 0
-  for (const { texture } of groups) {
-    if (!texture) continue
-    const { imageWidth, imageHeight } = texture.source
-    pixels = Math.max(pixels, imageWidth * imageHeight)
-  }
-  const limit = process.availableMemory() >= 4 * 2 ** 30 ? Math.floor(10_000_000 / pixels) : 1
-  const count = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2), limit))
-  const queue = groups.entries()
-  const failures: { index: number; error: unknown }[] = []
-  async function run() {
-    for (const [index, patch] of queue) {
-      if (failures.length) return
-      try {
-        await paint(index, patch)
-      } catch (error) {
-        failures.push({ index, error })
-        return
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: count }, run))
-  if (failures.length) throw failures.sort((a, b) => a.index - b.index)[0].error
-}
 
 function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, options: DetailOptions) {
   const surfaces = surfacesFor(info, options.surfaces)
@@ -77,6 +51,14 @@ function previewOf({ info, geometry, groups }: Omit<Ready, 'glb' | 'colours'>, o
     ...(surfaces ? { surfaces } : {}),
   }
   return detailPicture(info, geometry, groups, view, options.probes ?? [])
+}
+
+async function prepare(scan: Scan, opened: ScanFile['opened'], request: DetailRequest) {
+  const model = await detailSurface(scan, request)
+  const groups = patches(scan, model)
+  const info = await detailInfo(scan, opened.recordingId, model, groups)
+  const { positions, support, conflicts, adjusted } = model.geometry
+  return { info, groups, geometry: { positions, support, conflicts, adjusted } }
 }
 
 export async function buildDetail(
@@ -103,42 +85,41 @@ export async function buildDetail(
     }
     return { info: last.info, glb: last.glb, reused: true, ...preview.finish() }
   }
-  const model = await detailSurface(scan, request)
-  const groups = patches(scan, model)
-  const info = await detailInfo(scan, opened.recordingId, model, groups)
-  const { geometry } = model
+  const { geometry, info, groups } = await prepare(scan, opened, request)
   const preview = previewOf({ info, geometry, groups }, options)
   const balances = await exposure(scan, groups, geometry.positions.length / 3)
   const photos = new Map<number, Uint8Array>()
   const colours = new Map<number, Uint8Array>()
   let budget = retain ? 96 * 1024 * 1024 : 0
-  await paintGroups(groups, async (index, { texture, indices }) => {
+  await paintGroups(groups, async (index, { texture, indices }, submit) => {
     if (!texture) return
     const { source } = texture
     const balance = balances.get(source)
     if (!balance) throw new Error(`Missing colour adjustment for frame ${source.frame}`)
     const bytes = await photo(scan, scan.frames[source.frame])
-    const raw = await readPixels(bytes)
-    const picture = texels(raw, texture, indices, balance)
-    preview.tint(index, picture)
-    photos.set(source.frame, await encodeTexture(picture))
-    if (budget > 0) {
-      const packed = deflateRawSync(picture.rgba, { level: 1 })
+    const { jpeg, picture, packed } = await submit({
+      bytes,
+      texture,
+      indices,
+      balance,
+      retain: budget > 0,
+      visible: preview.uses(index),
+    })
+    if (picture) preview.tint(index, picture)
+    photos.set(source.frame, jpeg)
+    if (packed) {
       budget -= packed.buffer.byteLength
       colours.set(index, packed)
     }
   })
-  const glb = detailGLB(info, model, groups, photos)
+  const glb = detailGLB(info, geometry, groups, photos)
   if (budget > glb.byteLength && scanIdleMs()) {
-    const { positions, support, conflicts, adjusted } = geometry
-    const shape = { positions, support, conflicts, adjusted }
-    for (const view of Object.values(shape)) if (view) budget -= view.buffer.byteLength
+    for (const view of Object.values(geometry)) if (view) budget -= view.buffer.byteLength
     const parts = groups.map(({ vertices, indices, nearbyIndices, texture }) => {
       budget -= vertices.buffer.byteLength + indices.buffer.byteLength
       return { vertices, indices, nearbyIndices, texture: texture ? { source: texture.source } : null }
     })
-    if (budget >= glb.buffer.byteLength)
-      recent.set(scan, { info, geometry: shape, groups: parts, glb, colours })
+    if (budget >= glb.buffer.byteLength) recent.set(scan, { info, geometry, groups: parts, glb, colours })
   }
   return { info, glb, reused: false, ...preview.finish() }
 }
@@ -165,11 +146,16 @@ async function detailHTML(scan: Scan, result: Awaited<ReturnType<typeof buildDet
     info,
     view: { eye, target, fov, surfaces },
   } = result
-  const originals: string[] = []
-  const frames = new Set([info.pixel.frame, ...info.sources.map((s) => s.frame)])
-  for (const frame of frames) originals.push(data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
   const start = `<script id="initial" type="application/json">${inert({ eye, target, fov, surfaces })}</script>`
-  return template.replace(slot, () => [start, data('detail-data', glb), ...originals].join('\n'))
+  const cut = template.indexOf(slot)
+  const parts = [template.slice(0, cut), start, '\n', data('detail-data', glb)]
+  const frames = new Set([info.pixel.frame, ...info.sources.map((s) => s.frame)])
+  for (const frame of frames) parts.push('\n', data(`photo-${frame}`, await photo(scan, scan.frames[frame])))
+  parts.push(template.slice(cut + slot.length))
+  const page = Buffer.alloc(parts.reduce((size, part) => size + Buffer.byteLength(part), 0))
+  let offset = 0
+  for (const part of parts) offset += page.write(part, offset)
+  return page
 }
 
 export async function renderDetail(input: string, request: DetailRequest, options: DetailOptions) {
@@ -205,7 +191,7 @@ export async function renderDetail(input: string, request: DetailRequest, option
     if (options.page && html) {
       const path = await pathFor(options.page, '.html', info.id, html)
       await place(html, path, options.page === true)
-      page = { path, bytes: Buffer.byteLength(html), containsOriginalPhotos: true }
+      page = { path, bytes: html.byteLength, containsOriginalPhotos: true }
     }
     if (options.picture && pngBytes) {
       const path = resolve(options.picture)

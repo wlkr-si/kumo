@@ -1,6 +1,6 @@
 import type { Scan, XYZ } from './capture.ts'
 import { roomContext } from './detailroom.ts'
-import type { DetailSurface } from './detail.ts'
+import type { DetailSurface, DetailVertices } from './detail.ts'
 import type { Patch, TextureSource } from './detailmap.ts'
 import { bounds } from './geometry.ts'
 import { binaryScene } from './gltf.ts'
@@ -197,7 +197,7 @@ export async function detailInfo(scan: Scan, recordingId: string, model: DetailS
 
 export function detailGLB(
   info: DetailInfo,
-  model: DetailSurface,
+  geometry: DetailVertices,
   groups: Patch[],
   photos: Map<number, Uint8Array>,
 ) {
@@ -233,7 +233,7 @@ export function detailGLB(
       }) - 1
     )
   }
-  const { positions, support, conflicts, adjusted } = model.geometry
+  const { positions, support, conflicts, adjusted } = geometry
   for (const { vertices, indices, texture, nearbyIndices } of groups) {
     const p = new Float32Array(vertices.length * 3),
       counts = new Float32Array(vertices.length * 2)

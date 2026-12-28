@@ -50,7 +50,7 @@ function integrate(
   step: number,
   sums: Float32Array,
   weights: Float32Array,
-  hits: Uint16Array,
+  hits: Uint8ClampedArray,
   contribution: number,
   blocks: number,
   room: boolean,
@@ -69,28 +69,33 @@ function integrate(
     by = corner[1] - m[13],
     bz = corner[2] - m[14]
   const band = Math.max(0.022, room ? Math.min(0.12, step * 5) : step * 2.5)
+  const da = step * m[0],
+    db = step * m[4],
+    dd = step * m[8]
+  const band2 = band * band
   for (let t = 0; t < tiles.length; t += 3) {
     const left = tiles[t],
       top = tiles[t + 1],
       front = tiles[t + 2]
+    const x = bx + left * step
     for (let k = front; k < front + tile; k++) {
       const z = bz + k * step
       for (let j = top; j < top + tile; j++) {
         const y = by + j * step
-        const x = bx + left * step
         let a = m[0] * x + m[1] * y + m[2] * z
         let b = m[4] * x + m[5] * y + m[6] * z
         let depth = -(m[8] * x + m[9] * y + m[10] * z)
         let id = k * plane + j * n + left
-        for (let i = 0; i < tile; i++, id++, a += step * m[0], b += step * m[4], depth -= step * m[8]) {
+        for (let i = 0; i < tile; i++, id++, a += da, b += db, depth -= dd) {
           if (depth < 0.12) continue
           const u = Math.floor(cx + (fx * a) / depth + 0.5),
             v = Math.floor(cy - (fy * b) / depth + 0.5)
           if (u < 0 || u >= w || v < 0 || v >= h) continue
           const reading = d[u + w * v]
           const diff = reading - depth
-          if (!reading || (room ? Math.abs(diff) >= band : Math.abs(diff) > band)) continue
-          const taper = room ? 1 - (diff * diff) / (band * band) : 1
+          const gap = Math.abs(diff)
+          if (gap > band || !reading || (room && gap === band)) continue
+          const taper = room ? 1 - (diff * diff) / band2 : 1
           const weight = (contribution * taper * taper * taper) / (0.25 + depth * depth)
           sums[id] += diff * weight
           weights[id] += weight
@@ -101,7 +106,7 @@ function integrate(
   }
 }
 
-function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint16Array, n: number) {
+function surface(corner: XYZ, step: number, sdf: Float32Array, hits: Uint8ClampedArray, n: number) {
   const plane = n * n
   const strides = [1, n, plane]
   const offsets = [0, 1, n, n + 1, plane, plane + 1, plane + n, plane + n + 1]
@@ -184,7 +189,7 @@ function localViews(
   frames: ColourFrame[],
   step: number,
   distances: Float32Array,
-  hits: Uint16Array,
+  hits: Uint8ClampedArray,
   n: number,
 ) {
   const nearby = new Set<number>()
@@ -226,8 +231,12 @@ function observed(
     : null
   const seen = new Uint16Array(p.length / 3),
     free = new Uint16Array(seen.length)
+  const photoScores = new Map<number, { indices: Uint32Array; values: Float32Array }>()
+  const keys = new Uint32Array(seen.length),
+    values = new Float32Array(seen.length)
   const adjusted = shifted ? new Uint8Array(2 * seen.length) : null
   for (const frame of frames) {
+    let count = 0
     const here = nearby?.has(frame.index) ? local : null
     const starting = frame.index === startingFrame
     const moved = shifted?.has(frame.index) ? adjusted : null
@@ -243,11 +252,24 @@ function observed(
         y = p[i + 1] - m[13],
         z = p[i + 2] - m[14]
       const range = -(m[8] * x + m[9] * y + m[10] * z)
-      if (range < 0.15) continue
-      const u = Math.round(cx + (fx * (m[0] * x + m[1] * y + m[2] * z)) / range)
-      const v = Math.round(cy - (fy * (m[4] * x + m[5] * y + m[6] * z)) / range)
+      if (range < 0.14) continue
+      const px = cx + (fx * (m[0] * x + m[1] * y + m[2] * z)) / range
+      const py = cy - (fy * (m[4] * x + m[5] * y + m[6] * z)) / range
+      const u = Math.round(px),
+        v = Math.round(py)
       if (u < 0 || u >= w || v < 0 || v >= h) continue
-      const gap = d[u + v * w] - range
+      const cell = u + v * w
+      const sample = d[cell] || frame.weak?.[cell]
+      if (sample && px >= 1 && px <= w - 2 && py >= 1 && py <= h - 2) {
+        const delta = Math.abs(sample - range) / (0.012 + step + 0.014 * range)
+        if (delta <= 1.6) {
+          const edge = Math.min(px / w, py / h, 1 - px / w, 1 - py / h)
+          keys[count] = i / 3
+          values[count++] = ((d[cell] ? 1 : 0.53) * Math.min(1, 0.5 + 4 * edge)) / (1 + delta * delta)
+        }
+      }
+      if (range < 0.15) continue
+      const gap = d[cell] - range
       const tolerance = surfaceTolerance(step, range)
       if (Math.abs(gap) < tolerance) {
         seen[i / 3]++
@@ -261,6 +283,7 @@ function observed(
         if (moved) moved[2 * (i / 3) + 1]++
       }
     }
+    photoScores.set(frame.index, { indices: keys.slice(0, count), values: values.slice(0, count) })
   }
   const omit = new Uint8Array(seen.length)
   for (let i = 0; i < seen.length; i++) {
@@ -285,6 +308,7 @@ function observed(
     indices: t.subarray(0, count),
     support: seen,
     adjusted,
+    photoScores,
     local,
     conflicts: free,
     removed: (t.length - count) / 3,
@@ -307,7 +331,7 @@ export function reconstruct(
   const corner = centre.map((x) => x - radius) as XYZ
   const sums = new Float32Array(total),
     weights = new Float32Array(total),
-    hits = new Uint16Array(total)
+    hits = new Uint8ClampedArray(total)
   const shifted = correction ? new Set(correction.frames) : undefined
   for (const frame of frames) {
     const weight = correction && shifted?.has(frame.index) ? correction.weight : 1

@@ -45,7 +45,7 @@ function parse(argv: string[]) {
 
 export const inert = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
 export const data = (id: string, bytes: Uint8Array) =>
-  `<script type="application/octet-stream" id="${id}">${Buffer.from(bytes).toString('base64')}</script>`
+  `<script type="application/octet-stream" id="${id}">${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')}</script>`
 
 async function roomName(opened: OpenedScan, path: string) {
   const { rooms } = await listRooms().catch(() => ({ rooms: [] }))
