@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -14,9 +13,11 @@ import { depthFrame } from '../core/walkframes.ts'
 import { encodeTexture, textureStream } from './draw.ts'
 import { exists, fileRefusal, requireOutputFolder, withScan } from './files.ts'
 import type { HomeRequest } from './home.ts'
+import { cacheKey, rememberExport } from './homecache.ts'
 import { framePreviews } from './homepage.ts'
 import { changed, requireCurrent } from './kept.ts'
 import { buildModel } from './modelbuild.ts'
+import { sha256, verifiedExport } from './modelcache.ts'
 import { cachedPage, data, inert, place } from './open.ts'
 import { listPlaces } from './places.ts'
 import { png } from './view.ts'
@@ -68,6 +69,7 @@ async function pageBytes(
   glb: Uint8Array,
   view: ModelView,
   { info }: Model,
+  hash?: string,
   inputs?: { path: string; recordingId: string; stamp: string }[],
 ) {
   const template = await readFile(new URL('./model.html', import.meta.url), 'utf8').catch(() => null)
@@ -75,6 +77,9 @@ async function pageBytes(
   if (!template?.includes(slot))
     throw new Refusal('missing_viewer', 'The model viewer is missing. Run npm run build.', 'missing')
   const initial = `<script id="initial" type="application/json">${inert({ view, previews: !!inputs })}</script>`
+  const key = hash ? await cacheKey('model-page', hash, sha256(template), initial) : undefined
+  const previous = await verifiedExport(key, '.html')
+  if (previous) return { key, bytes: previous.bytes, hash: previous.sha256, reused: true }
   const parts = [initial, data('model-data', gzipSync(glb, { level: 1 }))]
   if (inputs)
     for (const [i, source] of info.sources.entries()) {
@@ -105,7 +110,7 @@ async function pageBytes(
   const bytes = Buffer.alloc(parts.reduce((n, s) => n + Buffer.byteLength(s), 0))
   let cursor = 0
   for (const part of parts) cursor += bytes.write(part, cursor)
-  return bytes
+  return { key, bytes, hash: sha256(bytes), reused: false }
 }
 
 async function saved(id: string) {
@@ -158,7 +163,7 @@ export async function renderModel(source: Source, options: Options) {
   const view = modelView(model, options)
   const shown = out || inline || probes.length ? await picture(model, view, probes) : null
   const html = page
-    ? await pageBytes(glb, view, model, options.previews ? built?.members : undefined)
+    ? await pageBytes(glb, view, model, built?.hash, options.previews ? built?.members : undefined)
     : undefined
   const bytes = shown && out ? png(shown.pixels) : undefined
   const image = shown && inline ? await encodeTexture(shown.pixels, 'preview') : undefined
@@ -166,15 +171,22 @@ export async function renderModel(source: Source, options: Options) {
   if (built) {
     await Promise.all(built.members.map(requireCurrent))
     await place(glb, modelPath, output === true)
+    if (built.key) await rememberExport(built.key, modelPath, glb.byteLength, built.hash)
   }
   type Written = { path: string; bytes: number }
-  let document: (Written & { containsPhotoPatches: boolean; previews: boolean }) | undefined
+  let document: (Written & { containsPhotoPatches: boolean; previews: boolean; reused?: boolean }) | undefined
   let preview: Written | undefined
   if (page && html) {
-    const hash = createHash('sha256').update(html).digest('hex').slice(0, 16)
-    const path = page === true ? await cachedPage(`${info.id}-${hash}`) : resolve(page)
-    await place(html, path, page === true)
-    document = { path, bytes: html.length, containsPhotoPatches: true, previews: !!options.previews }
+    const path = page === true ? await cachedPage(`${info.id}-${html.hash.slice(0, 16)}`) : resolve(page)
+    await place(html.bytes, path, page === true)
+    if (html.key) await rememberExport(html.key, path, html.bytes.length, html.hash)
+    document = {
+      path,
+      bytes: html.bytes.length,
+      containsPhotoPatches: true,
+      previews: !!options.previews,
+      reused: built ? html.reused : undefined,
+    }
   }
   if (bytes && out) {
     const path = resolve(out)
@@ -186,7 +198,7 @@ export async function renderModel(source: Source, options: Options) {
       ...sceneSummary(info),
       viewpoints: viewpoints(model),
       recordingId: info.sources[0].recordingId,
-      model: { path: modelPath, bytes: glb.byteLength },
+      model: { path: modelPath, bytes: glb.byteLength, reused: built?.reused },
       page: document,
       preview,
       view: shown?.view ?? view,

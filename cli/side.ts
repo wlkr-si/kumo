@@ -22,7 +22,7 @@ type Listing = Apart<Listed> & { names: string | null }
 type Task =
   | { do: 'list'; room: Room; names: string | null }
   | { do: 'fit'; from: string; to: string }
-  | { do: 'plan'; path: string; recordingId: string; stamp: string }
+  | { do: 'plan' | 'digest'; path: string; recordingId: string; stamp: string }
 export type Fit = Pick<ReturnType<typeof alignRecordings>, 'transform' | 'uncertainty'>
 
 async function namesIn(recordingId: string) {
@@ -110,11 +110,11 @@ export async function listing(room: Room, opened: OpenedScan, scan: Scan, apart 
 }
 
 async function carryOut(task: Task) {
-  if (task.do === 'plan')
-    return withScan(task.path, ({ opened, scan, stamp }) => {
+  if ('path' in task)
+    return withScan(task.path, async ({ opened, scan, stamp }) => {
       if (stamp !== task.stamp || opened.recordingId !== task.recordingId)
         throw new Refusal('recording_changed', 'The file changed while Kumo was reading it. Try again.', 'invalid')
-      return planForHome(opened, scan)
+      return task.do === 'digest' ? digestOf(scan) : planForHome(opened, scan)
     })
   if (task.do === 'list') {
     const { inventory, notes } = await withScan(task.room.path, ({ opened, scan }) =>

@@ -30,10 +30,10 @@ async function hashOf({ source }: Scan) {
   return hash.digest('hex')
 }
 
-export function digestOf(scan: Scan) {
+export function digestOf(scan: Scan, calculate?: () => Promise<string>) {
   let digest = digests.get(scan)
   if (!digest) {
-    digest = hashOf(scan)
+    digest = calculate ? calculate() : hashOf(scan)
     digests.set(scan, digest)
     digest.catch(() => digests.delete(scan))
   }

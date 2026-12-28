@@ -19,7 +19,7 @@ const pointsBudget = 128 * 1024 * 1024
 const maxPlans = 24
 const maxPacked = 4 * 1024 * 1024
 const maxRaw = 96 * 1024 * 1024
-type Folder = 'alignments' | 'home-plans' | 'walk-sums' | 'room-points'
+type Folder = 'alignments' | 'home-plans' | 'walk-sums' | 'room-points' | 'model-refs'
 const folderOf = (folder: Folder) =>
   join(process.env.KUMO_HOME ? settingsFolder() : join(homedir(), 'Library', 'Caches', 'Kumo'), folder)
 const nameOf = (folder: Folder, key: string) => `${key}.${folder === 'alignments' ? 'json' : 'bin'}`
@@ -164,20 +164,47 @@ export async function walkDigest(stamp: string, calculate: () => Promise<string>
   return hex
 }
 
-export function keepComparison(key: string, value: Compared) {
+type RecordFolder = 'alignments' | 'model-refs'
+
+function keepRecord(folder: RecordFolder, key: string, value: object) {
   const digest = checksum(key, JSON.stringify(value)).toString('hex')
-  return keep('alignments', key, JSON.stringify({ ...value, digest }))
+  return keep(folder, key, JSON.stringify({ ...value, digest }))
 }
 
-export async function readComparison(key: string): Promise<unknown> {
+async function readRecord(folder: RecordFolder, key: string) {
   try {
-    const data = await read('alignments', key)
+    const data = await read(folder, key)
     if (!data) return null
     const { digest, ...value } = JSON.parse(data.toString('utf8'))
     return checksum(key, JSON.stringify(value)).toString('hex') === digest ? value : null
   } catch {
     return null
   }
+}
+
+export function keepComparison(key: string, value: Compared) {
+  return keepRecord('alignments', key, value)
+}
+
+export function readComparison(key: string): Promise<unknown> {
+  return readRecord('alignments', key)
+}
+
+export function rememberExport(key: string, path: string, bytes: number, sha256: string) {
+  return keepRecord('model-refs', key, { path, bytes, sha256 })
+}
+
+export async function exportReference(key: string) {
+  const ref = await readRecord('model-refs', key)
+  if (
+    ref &&
+    typeof ref.path === 'string' &&
+    Number.isSafeInteger(ref.bytes) &&
+    ref.bytes > 0 &&
+    typeof ref.sha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(ref.sha256)
+  )
+    return { path: ref.path as string, bytes: ref.bytes as number, sha256: ref.sha256 as string }
 }
 
 type KeptPlan = (PreparedPlan | HomePlan) & { points?: Awaited<ReturnType<typeof landmarks>> }
