@@ -8,6 +8,7 @@ import { multiply } from './places.ts'
 import { Refusal } from './recording.ts'
 import { describeRefinement, refineGroup, sampleTrack, type TrackInput } from './refinement.ts'
 import { reframe } from './reframe.ts'
+import { surfaceFit } from './surfacepose.ts'
 import { uprightTurn } from './upright.ts'
 import { type ColourFrame, cameraPose, depthFrame, isPose, walkSelection } from './walkframes.ts'
 import { type Readers, readings, witness } from './witness.ts'
@@ -126,17 +127,22 @@ async function prepare(home: Home, scans: Map<string, Scan>, shared: boolean) {
     })
   }
   const correction = refineGroup(home, 1, walks)
-  const tracks = new Map(correction.tracks.map((t) => [t.recordingId, t]))
+  const original = new Map(correction.tracks.map((t) => [t.recordingId, t]))
+  const fit = surfaceFit()
   for (const frame of frames) {
-    const track = tracks.get(frame.recordingId)
-    if (track) frame.pose = reframe(track, frame.index, frame.time, frame.pose)
+    const track = original.get(frame.recordingId)
+    if (!track) continue
+    frame.pose = reframe(track, frame.index, frame.time, frame.pose)
+    fit.add(track, frame, frame.time)
   }
+  const { tracks, surface, poses } = fit.finish(correction, walks)
+  if (poses) for (let i = 0; i < frames.length; i++) frames[i].pose = poses[i]
   return {
     recordings,
     floors: groups[0].floors,
-    refinement: describeRefinement(correction),
+    refinement: { ...describeRefinement(correction), surface },
     frames,
-    tracks: correction.tracks,
+    tracks,
   }
 }
 

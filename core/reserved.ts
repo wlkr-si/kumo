@@ -6,6 +6,7 @@ import { multiply, rotationError } from './places.ts'
 import { Refusal } from './recording.ts'
 import { refine, sampleTrack } from './refinement.ts'
 import { type CameraTrack, reframe } from './reframe.ts'
+import { surfaceFit } from './surfacepose.ts'
 import type { Pixel } from './upright.ts'
 import { cameraPose, depthFrame } from './walkframes.ts'
 
@@ -71,7 +72,21 @@ async function corrections(info: ModelInfo, walks: Walk[]) {
   for (const walk of walks) sampled.push(await trackFor(walk))
   const result = refine(1, sampled, links)
   requireMatch(result.applied)
-  return result.tracks
+  if (!info.refinement.surface?.applied) return result.tracks
+  const fit = surfaceFit()
+  for (const [i, { scan, source, used }] of walks.entries()) {
+    const track = result.tracks[i]
+    for (const { frame } of used) {
+      const f = scan.frames[frame]
+      const data = await depthFrame(scan, frame, { held: false, colour: false, step: modelStride(f) })
+      const pose = multiply(source.transform, cameraPose(f.pose))
+      data.pose = reframe(track, frame, f.time, pose)
+      fit.add(track, data, f.time)
+    }
+  }
+  const checked = fit.finish(result, sampled)
+  requireMatch(checked.surface?.applied)
+  return checked.tracks
 }
 
 function change(camera: ReservedView, view: ReservedView) {

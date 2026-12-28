@@ -57,7 +57,7 @@ Read `view.probes[].point`. A null point means the ray missed the displayed surf
 - `supporting` and `conflicting` identify original depth samples near a corner. Check `vertexOffsetMetres`, `recordingPosition`, the recording ID, frame, time, depth pixel and depth value. A nearby sample and a reconstructed intersection can differ.
 - `texture` identifies the colour source separately. The photo can come from another camera. Use `lookCloser` to inspect the original picture or `findAngles` on a depth sample to [find another view](detail.md#find-another-camera-angle).
 
-Kumo samples up to 4,096 depth frames across the recordings and applies [camera corrections](home.md#compare-a-walk-with-and-without-camera-corrections) where supported. It combines depth on a 3.2 cm grid. A single reading can suggest a surface. Before keeping it, Kumo projects the proposed corners into the contributing cameras. Interior corners need at least two agreeing readings and more support than contradiction. Where the surface ends, Kumo checks the new cut corners again and requires at least one agreeing reading.
+Kumo samples up to 4,096 depth frames across the recordings. It combines depth on a 3.2 cm grid. A single reading can suggest a surface. Before keeping it, Kumo projects the proposed corners into the contributing cameras. Interior corners need at least two agreeing readings and more support than contradiction. Where the surface ends, Kumo checks the new cut corners again and requires at least one agreeing reading.
 
 Closer views have more weight. A depth step over 5 cm between adjacent valid readings gets extra weight during reconstruction. A view through a proposed surface counts less against it when the next pixel is missing depth or sees something closer. The reported counts still include every conflict. These weights never enter the [comparison against reserved views](#check-the-model-against-reserved-views).
 
@@ -72,6 +72,16 @@ To see which camera supplied a recovered patch, click the surface and choose **C
 The builder favours detailed parts of the photos within a 96 million pixel budget. It moves joins between neighbouring triangles towards places where the two photos agree and balances brightness and colour on each side. It can use a weaker depth reading or a match within 1.5 depth pixels to colour a corner. These checks can still miss thin objects and reflections.
 
 In the JSON, `surface.supplementalPhotos` counts the extra photos in the export, `surface.recoveredTriangles` counts the triangles that got colour this way and `surface.unpainted` counts the ones that stayed grey. Earlier GLBs still open. They omit the two new counts. Update Kumo to read models with more than 300 photos.
+
+## Check the camera placement
+
+An automatically joined home can use two levels of correction. `refinement.applied` describes the [walk correction](home.md#compare-a-walk-with-and-without-camera-corrections). When that passes, `refinement.surface` reports a second check. If the field is absent, the model has no second correction. Both steps affect the reconstruction only. A point's `recordingPosition` still refers to the original capture.
+
+The second step groups depth samples by position and facing direction. It fits small turns and translations to patches seen in several cameras. Each camera uses nearby fits from its own continuous part of the recording, within 1.05 seconds. This step moves a camera by at most 4 cm and turns it by at most one degree. Those limits describe the correction, not measurement accuracy.
+
+- `surface.applied` tells you whether the model uses the second correction. Read `code` and `message` if it stayed with the first one. `fitted` counts cameras with enough support for their own fit. Nearby cameras may inherit a smoothed correction.
+- `surface.comparisons` uses separate views to compare placement before and after the second step. Look at both directions of each join and each return visit. `total` adds only the joins. The model needs at least 30 additional agreeing samples and at least a 1% gain across the joins. A loss in any direction or a material rise in contradictions or missing evidence keeps the earlier placement.
+- The placement check uses a 3.5 cm tolerance between patches. Use `model-check` for agreement with the saved triangles. Its `surfaceAdjusted` flag identifies a model with the second correction. A changed camera angle can improve agreement even where the surface has barely changed.
 
 ## Check the model against reserved views
 

@@ -87,6 +87,10 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     notes.push(
       'Camera corrections apply only to this reconstruction. Each depth example keeps its original recording position.',
     )
+  if (refinement.surface?.applied)
+    notes.push(
+      'Nearby depth views refine each camera within a continuous part of the walk. The surface comparison checks placement on other views. Use model-check for the exported triangles.',
+    )
   if (stops.length)
     notes.push(
       'Named viewpoints are supplied labels for camera frames. They do not identify or locate objects on their own.',
