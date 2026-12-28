@@ -13,7 +13,7 @@ export type DepthFrame = {
 }
 
 export type WalkFrame = DepthFrame & { grey: Uint8Array }
-export type ColourFrame = DepthFrame & { depth: Float32Array; rgba: Uint8Array }
+export type ColourFrame = DepthFrame & { depth: Float32Array; rgba: Uint8Array; weak?: Float32Array }
 
 export type LandmarkFit = {
   guided?: number
@@ -194,7 +194,7 @@ function smaller(frame: ColourFrame, columns: number): ColourFrame {
 export async function depthFrame(
   scan: Scan,
   index: number,
-  { held, step, colour = !held }: { held: boolean; step?: number; colour?: boolean },
+  { held, step, colour = !held, retainWeak }: { held: boolean; step?: number; colour?: boolean; retainWeak?: boolean },
 ): Promise<ColourFrame> {
   const f = scan.frames[index]
   const stride = step ?? Math.ceil(Math.max(f.width, f.height) / 320)
@@ -202,6 +202,7 @@ export async function depthFrame(
   const height = Math.floor(f.height / stride)
   const depth = new Float32Array(width * height)
   const data = await observations(scan, f, colour)
+  const weak = retainWeak ? new Float32Array(depth.length) : undefined
   const rgba = !colour
     ? new Uint8Array()
     : stride === 1
@@ -214,13 +215,14 @@ export async function depthFrame(
       const d = data.depth.getFloat32(4 * source, true)
       const confidence = data.confidence[source]
       if (d >= 0.15 && d <= 5 && (confidence === 1 || confidence === 2)) depth[at] = d
+      else if (weak && confidence === 0 && d >= 0.15 && d <= 5) weak[at] = d
       if (colour && stride !== 1) for (let k = 0; k < 4; k++) rgba[4 * at + k] = data.rgba[4 * source + k]
     }
   const [fx, fy, cx, cy] = f.intrinsics
   const sx = f.width / f.imageWidth / stride
   const sy = f.height / f.imageHeight / stride
   const lens: WalkFrame['lens'] = [fx * sx, fy * sy, cx * sx, cy * sy]
-  return { index, pose: f.pose, lens, width, height, depth, rgba, held }
+  return { index, pose: f.pose, lens, width, height, depth, rgba, held, ...(weak ? { weak } : {}) }
 }
 
 type Motion = { seconds: number; velocity: XYZ }

@@ -45,6 +45,30 @@ export type Settings = {
   pixelStep?: number
   progress?: (n: number, total: number) => void
 }
+export function faceNormals({ positions: p, indices }: Pick<Surface, 'positions' | 'indices'>) {
+  const normals = new Float32Array(indices.length)
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = 3 * indices[i],
+      b = 3 * indices[i + 1],
+      c = 3 * indices[i + 2]
+    const ux = p[b] - p[a],
+      uy = p[b + 1] - p[a + 1],
+      uz = p[b + 2] - p[a + 2],
+      vx = p[c] - p[a],
+      vy = p[c + 1] - p[a + 1],
+      vz = p[c + 2] - p[a + 2]
+    const x = uy * vz - uz * vy,
+      y = uz * vx - ux * vz,
+      z = ux * vy - uy * vx
+    const size = Math.sqrt(x * x + y * y + z * z)
+    if (!size) continue
+    normals[i] = x / size
+    normals[i + 1] = y / size
+    normals[i + 2] = z / size
+  }
+  return normals
+}
+
 export function bounds(data: ArrayLike<number>, n = data.length): Box {
   const b: Box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
   for (let i = 0; i < n; i += 3)

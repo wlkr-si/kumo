@@ -56,6 +56,10 @@ export function glb(mesh: Surface) {
     bufferViews,
     accessors,
   }
+  return binaryScene(json, chunks, length)
+}
+
+export function binaryScene(json: object, chunks: Uint8Array[], length: number) {
   const text = new TextEncoder().encode(JSON.stringify(json))
   const padded = Math.ceil(text.length / 4) * 4
   const output = new Uint8Array(28 + padded + length)

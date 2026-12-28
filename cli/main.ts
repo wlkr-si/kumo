@@ -58,6 +58,7 @@ import { fit } from './fit.ts'
 import { sheet } from './sheet.ts'
 import { size } from './size.ts'
 import { withTemporaryDirectory } from './temporary.ts'
+import { detail } from './detail.ts'
 import { view } from './view.ts'
 
 const usage = [
@@ -136,6 +137,9 @@ const usage = [
   '  ./kumo open ROOM [--answer JSON_OR_FILE]... [--page NEW.html]  See the room in 3D in the browser',
   '          Each answer is a reference or a whole size result, drawn where it was measured. The offline page',
   '          is kept in ~/Library/Caches/Kumo and replaced each time. --page writes it and opens nothing.',
+  '  ./kumo detail ROOM [NEW.glb] --pixel FRAME,X,Y [--radius METRES] [--picture NEW.png] [--page NEW.html]',
+  '          [--eye X,Y,Z --target X,Y,Z] [--fov DEG] [--probe X,Y]... [--json]  Reconstruct a textured area.',
+  '          Pick in an upright photo. Probe the rendered picture. The private page includes original photos.',
   '  ./kumo view ROOM NEW.png [--preset overview|top|inside | --eye x,y,z --target x,y,z]  Draw the room',
   '          [--fov DEGREES] [--look colour|surface] [--cut METRES|none] [--size 960x720] [--point x,y,z]...',
   '  ./kumo view ROOM NEW.png --ref JSON_OR_FILE  Draw the same view again. No window opens. See docs/view.md.',
@@ -862,6 +866,7 @@ const tools: Record<string, (argv: string[]) => Promise<unknown>> = {
   fit,
   sheet,
   size,
+  detail,
   view,
   walk,
   mcp,

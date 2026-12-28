@@ -36,6 +36,43 @@ export function readPhotograph(jpeg: Uint8Array): Promise<Photograph> {
   })
 }
 
+export function encodeTexture(
+  {
+    width,
+    height,
+    rgba,
+  }: {
+    width: number
+    height: number
+    rgba: Uint8Array
+  },
+  mode: 'texture' | 'preview' = 'texture',
+): Promise<Uint8Array> {
+  const helper = fileURLToPath(new URL('./kumo-picture', import.meta.url))
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      helper,
+      [`--${mode}`, String(width), String(height)],
+      { encoding: 'buffer', maxBuffer: 1 << 26 },
+      (error, stdout) => {
+        if (error || stdout[0] !== 255 || stdout[1] !== 216) {
+          reject(
+            new Refusal(
+              'texture_failed',
+              'Could not encode the texture. Rebuild the Mac picture helper with npm run build.',
+              'invalid',
+            ),
+          )
+          return
+        }
+        resolve(stdout)
+      },
+    )
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(rgba)
+  })
+}
+
 function runHelper(spec: object): Promise<PictureOutput> {
   const helper = fileURLToPath(new URL('./kumo-picture', import.meta.url))
   return new Promise((resolve, reject) => {

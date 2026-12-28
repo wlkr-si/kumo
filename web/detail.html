@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#101211">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src blob:">
+    <link rel="icon" href="MARK_DATA">
+    <title>Detail · kumo</title>
+    <style id="style"></style>
+  </head>
+  <body data-kind="detail" data-panel>
+    <header>
+      <div class="brand"><img src="MARK_DATA" alt="" width="43" height="43">kumo</div>
+      <div class="divider"></div>
+      <div class="title">
+        <h1 id="name">Surface detail</h1>
+        <p id="place"></p>
+      </div>
+      <div class="spacer"></div>
+      <span id="source" hidden>Synthetic</span>
+      <button type="button" id="download" disabled>Save GLB</button>
+    </header>
+    <main>
+      <div id="stage">
+        <div class="tools">
+          <fieldset class="modes" aria-label="View">
+            <button type="button" data-look="colour" aria-pressed="true">Model</button>
+            <button type="button" data-look="shape" aria-pressed="false">Shape</button>
+            <button type="button" data-look="support" aria-pressed="false">Support</button>
+            <button type="button" data-look="photo" aria-pressed="false">Photo</button>
+          </fieldset>
+          <div class="spacer"></div>
+          <button type="button" id="reset">Reset</button>
+        </div>
+        <div id="area">
+          <canvas id="model" tabindex="0" aria-label="3D model. Use arrow keys to orbit, plus or minus to zoom and Enter to inspect the centre."></canvas>
+          <div id="mark" class="marker" hidden></div>
+          <div id="large" hidden><canvas id="original" aria-label="Original camera picture"></canvas></div>
+          <p id="detail-status" role="status">Opening the model…</p>
+        </div>
+        <div id="detail-guide">
+          <span id="help">Drag to orbit · Scroll to zoom · Choose a point to inspect</span>
+          <span id="legend" hidden><i></i>Repeated <i></i>Limited <i></i>Conflicting</span>
+        </div>
+      </div>
+      <aside aria-label="Model evidence">
+        <div class="evidence-block">
+          <div class="row">
+            <h2 id="evidence">Source photo</h2>
+            <div class="spacer"></div>
+            <button type="button" id="clear" hidden>Clear point</button>
+          </div>
+          <button type="button" id="zoom" aria-label="Show source photograph" disabled>
+            <canvas id="sample"></canvas>
+            <span id="expand" aria-hidden="true">Expand</span>
+          </button>
+          <select id="frame-list" aria-label="Source frame"></select>
+          <div id="point" aria-live="polite" hidden>
+            <dl>
+              <dt>Photo pixel</dt><dd id="pixel"></dd>
+              <dt>Supporting frames</dt><dd id="seen"></dd>
+              <dt>Conflicting frames</dt><dd id="conflict"></dd>
+            </dl>
+            <p id="coordinates"></p>
+          </div>
+        </div>
+        <div class="evidence-block">
+          <h2>Reconstruction</h2>
+          <dl>
+            <dt>Radius</dt><dd id="radius"></dd>
+            <dt>Depth frames</dt><dd id="frames"></dd>
+            <dt>Photos</dt><dd id="photos"></dd>
+            <dt>Triangles</dt><dd id="triangles"></dd>
+          </dl>
+          <p id="cutoff" hidden>Other frames show a different surface here. Kumo kept the part of the recording around your selection.</p>
+          <p>Grey areas lack a matching photo. Gaps have no surface. Check thin details in the original photo.</p>
+        </div>
+      </aside>
+    </main>
+    <script id="detail-data" type="application/octet-stream"></script>
+    <script id="application"></script>
+  </body>
+</html>

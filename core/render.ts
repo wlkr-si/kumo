@@ -9,7 +9,7 @@ import {
   resized,
 } from './camera.ts'
 import { classes, type Scan, type XYZ } from './capture.ts'
-import { type Box, damagedNote, damagedSections, roomSurface, type Surface } from './geometry.ts'
+import { type Box, damagedNote, damagedSections, faceNormals, roomSurface, type Surface } from './geometry.ts'
 import type { OpenedScan } from './recording.ts'
 import { Refusal } from './select.ts'
 import { meshView, roomCloud, type RoomCloud, type RoomView, roomView } from './view.ts'
@@ -82,29 +82,7 @@ const radians = Math.PI / 180
 const tile = 3
 const round = (v: number) => Math.round(v * 10000) / 10000 + 0
 
-function faceNormals({ positions: p, indices }: Surface) {
-  const normals = new Float32Array(indices.length)
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = 3 * indices[i],
-      b = 3 * indices[i + 1],
-      c = 3 * indices[i + 2]
-    const ux = p[b] - p[a],
-      uy = p[b + 1] - p[a + 1],
-      uz = p[b + 2] - p[a + 2],
-      vx = p[c] - p[a],
-      vy = p[c + 1] - p[a + 1],
-      vz = p[c + 2] - p[a + 2]
-    const x = uy * vz - uz * vy,
-      y = uz * vx - ux * vz,
-      z = ux * vy - uy * vx
-    const size = Math.sqrt(x * x + y * y + z * z)
-    if (!size) continue
-    normals[i] = x / size
-    normals[i + 1] = y / size
-    normals[i + 2] = z / size
-  }
-  return normals
-}
+type Triangles = Pick<Surface, 'positions' | 'indices'>
 
 type Target = {
   camera: PerspectiveCamera
@@ -126,9 +104,15 @@ function targetFor(camera: PerspectiveCamera, cut: number): Target {
   }
 }
 
+export function visibleTriangles(camera: PerspectiveCamera, mesh: Triangles) {
+  const result = targetFor(camera, Infinity)
+  drawMesh(result, mesh, faceNormals(mesh), 'front')
+  return { depth: result.depth, source: result.source }
+}
+
 function drawMesh(
   { camera, cut, depth, source, leftOut }: Target,
-  mesh: Surface,
+  mesh: Triangles,
   normals: Float32Array,
   pass: Pass,
 ) {

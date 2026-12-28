@@ -119,7 +119,7 @@ async function buildPage(file: ScanFile, saved: unknown[]) {
   return { page, places: holding.matched, placesError, html: template.replace(slot, () => parts.join('\n')) }
 }
 
-export async function place(html: string, path: string, replace: boolean) {
+export async function place(html: string | Uint8Array, path: string, replace: boolean) {
   const temporary = `${path}.${randomUUID()}.part`
   try {
     await writeFile(temporary, html, { flag: 'wx', mode: 0o600 })

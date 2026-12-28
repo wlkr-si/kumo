@@ -29,6 +29,7 @@ import { findRoom, findScan, listRooms } from '../cli/rooms.ts'
 import { renderRoute } from '../cli/route.ts'
 import { renderSheet } from '../cli/sheet.ts'
 import { renderSize } from '../cli/size.ts'
+import { renderDetail } from '../cli/detail.ts'
 import { renderView } from '../cli/view.ts'
 import { type GivenCamera, walkStates } from '../core/walk.ts'
 import { briefWalk, renderWalk, stationPictures } from '../cli/walk.ts'
@@ -44,6 +45,7 @@ import type { XYZ } from '../core/capture.ts'
 
 const instructions = [
   'Kumo answers questions about rooms a person has recorded. Begin with list_rooms. Then:',
+  '- Inspect a small area in 3D with build_detail. Start from a pixel in an upright photo. A private page includes the original photos.',
   '- Draw a room, its layout or sizes: draw_plan, then view_room twice, from above and from inside or your own eye.',
   '- What is in it: look_over, then look_closer.',
   '- Where everything is, and what is connected to what: list_things, name each thing you recognise with correct_things, then trace_cable from the thing asked about.',
@@ -975,6 +977,33 @@ function createServer() {
         const shown = await show('changes', 'drawn', jpeg, data)
         if (pairs) shown.content.push({ type: 'image', mimeType: Buffer.from(pairs, 'base64')[0] === 0x89 ? 'image/png' : 'image/jpeg', data: pairs })
         return shown
+      }),
+  )
+  server.registerTool(
+    'build_detail',
+    {
+      description:
+        'Build a local textured 3D model around a pixel in an upright original photo. Returns a rendered preview and a private GLB in recording metres. Set page to include an offline viewer with the original photos, which show the area around the selection. Set eye and target together for another angle. Probe [x,y] on the 1120 by 840 preview to get a reconstructed location, depth support and a source photo pixel. Use the recording for measurements. A visible cable may have no separate depth.',
+      annotations: writes,
+      inputSchema: z.strictObject({
+        room,
+        pixel: z.strictObject({ frame: z.int(), x: z.int(), y: z.int() }),
+        radiusMetres: z.number().min(0.2).max(3).default(1.5),
+        page: z.boolean().optional(),
+        eye: spot.optional(),
+        target: spot.optional(),
+        fov: z.number().optional(),
+        probes: z.array(z.tuple([z.int(), z.int()])).max(100).optional(),
+      }),
+    },
+    ({ room, pixel, radiusMetres, page, eye, target, fov, probes }) =>
+      attempt(async () => {
+        const { result, image } = await renderDetail(
+          await scanOf(room),
+          { pixel, radiusMetres },
+          { eye: eye as XYZ, target: target as XYZ, fov, probes, model: true, page: page || undefined, inline: true },
+        )
+        return show('detail', 'rendered', image && Buffer.from(image).toString('base64'), result)
       }),
   )
   server.registerTool(

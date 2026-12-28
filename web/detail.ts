@@ -1,0 +1,407 @@
+import * as T from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { Refusal } from '../core/select.ts'
+import type { XYZ } from '../core/capture.ts'
+import type { DetailInfo } from '../core/detailmodel.ts'
+import {
+  detailLens,
+  detailPick,
+  detailProjection,
+  type DetailPick,
+  type DetailView,
+} from '../core/detailview.ts'
+import { decode } from './page.ts'
+
+const get = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E
+const text = (id: string, value: string) => {
+  get(id).textContent = value
+}
+const area = get('area'),
+  canvas = get<HTMLCanvasElement>('model')
+const sample = get<HTMLCanvasElement>('sample'),
+  original = get<HTMLCanvasElement>('original')
+const frameList = get<HTMLSelectElement>('frame-list')
+const modes = ['colour', 'shape', 'support', 'photo'] as const
+type Look = (typeof modes)[number]
+const looks = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-look]'))
+const stamp = (time: number) => {
+  const tenths = Math.round(time * 10)
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`
+}
+const fail = (code: string, message: string) => ({ error: { code, message } })
+const invalid = () => fail('invalid_argument', 'Choose a model view and a frame listed by kumo.list().')
+
+async function start() {
+  const bytes = decode('detail-data')
+  const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '')
+  const info = gltf.parser.json.extras.kumo as DetailInfo
+  const choices = info.sources.slice().sort((a, b) => a.frame - b.frame)
+  const closest = choices.reduce((a, b) =>
+    Math.abs(a.frame - info.pixel.frame) <= Math.abs(b.frame - info.pixel.frame) ? a : b,
+  )
+  let frame = closest,
+    point: DetailPick | null = null,
+    look: Look = 'colour',
+    prior: Look = 'colour'
+  let active = 0
+  const scene = new T.Scene()
+  const camera = new T.PerspectiveCamera(info.camera.fov, 1, detailLens.near, detailLens.far)
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true })
+  const orbit = new OrbitControls(camera, canvas)
+  orbit.zoomToCursor = true
+  orbit.screenSpacePanning = true
+  const geometry = new T.MeshStandardMaterial({ color: 0xc8d1cb, roughness: 1 })
+  const support = new T.MeshBasicMaterial({ vertexColors: true })
+  const pieces: { mesh: T.Mesh; material: T.Material; source: DetailInfo['sources'][number] | null }[] = []
+  const repeated = new T.Color(0x99fbd4),
+    few = new T.Color(0xa6b0ad),
+    conflict = new T.Color(0xffb976)
+  gltf.scene.traverse((mesh) => {
+    if (!(mesh instanceof T.Mesh)) return
+    const material = mesh.material as T.Material
+    const source = choices.find((s) => s.frame === material.userData.frame) ?? null
+    const g = mesh.geometry
+    const views = g.getAttribute('_kumo_views')
+    const colours = new Float32Array(3 * views.count)
+    for (let i = 0; i < views.count; i++) {
+      const colour = views.getY(i) ? conflict : views.getX(i) >= 2 ? repeated : few
+      colour.toArray(colours, 3 * i)
+    }
+    g.setAttribute('color', new T.BufferAttribute(colours, 3))
+    g.computeVertexNormals()
+    pieces.push({ mesh, material, source })
+  })
+  const ray = new T.Raycaster()
+  const light = new T.DirectionalLight(0xfff9f1, 2.65)
+  scene.add(gltf.scene, new T.HemisphereLight(0xfafdf8, 0xbbc8ce, 0.87), light)
+  const lift = new T.Vector3(-0.62, 0.88, 0.18)
+  const marker = get('mark')
+  function draw() {
+    if (look === 'photo') return
+    light.position.copy(camera.position).sub(orbit.target).normalize().add(lift)
+    renderer.render(scene, camera)
+    marker.hidden = true
+    if (!point) return
+    const p = new T.Vector3(...point.position)
+    const xy = p.clone().project(camera)
+    if (Math.abs(xy.x) > 1 || Math.abs(xy.y) > 1 || Math.abs(xy.z) > 1) return
+    ray.setFromCamera(new T.Vector2(xy.x, xy.y), camera)
+    const front = ray.intersectObject(gltf.scene, true)[0]
+    if (!front || front.point.distanceTo(p) > info.surface.cellMetres * 2) return
+    marker.hidden = false
+    marker.style.left = `${50 * (xy.x + 1)}%`
+    marker.style.top = `${50 * (1 - xy.y)}%`
+  }
+  function cameraState() {
+    return { eye: camera.position.toArray(), target: orbit.target.toArray(), fov: camera.fov }
+  }
+  const snapshot = () => ({
+    id: info.id,
+    look,
+    frame: frame.frame,
+    point: structuredClone(point),
+    camera: cameraState(),
+    width: canvas.clientWidth,
+    height: canvas.clientHeight,
+    enlarged: get('large').hasAttribute('data-enlarged'),
+  })
+  function change(view: DetailView) {
+    try {
+      detailProjection(view)
+    } catch (error) {
+      if (error instanceof Refusal) return { error: error.issue }
+      return fail('invalid_camera', 'Choose a camera with an eye, target and field of view.')
+    }
+    const eye = new T.Vector3(...view.eye),
+      target = new T.Vector3(...view.target)
+    const distance = eye.distanceTo(target)
+    orbit.minDistance = Math.min(0.03, distance)
+    orbit.maxDistance = Math.max(50, distance)
+    camera.position.copy(eye)
+    orbit.target.copy(target)
+    camera.fov = view.fov
+    camera.updateProjectionMatrix()
+    orbit.update()
+    draw()
+    return snapshot()
+  }
+  const initial = JSON.parse(get('initial').textContent ?? '') as DetailView
+  function home() {
+    const view = initial
+    const eye = new T.Vector3(...view.eye),
+      target = new T.Vector3(...view.target)
+    const fit = Math.max(1, 1.16 / camera.aspect)
+    return change({ ...view, eye: eye.sub(target).multiplyScalar(fit).add(target).toArray() as XYZ })
+  }
+  function resize() {
+    const { clientWidth: w, clientHeight: h } = area
+    if (!w || !h) return
+    const before = camera.aspect
+    camera.aspect = w / h
+    renderer.setPixelRatio(Math.min(2, devicePixelRatio))
+    renderer.setSize(w, h, false)
+    camera.updateProjectionMatrix()
+    if (before < 1 !== camera.aspect < 1) home()
+    draw()
+  }
+  function fullSize(on: boolean) {
+    get('large').toggleAttribute('data-enlarged', on)
+    const pixel = point?.photo?.pixel ?? [original.width / 2, original.height / 2]
+    const box = get('large')
+    box.scrollTop = on ? pixel[1] - box.clientHeight / 2 : 0
+    box.scrollLeft = on ? pixel[0] - box.clientWidth / 2 : 0
+    return snapshot()
+  }
+  async function photo() {
+    const ticket = ++active
+    const { frame: id, turn, imageWidth: w, imageHeight: h } = frame
+    const url = URL.createObjectURL(new Blob([decode(`photo-${id}`)], { type: 'image/jpeg' }))
+    try {
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      if (ticket !== active) return
+      const portrait = turn % 180 !== 0
+      for (const el of [original, sample]) {
+        el.width = portrait ? h : w
+        el.height = portrait ? w : h
+        const ctx = el.getContext('2d')
+        if (!ctx) throw new Error('This view needs a 2D canvas.')
+        ctx.save()
+        ctx.translate(el.width / 2, el.height / 2)
+        ctx.rotate((turn * Math.PI) / 180)
+        ctx.drawImage(img, -w / 2, -h / 2, w, h)
+        ctx.restore()
+        if (el === sample && point?.photo?.frame === id) {
+          const [x, y] = point.photo.pixel
+          const radius = 0.022 * Math.max(w, h)
+          ctx.beginPath()
+          ctx.arc(x, y, radius, 0, Math.PI * 2)
+          ctx.strokeStyle = '#0b1713'
+          ctx.lineWidth = radius * 0.42
+          ctx.stroke()
+          ctx.strokeStyle = '#99fbd4'
+          ctx.lineWidth = radius * 0.22
+          ctx.stroke()
+        }
+      }
+      fullSize(false)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  function update() {
+    const hasPhoto = !point || !!point.photo
+    const viewing = look === 'photo'
+    for (const b of looks) {
+      b.setAttribute('aria-pressed', String(b.dataset.look === look))
+      b.disabled = b.dataset.look === 'photo' && !hasPhoto
+    }
+    get('large').hidden = !viewing
+    canvas.style.visibility = viewing ? 'hidden' : 'visible'
+    orbit.enabled = !viewing
+    if (!viewing) fullSize(false)
+    else marker.hidden = true
+    get('legend').hidden = look !== 'support'
+    get('help').hidden = look === 'support'
+    text(
+      'help',
+      viewing
+        ? 'Choose the photo to zoom · Esc to return'
+        : 'Drag to orbit · Pinch or scroll to zoom · Choose a point',
+    )
+    get('point').hidden = !point
+    get('clear').hidden = !point
+    get('zoom').hidden = !hasPhoto
+    get<HTMLButtonElement>('zoom').disabled = !hasPhoto
+    get('zoom').setAttribute('aria-label', viewing ? 'Return to the model' : 'Show source photograph')
+    text('expand', viewing ? 'Back to model' : 'Expand')
+    frameList.hidden = !hasPhoto
+    frameList.value = String(frame.frame)
+    text('evidence', !hasPhoto ? 'No matching photo' : point ? 'Selected point' : 'Source photo')
+    if (point) {
+      const { least, most, conflicts } = point.observations
+      text('pixel', point.photo?.pixel.join(', ') ?? 'None')
+      text('seen', least === most ? String(least) : `${least}–${most}`)
+      text('conflict', String(conflicts))
+      text('coordinates', `${point.position.map((x) => x.toFixed(3)).join('  ')} m`)
+    }
+    draw()
+  }
+  async function select(next: { look?: Look; frame?: number; enlarged?: boolean }) {
+    if (
+      !next ||
+      typeof next !== 'object' ||
+      Array.isArray(next) ||
+      Object.keys(next).some((k) => !['look', 'frame', 'enlarged'].includes(k))
+    )
+      return invalid()
+    const choice = next.frame === undefined ? frame : choices.find((f) => f.frame === next.frame)
+    const mode = next.look === undefined ? look : next.look
+    if (
+      !choice ||
+      !modes.includes(mode) ||
+      (next.enlarged !== undefined && (typeof next.enlarged !== 'boolean' || mode !== 'photo'))
+    )
+      return invalid()
+    if (next.frame === undefined && point && !point.photo && mode === 'photo')
+      return fail('unpainted', 'Clear the point or select another frame to see a photo.')
+    const refresh = choice !== frame || !!(next.frame !== undefined && point && !point.photo)
+    if (refresh) {
+      point = null
+      frame = choice
+    }
+    if (look !== 'photo') prior = look
+    look = mode
+    if (look !== 'photo')
+      for (const { mesh, material } of pieces)
+        mesh.material = look === 'shape' ? geometry : look === 'support' ? support : material
+    update()
+    if (refresh) await photo()
+    if (next.enlarged !== undefined) fullSize(next.enlarged)
+    return snapshot()
+  }
+  async function clear() {
+    point = null
+    update()
+    await photo()
+    return snapshot()
+  }
+  async function reset() {
+    point = null
+    frame = closest
+    await select({ look: 'colour' })
+    home()
+    await photo()
+    return snapshot()
+  }
+  async function pick(x: number, y: number) {
+    if (look === 'photo') return fail('photo_view', 'Choose a point in the model, shape or support view.')
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= w || y >= h)
+      return fail('outside_view', 'Choose a point in the canvas using CSS pixels from the top left.')
+    ray.setFromCamera(new T.Vector2((2 * x) / w - 1, 1 - (2 * y) / h), camera)
+    const hit = ray.intersectObject(gltf.scene, true)[0]
+    const piece = hit && pieces.find((p) => p.mesh === hit.object)
+    if (!hit?.face || !piece) {
+      if (point) await clear()
+      return { point: null }
+    }
+    const ids = [hit.face.a, hit.face.b, hit.face.c]
+    const counts = piece.mesh.geometry.getAttribute('_kumo_views')
+    const selected = detailPick(
+      info,
+      hit.point.toArray(),
+      piece.source,
+      ids.map((i) => counts.getX(i)),
+      ids.map((i) => counts.getY(i)),
+    )
+    point = selected
+    frame = piece.source ?? frame
+    update()
+    if (selected.photo) await photo()
+    return { point: structuredClone(selected) }
+  }
+  function save() {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }))
+    link.download = `${info.id}.glb`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    return { filename: link.download, bytes: bytes.byteLength }
+  }
+  const toggle = () => select({ look: look === 'photo' ? prior : 'photo' })
+  for (const b of looks) b.onclick = () => select({ look: b.dataset.look as Look })
+  get('zoom').onclick = toggle
+  get('large').onclick = () => fullSize(!get('large').hasAttribute('data-enlarged'))
+  get('reset').onclick = reset
+  get('clear').onclick = clear
+  get('download').onclick = save
+  get<HTMLButtonElement>('download').disabled = false
+  for (const { frame, time } of choices)
+    frameList.add(new Option(`Frame ${frame} · ${stamp(time)}`, String(frame)))
+  frameList.onchange = () => select({ frame: Number(frameList.value) })
+  let click: { id: number; x: number; y: number } | undefined
+  canvas.addEventListener('pointerdown', (e) => {
+    click = e.button === 0 && e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY } : undefined
+  })
+  canvas.addEventListener('pointermove', (e) => {
+    if (click && Math.hypot(e.clientX - click.x, e.clientY - click.y) > 4) click = undefined
+  })
+  canvas.addEventListener('pointerup', (e) => {
+    if (click?.id !== e.pointerId) return
+    click = undefined
+    const box = canvas.getBoundingClientRect()
+    void pick(e.clientX - box.left, e.clientY - box.top)
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && look === 'photo') {
+      void toggle()
+      return
+    }
+    if (e.target !== canvas) return
+    if (e.key === 'Enter') {
+      void pick(canvas.clientWidth / 2, canvas.clientHeight / 2)
+      return
+    }
+    const v = new T.Spherical().setFromVector3(camera.position.clone().sub(orbit.target))
+    switch (e.key) {
+      case 'ArrowLeft':
+        v.theta -= 0.14
+        break
+      case 'ArrowRight':
+        v.theta += 0.14
+        break
+      case 'ArrowUp':
+        v.phi -= 0.14
+        break
+      case 'ArrowDown':
+        v.phi += 0.14
+        break
+      case '=':
+      case '+':
+        v.radius *= 0.85
+        break
+      case '-':
+        v.radius /= 0.85
+        break
+      default:
+        return
+    }
+    e.preventDefault()
+    camera.position.setFromSpherical(v.makeSafe()).add(orbit.target)
+    orbit.update()
+  })
+  text('place', `Frame ${info.pixel.frame} · ${stamp(info.time)}`)
+  get('source').hidden = !info.synthetic
+  text('radius', `${info.radiusMetres} m`)
+  text('frames', String(info.frames.length))
+  text('photos', String(choices.length))
+  text('triangles', info.surface.triangles.toLocaleString('en-US'))
+  get('cutoff').hidden = !info.stoppedAt.length
+  orbit.addEventListener('change', draw)
+  resize()
+  await reset()
+  new ResizeObserver(resize).observe(area)
+  get('detail-status').hidden = true
+  Object.assign(window, {
+    kumo: {
+      list: () => structuredClone(info),
+      snapshot,
+      select,
+      pick,
+      clear,
+      reset,
+      setCamera: change,
+      save,
+    },
+  })
+}
+start().catch((e) => {
+  const message = e instanceof Error ? e.message : 'Could not open this model.'
+  text('detail-status', message)
+  Object.assign(window, { kumo: fail('detail_load', message) })
+})
