@@ -1,4 +1,4 @@
-import { difference, limits } from './depthcheck.ts'
+import { difference, limits, patchConfidence, sensorConfidence } from './depthcheck.ts'
 import { detailRequest, detailSurface } from './detail.ts'
 import { patches } from './detailmap.ts'
 import { detailInfo, detailSelection } from './detailmodel.ts'
@@ -71,7 +71,10 @@ export async function checkCloseUp({ scan, frame, result }: ModelCheck) {
     const info = await detailInfo(scan, recordingId, model, groups, selection)
     const { anchor } = info
     if (
+      !model.reference ||
       !anchor.patch ||
+      !anchor.centreFrom ||
+      anchor.level !== sample.measured.level ||
       anchor.depthId !== sample.measured.id ||
       anchor.depthMetres !== sample.measured.depthMetres ||
       anchor.patch.counts.checked !== sample.patch.counts.checked
@@ -81,6 +84,25 @@ export async function checkCloseUp({ scan, frame, result }: ModelCheck) {
         'The close-up could not reproduce the same sensor sample. Select another point.',
         'unavailable',
       )
+    const { sourceLevels } = model.reference
+    const samples = anchor.centreFrom.map((r) => {
+      const level = sourceLevels.get(r.frame)
+      if (level === undefined) throw new Error('Missing sensor level for a source depth.')
+      return {
+        ...r,
+        level,
+        confidence: sensorConfidence(level),
+        differenceMetres: r.projectedDepthMetres - anchor.depthMetres,
+      }
+    })
+    const within3cm = samples.filter((s) => Math.abs(s.differenceMetres) <= limits.closeMetres).length
+    const otherViews = {
+      within3cm,
+      nearerOver8cm: samples.filter((s) => s.differenceMetres < -limits.largeMetres).length,
+      fartherOver8cm: samples.filter((s) => s.differenceMetres > limits.largeMetres).length,
+      samples,
+      note: 'These frames placed the crop and contributed to the reconstruction. The projected readings fall within 1.5 depth cells of the ring and may hit a different surface.',
+    }
     const { point, joint } = comparePatch(frame, selection.rendered, sample.patch)
     const closeUp = {
       status: 'compared' as const,
@@ -89,11 +111,14 @@ export async function checkCloseUp({ scan, frame, result }: ModelCheck) {
       point: {
         ...point,
         sensorDepthMetres: anchor.depthMetres,
+        confidence: sample.measured.confidence,
         homeDepthMetres: sample.modelDepthMetres,
         detailDepthMetres: anchor.check.depthMetres,
         summary: verdict(point, sample.modelDepthMetres, anchor.check.depthMetres),
       },
       patch: anchor.patch,
+      patchByConfidence: patchConfidence(frame, selection.rendered, sample.patch),
+      otherViews,
       joint,
       frames: info.frames,
       photos: info.sources.map((f) => f.frame),

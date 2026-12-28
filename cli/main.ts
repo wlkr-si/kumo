@@ -112,6 +112,7 @@ const usage = [
   '          Compare the saved surface against reserved camera views. Omit rooms to use the original IDs.',
   '          Use --pixel for a location in the upright reserved photo after choosing a viewpoint with --at.',
   '          --close-up compares the marked point and its neighbours in the home, a local model and the reserved view.',
+  '          Read byConfidence for high and medium sensor readings. closeUp.otherViews traces nearby observations.',
   '          Inspect shown.sample.neighbours and possibleOutline for a jump in the model or recorded depth.',
   '          reuse reports the number of cached recording hashes and whether saved camera corrections were used.',
   '          A label looks nearby. An exact frame must be reserved. Default sampling takes up to 12 per recording.',

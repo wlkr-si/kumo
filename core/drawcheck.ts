@@ -157,7 +157,7 @@ export function drawCheck(
   label(
     left,
     bottom + 37,
-    `At the ring     ${sample.measured ? `Camera ${sample.measured.depthMetres.toFixed(2)} m` : 'No camera depth'}     ${sampleText}`,
+    `At the ring     ${sample.measured ? `Camera ${sample.measured.depthMetres.toFixed(2)} m · ${sample.measured.confidence} confidence` : 'No camera depth'}     ${sampleText}`,
     20,
     ink,
     true,

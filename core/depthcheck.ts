@@ -45,10 +45,28 @@ export function depthCell(raw: Frame, camera: PerspectiveCamera, step: number, [
 
 export const checkStride = (f: Frame) => Math.ceil(Math.max(f.width, f.height) / 320)
 
-export async function checkFrameDepth(scan: Scan, frame: number, pose = cameraPose(scan.frames[frame].pose)) {
+export function sensorConfidence(level: number) {
+  return level === 2 ? ('high' as const) : level === 1 ? ('medium' as const) : null
+}
+
+export function byConfidence() {
+  return { medium: empty(), high: empty() }
+}
+
+export async function ratedDepth(scan: Scan, frame: number, held: boolean) {
   const input = scan.frames[frame]
   const step = checkStride(input)
-  const { width, height, depth, lens } = await depthFrame(scan, frame, { held: true, step, colour: false })
+  const levels = new Uint8Array(Math.floor(input.width / step) * Math.floor(input.height / step))
+  const view = await depthFrame(scan, frame, { held, step, colour: false, retainWeak: !held, levels })
+  return { view, step, levels }
+}
+
+export async function checkFrameDepth(scan: Scan, frame: number, pose = cameraPose(scan.frames[frame].pose)) {
+  const {
+    view: { width, height, depth, lens },
+    step,
+    levels,
+  } = await ratedDepth(scan, frame, true)
   const camera: PerspectiveCamera = {
     kind: 'perspective',
     width,
@@ -58,11 +76,30 @@ export async function checkFrameDepth(scan: Scan, frame: number, pose = cameraPo
     near: 0.02,
     far: 100,
   }
-  return { camera, step, depth }
+  return { camera, step, depth, levels }
+}
+
+type SensorGrid = Awaited<ReturnType<typeof checkFrameDepth>>
+
+export function patchConfidence(
+  { camera, depth, levels }: SensorGrid,
+  rendered: Float32Array,
+  { left, top, width, height }: ReturnType<typeof checkPatch>,
+) {
+  const bins = byConfidence()
+  for (let y = top; y < top + height; y++)
+    for (let x = left; x < left + width; x++) {
+      const k = y * camera.width + x
+      if (!depth[k]) continue
+      const c = levels[k] === 2 ? bins.high : bins.medium
+      c[groups[difference(depth[k], rendered[k])]]++
+      c.checked++
+    }
+  return bins
 }
 
 export function checkPatch(
-  { camera, depth, step }: Awaited<ReturnType<typeof checkFrameDepth>>,
+  { camera, depth, step }: SensorGrid,
   rendered: Float32Array,
   column: number,
   row: number,
