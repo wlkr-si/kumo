@@ -4,7 +4,7 @@ import { type FileHandle, open, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { Scan, Source } from '../core/capture.ts'
 import type { OpenedContinuous } from '../core/continuous.ts'
-import { type Opened, openRecording, RecordingError, Refusal } from '../core/recording.ts'
+import { type Opened, type OpenedScan, openRecording, RecordingError, Refusal } from '../core/recording.ts'
 import { fileRefusal, fileSource } from './files.ts'
 
 export type Keeping = { scans: number; idleMs: number; bytes: number }
@@ -42,6 +42,10 @@ export function digestOf(scan: Scan) {
 
 export function keepScans(wanted: Keeping = { scans: 3, idleMs: 600_000, bytes: 2_000_000_000 }) {
   keeping = wanted
+  if (!wanted.scans) {
+    for (const key of indexes.keys()) forgetIndex(key)
+    for (const key of kept.keys()) drop(key)
+  }
 }
 
 function entryFor(stamp: string, size: number) {
@@ -63,8 +67,59 @@ export async function requireCurrent({ path, stamp }: { path: string; stamp: str
   if (now !== stamp) throw changed()
 }
 
-async function read({ source, stamp }: Entry): Promise<Held> {
-  const opened = await openRecording(source, { video: true, continuous: true })
+type Index = { stamp: string; opened: OpenedScan; idle: NodeJS.Timeout }
+const indexes = new Map<string, Index>()
+
+function forgetIndex(path: string) {
+  clearTimeout(indexes.get(path)?.idle)
+  indexes.delete(path)
+}
+
+async function indexed<T extends Opened | OpenedContinuous>(
+  path: string,
+  stamp: string,
+  source: Source,
+  parse: (input: Source) => Promise<T>,
+): Promise<T | OpenedScan> {
+  if (!scanIdleMs()) {
+    for (const key of indexes.keys()) forgetIndex(key)
+    return parse(source)
+  }
+  const known = indexes.get(path)
+  forgetIndex(path)
+  let bytes = 0
+  const opened =
+    known?.stamp === stamp
+      ? known.opened
+      : await parse({
+          size: source.size,
+          bytes: (at, count) => {
+            bytes += count
+            return source.bytes(at, count)
+          },
+        })
+  if (!('index' in opened)) return opened
+  await requireCurrent({ path, stamp })
+  const ms = scanIdleMs()
+  if (ms && opened.status === 'complete' && bytes <= 4 * 1024 * 1024) {
+    forgetIndex(path)
+    const idle = setTimeout(() => forgetIndex(path), ms).unref()
+    indexes.set(path, { stamp, opened, idle })
+    if (indexes.size > 12) forgetIndex(indexes.keys().next().value as string)
+  }
+  return opened
+}
+
+export async function surveyScan(path: string, file: FileHandle, source: Source) {
+  const info = await file.stat({ bigint: true })
+  if (!info.isFile() || Number(info.size) !== source.size) throw changed()
+  return indexed(path, fileStamp(info), source, (input) => openRecording(input))
+}
+
+async function read(path: string, { source, stamp }: Entry): Promise<Held> {
+  const opened = await indexed(path, stamp, source, (input) =>
+    openRecording(input, { video: true, continuous: true }),
+  )
   return { stamp, opened, scan: 'index' in opened ? { ...opened.index, source } : undefined }
 }
 
@@ -121,7 +176,7 @@ export async function withOpened<T>(input: string, use: (held: Held) => Promise<
   try {
     await spare?.close()
     if (!entry.held) {
-      entry.held = read(entry)
+      entry.held = read(path, entry)
       entry.held.catch(() => forget(path, entry))
     }
     const held = await entry.held
