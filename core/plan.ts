@@ -3,7 +3,7 @@ import { metadata, requireValue, type Scan, type XYZ } from './capture.ts'
 import { damagedNote, sectionOf, type Surface } from './geometry.ts'
 import type { OpenedScan, OpenedVideo } from './recording.ts'
 import { Refusal } from './select.ts'
-import { roomCloud } from './view.ts'
+import { planPoints, roomCloud } from './view.ts'
 import { cameraPath, firstCrossing } from './crossing.ts'
 
 type Flat = [number, number]
@@ -481,8 +481,10 @@ function steadyNormals(at: Float32Array, normal: Float32Array) {
   }
 }
 
-async function depthPatches(scan: Scan): Promise<Patches> {
-  const { positions, normals } = await roomCloud(scan)
+export type PlanUse = 'once' | 'shared'
+
+async function depthPatches(scan: Scan, use: PlanUse): Promise<Patches> {
+  const { positions, normals } = await (use === 'shared' ? roomCloud(scan) : planPoints(scan))
   const size = settings.depthVoxel
   const { cells, group } = voxelGroups(positions, size)
   const count = cells.size
@@ -3348,7 +3350,7 @@ function gapsOf(wall: Wall, rays: Rays, buffer: Float64Array, bottom: number) {
   })
 }
 
-async function readRoom(scan: Scan) {
+async function readRoom(scan: Scan, use: PlanUse) {
   const issues: { code: string; message: string }[] = []
   if (!scan.meshes.length && !scan.frames.length)
     throw new Refusal(
@@ -3358,7 +3360,7 @@ async function readRoom(scan: Scan) {
     )
   const cut = scan.meshes.length ? await meshPatches(scan) : null
   const mesh = cut !== null && cut.count > 0
-  const p: Patches = mesh || !scan.frames.length ? (cut as Patches) : await depthPatches(scan)
+  const p: Patches = mesh || !scan.frames.length ? (cut as Patches) : await depthPatches(scan, use)
   if (cut?.damaged)
     issues.push({
       code: 'damaged_sections_left_out',
@@ -3593,10 +3595,10 @@ export type RoomThing = {
 
 const rooms = new WeakMap<Scan, ReturnType<typeof readRoom>>()
 
-function roomOf(scan: Scan) {
+function roomOf(scan: Scan, use: PlanUse = 'shared') {
   let room = rooms.get(scan)
   if (!room) {
-    room = readRoom(scan)
+    room = readRoom(scan, use)
     rooms.set(scan, room)
     room.catch(() => rooms.delete(scan))
   }
@@ -3629,8 +3631,8 @@ export async function roomThings(scan: Scan): Promise<RoomThing[]> {
   }))
 }
 
-export async function observePlan(opened: OpenedScan, scan: Scan) {
-  const room = await roomOf(scan)
+export async function observePlan(opened: OpenedScan, scan: Scan, use: PlanUse = 'shared') {
+  const room = await roomOf(scan, use)
   const { p, rays, floor, floors, ground, base, ceiling, walls, yaw, onFloor, outside } = room
   const own = (things: Thing[]) => things.map((thing) => ({ ...thing, rect: structuredClone(thing.rect) }))
   const furniture = own(room.furniture),
@@ -4061,8 +4063,12 @@ export type ObservedPlan = Awaited<ReturnType<typeof observePlan>>
 
 export type PreparedPlan = { plan: ObservedPlan; things: RoomThing[] }
 
-export async function preparePlan(opened: OpenedScan, scan: Scan): Promise<PreparedPlan> {
-  const plan = await observePlan(opened, scan)
+export async function preparePlan(
+  opened: OpenedScan,
+  scan: Scan,
+  use: PlanUse = 'once',
+): Promise<PreparedPlan> {
+  const plan = await observePlan(opened, scan, use)
   return { plan, things: await roomThings(scan) }
 }
 

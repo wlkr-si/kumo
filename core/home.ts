@@ -32,6 +32,7 @@ import {
   type Grid,
   type ObservedPlan,
   type PreparedPlan,
+  type PlanUse,
   preparePlan,
   planCell,
   type PlanMeasurement,
@@ -150,8 +151,13 @@ const refuse = (code: string, message: string, details: Record<string, unknown> 
 
 export { doubtAt }
 
-export async function planForHome(opened: OpenedScan, scan: Scan, prepared?: PreparedPlan): Promise<HomePlan> {
-  const ready = prepared ?? (await preparePlan(opened, scan))
+export async function planForHome(
+  opened: OpenedScan,
+  scan: Scan,
+  prepared?: PreparedPlan,
+  use: PlanUse = 'once',
+): Promise<HomePlan> {
+  const ready = prepared ?? (await preparePlan(opened, scan, use))
   const revisit = isWalk(scan) ? await returnAlert(scan) : undefined
   return { ...ready, doorFaces: await findDoorFaces(scan, ready.plan), ...(revisit ? { revisit } : {}) }
 }

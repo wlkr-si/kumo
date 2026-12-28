@@ -186,7 +186,7 @@ async function readSource(input: Input, parallel: boolean, ready: () => Promise<
       if (known) return { source: known, built: false }
       const prepared = plan.value && 'doorFaces' in plan.value
         ? plan.value
-        : await planForHome(opened, scan, plan.value)
+        : await planForHome(opened, scan, plan.value, scanIdleMs() ? 'shared' : 'once')
       const source = await readForHome(opened, scan, prepared)
       await requireCurrent(input)
       if (!kept || !('doorFaces' in kept)) await keepPlan(key, prepared)
