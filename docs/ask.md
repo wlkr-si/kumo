@@ -26,6 +26,8 @@ For a walk, ask “Did the height change when I came back to the same spot?” o
 
 Ask “Show me the office from the door and check the depth behind the desk.” Use [model and model-view](model.md) to move between floors, revisit an exact camera and inspect the observations behind each surface.
 
+Use [model-check](model.md#check-the-model-against-reserved-views) to compare the saved surface against views set aside during the build. Check a location in an original photo with `--at` and `--pixel`.
+
 ### Find another view of a detail
 
 Ask “Can you see the back of the router in a different photo?” An agent can start from a pixel in a photograph, [compare the views](detail.md#find-another-camera-angle) and show the best available evidence. There may be no clear view. A visible plug alone cannot tell you where the cable goes.

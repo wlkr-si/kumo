@@ -1,10 +1,17 @@
+import type { PerspectiveCamera } from './camera.ts'
 import { renderPatches } from './drawdetail.ts'
-import { evidenceColour, includesLayer, type ModelView, modelPoint, modelProjection } from './modelview.ts'
+import {
+  evidenceColour,
+  includesLayer,
+  type ModelSelection,
+  type ModelView,
+  modelPoint,
+  modelProjection,
+} from './modelview.ts'
 import type { Model } from './readmodel.ts'
 import type { Pixel } from './upright.ts'
 
-export function modelPicture({ info, patches }: Model, view: ModelView, probes: Pixel[]) {
-  const camera = modelProjection(view)
+export function modelMesh({ patches }: Model, view: ModelSelection) {
   const parts = patches.flatMap((patch, id) =>
     patch.sections.filter((s) => includesLayer(view, s)).map((section) => ({ patch, id, section, start: 0 })),
   )
@@ -28,6 +35,21 @@ export function modelPicture({ info, patches }: Model, view: ModelView, probes: 
     layer.fill(part.id, part.start, end / 3)
     where.fill(i, part.start, end / 3)
   }
+  return { positions, indices, layer, where, parts }
+}
+
+export function modelPicture(model: Model, view: ModelView, probes: Pixel[]) {
+  return renderSurface(model, view, probes, modelProjection(view))
+}
+
+export function renderSurface<V extends ModelSelection>(
+  model: Model,
+  view: V,
+  probes: Pixel[],
+  camera: PerspectiveCamera,
+) {
+  const { info, patches } = model
+  const { positions, indices, layer, where, parts } = modelMesh(model, view)
   const { pose: m } = camera
   const low = m[8] - 0.4 * m[0] + 0.75 * m[4],
     up = m[9] - 0.4 * m[1] + 0.75 * m[5],

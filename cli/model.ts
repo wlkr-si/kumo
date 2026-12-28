@@ -8,6 +8,7 @@ import { type ModelStop, validateStops } from '../core/modelstops.ts'
 import { type ModelFrame, type ModelView, modelView, sceneSummary, viewpoints } from '../core/modelview.ts'
 import { type Model, modelByteLimit, readModel } from '../core/readmodel.ts'
 import { Refusal } from '../core/select.ts'
+import type { PhotoRows } from '../core/texels.ts'
 import type { Pixel } from '../core/upright.ts'
 import { depthFrame } from '../core/walkframes.ts'
 import { encodeTexture, textureStream } from './draw.ts'
@@ -37,13 +38,13 @@ type Options = Omit<Partial<ModelView>, 'at'> & {
   previews?: boolean
   inline?: boolean
 }
-type Source =
-  | { request: Pick<HomeRequest, 'place' | 'rooms'>; output: string | true }
-  | { file: string }
-  | { modelId: string }
+export type SavedModel = { file: string } | { modelId: string }
+type Source = { request: Pick<HomeRequest, 'place' | 'rooms'>; output: string | true } | SavedModel
 
-async function picture(model: Model, view: ModelView, probes: Pixel[]) {
-  const render = modelPicture(model, view, probes)
+export async function finishPicture<T>(
+  model: Model,
+  render: { uses: (i: number) => boolean; tint: (i: number, p: PhotoRows) => void; finish: () => T },
+) {
   let stream: ReturnType<typeof textureStream> | undefined
   try {
     for (const [i, { texture }] of model.patches.entries()) {
@@ -130,6 +131,15 @@ async function openModel(path: string) {
   }
 }
 
+export async function loadSavedModel(source: SavedModel) {
+  const file = 'modelId' in source ? await saved(source.modelId) : resolve(source.file)
+  const glb = await openModel(file)
+  const model = readModel(glb)
+  if ('modelId' in source && model.info.id !== source.modelId)
+    throw new Refusal('wrong_model', 'The stored model has changed. Build it again.', 'invalid')
+  return { file, glb, model }
+}
+
 export async function renderModel(source: Source, options: Options) {
   const { probes = [], page, picture: out, inline } = options
   if (options.stops !== undefined) {
@@ -152,22 +162,22 @@ export async function renderModel(source: Source, options: Options) {
       throw new Refusal('output_exists', 'Output already exists. Choose a new path.', 'request')
     await requireOutputFolder(path)
   }
-  const file =
-    'modelId' in source ? await saved(source.modelId) : 'file' in source ? resolve(source.file) : undefined
-  const built = 'request' in source ? await buildModel(source.request, options.stops) : null
-  const glb = built?.glb ?? (await openModel(file as string))
-  const model = readModel(glb)
+  const opened =
+    'request' in source ? await buildModel(source.request, options.stops) : await loadSavedModel(source)
+  const { glb } = opened
+  const built = 'members' in opened ? opened : null
+  const model = 'model' in opened ? opened.model : readModel(glb)
   const info = model.info
-  if ('modelId' in source && info.id !== source.modelId)
-    throw new Refusal('wrong_model', 'The stored model has changed. Build it again.', 'invalid')
   const view = modelView(model, options)
-  const shown = out || inline || probes.length ? await picture(model, view, probes) : null
+  const shown =
+    out || inline || probes.length ? await finishPicture(model, modelPicture(model, view, probes)) : null
   const html = page
     ? await pageBytes(glb, view, model, built?.hash, options.previews ? built?.members : undefined)
     : undefined
   const bytes = shown && out ? png(shown.pixels) : undefined
   const image = shown && inline ? await encodeTexture(shown.pixels, 'preview') : undefined
-  const modelPath = file ?? (output === true ? await saved(info.id) : resolve(output as string))
+  const modelPath =
+    'file' in opened ? opened.file : output === true ? await saved(info.id) : resolve(output as string)
   if (built) {
     await Promise.all(built.members.map(requireCurrent))
     await place(glb, modelPath, output === true)
