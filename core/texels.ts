@@ -68,7 +68,7 @@ function offset({ cols, rows, rgb }: Balance, s: TextureSource, x: number, y: nu
 }
 
 function localBalance(coarse: Balance, s: TextureSource, joins: Join[], sums: Float32Array) {
-  const fine = field(s, joins, sums, { limit: 48, spread: 1.5, outlier: 75, prior: 0.23 }, 24)
+  const fine = field(s, joins, sums, { limit: 48, spread: 1.5, outlier: 75, prior: 0.23 }, 14, 1.15)
   const { rows, cols, rgb } = fine
   for (let y = 0; y < rows; y++)
     for (let x = 0; x < cols; x++)

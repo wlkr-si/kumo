@@ -75,7 +75,7 @@ export async function modelInfo(model: ModelSurface, hashes: Map<string, string>
     'Edges are cut back where repeated depth loses support. New vertices are checked against the original depth frames.',
     'Support counts depth samples near each vertex. A conflict means the camera saw farther through it. Movement and tracking errors can cause conflicts.',
     'Only colour can use weaker depth or a depth match within 1.5 pixels. Neither adds depth evidence.',
-    'Photos are cropped, balanced across seams and reduced according to detail. Pixel references point to the originals.',
+    'Photos are cropped and reduced according to detail. Colour is balanced across photos, then adjusted locally along joins. Pixel references point to the originals.',
     'Supplemental photos cover triangles that had no initial colour match. They add no depth evidence.',
     'Floor and overhead layers meet 2.1 m above each floor. This cut is for looking inside.',
   ]

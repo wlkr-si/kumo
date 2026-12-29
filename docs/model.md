@@ -98,7 +98,9 @@ The builder selects up to 300 camera frames from the reconstruction. It favours 
 
 To see which camera supplied a recovered patch, click the surface and choose **Colour**. The caption says **Extra photo for colour**. With a probe, read `texture.supplemental`, then follow `texture.lookCloser` back to the original frame. Look at the depth evidence separately. An apparent wire might lie on a much coarser surface, especially at an edge or where an object moved between visits.
 
-The builder favours detailed parts of the photos within a 96 million pixel budget. It moves joins between neighbouring triangles towards places where the two photos agree and balances brightness and colour on each side. It can use a weaker depth reading or a match within 1.5 depth pixels to colour a corner. These checks can still miss thin objects and reflections.
+The builder favours detailed parts of the photos within a 96 million pixel budget. It moves joins between neighbouring triangles towards places where the two photos agree. After a broad colour correction it compares the shared corners again and adjusts the remaining difference on a finer grid near each join. This changes the displayed colour. The original photo, pixel reference and depth evidence stay the same.
+
+Kumo can use a weaker depth reading or a match within 1.5 depth pixels to colour a corner. These checks can still miss thin objects and reflections. Check the original photo before tracing a cable across a join.
 
 In the JSON, `surface.supplementalPhotos` counts the extra photos in the export, `surface.recoveredTriangles` counts the triangles that got colour this way and `surface.unpainted` counts the ones that stayed grey. Earlier GLBs still open. They omit the two new counts. Update Kumo to read models with more than 300 photos.
 
