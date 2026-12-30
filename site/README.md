@@ -1,6 +1,6 @@
 # kumo.wlkr.si
 
-One static page. The cloud is the example office as Kumo scans it, and it settles into place as you scroll. The look follows [Prism](https://board.wlkr.si/guide.md).
+One static page. The cloud is the example office as Kumo scans it, and it settles into place as you scroll. The look follows [Prism](https://wlkr.si/prism/look).
 
 ## Change it
 
